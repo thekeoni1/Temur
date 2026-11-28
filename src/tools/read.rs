@@ -56,7 +56,7 @@ impl Tool for ReadTool {
             "properties": {
                 "filePath": {"type": "string", "description": "The absolute path to the file or directory to read"},
                 "offset": {"type": "number", "description": "The line number to start reading from (1-indexed)"},
-                "limit": {"type": "number", "description": "The maximum number of lines to read (defaults to 2000)"}
+                "limit": {"type": "number", "description": "The maximum number of lines to read (defaults to 2000; 0 means the default)"}
             },
             "required": ["filePath"]
         })
@@ -70,7 +70,11 @@ impl Tool for ReadTool {
                 "offset must be greater than or equal to 1".into(),
             ));
         }
-        let limit = p.limit.unwrap_or(DEFAULT_READ_LIMIT);
+        // U2 (v043, F phase 2026-11-28): a limit of 0 means "not given".
+        // Llama-3.1-8B sent "limit": 0 in four runs, got no lines back and
+        // no error, and wrote rows it had never seen. Negatives never get
+        // here: the u64 parse rejects them loudly.
+        let limit = p.limit.filter(|&n| n > 0).unwrap_or(DEFAULT_READ_LIMIT);
         let path = resolve_path(ctx, &p.file_path);
         let title = p.file_path.clone();
 

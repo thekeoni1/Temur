@@ -411,7 +411,7 @@ impl Tool for BashTool {
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "The command to execute"},
-                "timeout": {"type": "number", "description": "Optional timeout in milliseconds"},
+                "timeout": {"type": "number", "description": "Optional timeout in milliseconds (0 means the default)"},
                 "workdir": {"type": "string", "description": "The working directory to run the command in. Use this instead of 'cd' commands."}
             },
             "required": ["command"]
@@ -420,7 +420,13 @@ impl Tool for BashTool {
 
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
         let p: Params = parse_input(input)?;
-        let timeout = Duration::from_millis(p.timeout.unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS));
+        // U2 (v043, F phase 2026-11-28): a timeout of 0 means "not given".
+        // Llama-3.1-8B sent "timeout": 0 and every such command was killed
+        // at once ("timed out after 0 ms"). Negatives are rejected by the
+        // u64 parse and never get here.
+        let timeout = Duration::from_millis(
+            p.timeout.filter(|&n| n > 0).unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS),
+        );
         // An empty or whitespace-only workdir means "not specified", not
         // "the empty path". T31 (H2, operator dogfood 2026-08-14, eval task
         // 6): Qwen2.5-Coder-1.5B filled the optional field in with "",

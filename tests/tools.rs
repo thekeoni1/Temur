@@ -4842,3 +4842,73 @@ fn the_registry_names_the_tools_whose_results_only_acknowledge_a_change() {
     }
 }
 
+
+// --- U2: limit 0 / timeout 0 mean "not given" --------------------------------
+
+/// U2 (v043): "limit": 0, as a number or as the string "0", reads like an
+/// absent limit (the 2000-line default), not zero lines. F phase: a model
+/// sent it, got "(Showing lines 1-0 of 22 ...)" and invented the content.
+#[test]
+fn read_limit_zero_means_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("f.txt");
+    std::fs::write(&f, "alpha\nbeta\ngamma\n").unwrap();
+    let reg = Registry::standard();
+    let path = f.to_str().unwrap();
+    for limit in [json!(0), json!("0")] {
+        let mut ctx = ctx_in(dir.path());
+        let out = run(&reg, &mut ctx, "read", json!({"filePath": path, "limit": limit})).unwrap();
+        assert!(out.output.contains("1: alpha"), "{}", out.output);
+        assert!(out.output.contains("3: gamma"), "{}", out.output);
+        assert!(out.output.contains("(End of file - total 3 lines)"), "{}", out.output);
+        assert!(!out.output.contains("Showing lines 1-0"), "{}", out.output);
+        let mut ctx = ctx_in(dir.path());
+        let absent = run(&reg, &mut ctx, "read", json!({"filePath": path})).unwrap();
+        assert_eq!(out.output, absent.output, "limit 0 must read exactly like no limit");
+    }
+    // offset with limit 0: from the offset to the end, like an absent limit.
+    let mut ctx = ctx_in(dir.path());
+    let out = run(&reg, &mut ctx, "read", json!({"filePath": path, "offset": 2, "limit": 0})).unwrap();
+    assert!(out.output.contains("2: beta") && out.output.contains("3: gamma"), "{}", out.output);
+    assert!(!out.output.contains("1: alpha"), "{}", out.output);
+}
+
+/// U2: negatives stay a loud InvalidInput (the u64 parse), unchanged.
+#[test]
+fn read_negative_limit_is_still_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("f.txt");
+    std::fs::write(&f, "alpha\n").unwrap();
+    let reg = Registry::standard();
+    for limit in [json!(-1), json!("-1")] {
+        let mut ctx = ctx_in(dir.path());
+        let err = run(&reg, &mut ctx, "read", json!({"filePath": f.to_str().unwrap(), "limit": limit}));
+        assert!(matches!(err, Err(ToolError::InvalidInput(_))), "{err:?}");
+    }
+}
+
+/// U2 (v043): "timeout": 0, as a number or the string "0", runs with the
+/// default timeout instead of killing the command at once.
+#[test]
+fn bash_timeout_zero_means_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    for timeout in [json!(0), json!("0")] {
+        let mut ctx = ctx_in(dir.path());
+        let out = run(&reg, &mut ctx, "bash", json!({"command": "sleep 0.2; echo done", "timeout": timeout})).unwrap();
+        assert!(out.output.contains("done"), "{}", out.output);
+        assert!(!out.output.contains("timed out"), "{}", out.output);
+    }
+    let mut ctx = ctx_in(dir.path());
+    let err = run(&reg, &mut ctx, "bash", json!({"command": "true", "timeout": -1}));
+    assert!(matches!(err, Err(ToolError::InvalidInput(_))), "{err:?}");
+}
+
+/// U2: the schema descriptions say what 0 means.
+#[test]
+fn read_and_bash_schemas_say_zero_means_the_default() {
+    let reg = Registry::standard();
+    let defs: String = reg.definitions().iter().map(|d| d.input_schema.to_string()).collect();
+    assert!(defs.contains("The maximum number of lines to read (defaults to 2000; 0 means the default)"));
+    assert!(defs.contains("Optional timeout in milliseconds (0 means the default)"));
+}
