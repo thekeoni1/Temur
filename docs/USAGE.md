@@ -1553,7 +1553,21 @@ Nobody is reading this session, so no answer or approval will come. If
 the task is not finished, decide for yourself and finish it. If it is
 finished, run whatever proves the result (the tests, the compiler, the
 file's contents), fix what fails, then stop.
+
+The task as it was given:
+<task>
+...the prompt of this turn, verbatim...
+</task>
+
+Before you stop, go through what that task asks for one item at a time
+and check each against what you actually produced: open the file or run
+the command and compare what is there with what was asked. Fix every
+item that does not match.
 ```
+
+The quoted task is the prompt of the turn the nudge fires in. Only its
+first 1500 bytes are quoted; a longer prompt is cut at a character
+boundary and a line inside the block says how many bytes were shown.
 
 The notice on stderr says it fired:
 
