@@ -5820,6 +5820,43 @@ fn session_auto_compact_for(
     )
 }
 
+/// U1 (v043): [`session_auto_compact`] with nobody reading, so the T61
+/// nudge can fire after a compaction.
+fn session_auto_compact_unattended(
+    dir: &std::path::Path,
+    responses: Vec<ResponseMessage>,
+    context_window: Option<u64>,
+    max_tokens: u32,
+) -> (Session, Rc<RefCell<Vec<ChatRequest>>>) {
+    let requests = Rc::new(RefCell::new(vec![]));
+    let provider = MockProvider {
+        responses: RefCell::new(responses),
+        requests: requests.clone(),
+    };
+    let cfg = SessionConfig {
+        model: "local-test".into(),
+        max_tokens,
+        system: None,
+        thinking: false,
+        cwd: dir.to_path_buf(),
+        max_iterations: 50,
+        temperature: None,
+        top_p: None,
+        context_window,
+        max_tokens_source: None,
+        prose_tool_calls: true,
+        cost_rates: None,
+        cost_advisory_step_usd: temur::config::DEFAULT_COST_ADVISORY_STEP_USD,
+        auto_compact: true,
+        unattended: true,
+        unattended_nudge: true,
+    };
+    (
+        Session::new(Box::new(provider), Registry::standard(), cfg),
+        requests,
+    )
+}
+
 /// A round-trip that calls bash with a distinct command, so the T36 futile
 /// guard never sees a repeat.
 fn rt(n: u32, used: u64) -> ResponseMessage {
@@ -9023,4 +9060,50 @@ fn a_recovery_right_after_a_proactive_fold_is_not_blocked() {
         events.last()
     );
     assert_eq!(requests.borrow().len(), 8);
+}
+
+/// U1 (v043): after a T40 auto-compaction folds the turn's round-trips, the
+/// unattended nudge still quotes the turn's prompt verbatim.
+#[test]
+fn the_unattended_nudge_quotes_the_prompt_after_a_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let prompt = "Make the file.\nThen make sure every line is right.";
+    let (mut session, requests) = session_auto_compact_unattended(
+        dir.path(),
+        vec![
+            rt(1, 100),
+            rt(2, 100),
+            rt(3, 100),
+            rt(4, 800), // crosses
+            summary_response("WORK SO FAR"),
+            msg_with_usage(
+                vec![text("Done.")],
+                StopReason::EndTurn,
+                serde_json::json!({"input_tokens": 100, "output_tokens": 0}),
+            ),
+            msg_with_usage(
+                vec![text("Checked.")],
+                StopReason::EndTurn,
+                serde_json::json!({"input_tokens": 100, "output_tokens": 0}),
+            ),
+        ],
+        Some(1000),
+        100,
+    );
+    let n = notices(&collect_events(&mut session, prompt));
+    assert!(n.iter().any(|x| x.starts_with("compacted: ")), "{n:?}");
+    assert!(n.iter().any(|x| x.starts_with("unattended: ")), "{n:?}");
+    let reqs = requests.borrow();
+    let last = reqs.last().unwrap();
+    let nudge = last
+        .messages
+        .iter()
+        .flat_map(texts_of)
+        .find(|t| t.starts_with("Nobody is reading this session"))
+        .expect("the last request carries the nudge")
+        .to_string();
+    assert!(
+        nudge.contains(&format!("<task>\n{prompt}\n</task>")),
+        "{nudge}"
+    );
 }

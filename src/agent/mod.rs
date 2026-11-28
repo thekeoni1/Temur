@@ -30,6 +30,47 @@ const EMPTY_RESPONSE_LIMIT: u32 = 3;
 /// Corrective nudges per turn for tool calls written as plain text.
 const NUDGE_LIMIT: u32 = 2;
 
+/// U1 (v043): the most bytes of the turn's prompt the unattended nudge
+/// quotes. A longer prompt is cut back to a char boundary at or under this
+/// and a marker line says so.
+const UNATTENDED_TASK_QUOTE_CAP: usize = 1500;
+
+/// The T61 unattended nudge, with the U1 requirement check appended.
+///
+/// U1 (v043, F phase 2026-11-28): after the T61 sentences alone, all 8
+/// Qwen3.5-4B failures in the T phase read their file back and still
+/// claimed a property it did not have. The model checked against its own
+/// memory of the task; quoting the task gives it the text to check
+/// against. Generic on purpose: the only task-specific words are the
+/// user's own prompt, quoted. `task` is the prompt of the turn the nudge
+/// fires in (in `-p` that is the session's first message; in a piped REPL
+/// it is the task that turn was given).
+fn unattended_nudge_text(task: &str) -> String {
+    let quoted = if task.len() <= UNATTENDED_TASK_QUOTE_CAP {
+        task.to_string()
+    } else {
+        let mut end = UNATTENDED_TASK_QUOTE_CAP;
+        while !task.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!(
+            "{}\n[task text cut: first {} of {} bytes shown]",
+            &task[..end],
+            end,
+            task.len()
+        )
+    };
+    format!(
+        "Nobody is reading this session, so no answer or approval will come. If the task is \
+         not finished, decide for yourself and finish it. If it is finished, run whatever \
+         proves the result (the tests, the compiler, the file's contents), fix what fails, \
+         then stop.\n\nThe task as it was given:\n<task>\n{quoted}\n</task>\n\nBefore you \
+         stop, go through what that task asks for one item at a time and check each against \
+         what you actually produced: open the file or run the command and compare what is \
+         there with what was asked. Fix every item that does not match."
+    )
+}
+
 /// T36 futile-call guard: a dispatched call whose fingerprint AND result
 /// both repeat an earlier call from the SAME turn gained zero information.
 ///
@@ -1450,6 +1491,9 @@ impl Session {
                 text: user_input.to_string(),
             }],
         });
+        // U1: the unattended nudge quotes this turn's prompt. Held here, not
+        // read back from history, so no compaction can reach it.
+        let turn_prompt = user_input;
         // T40: where this turn's prompt sits. Auto-compaction keeps exactly
         // this message verbatim and folds what follows, so the index is
         // captured at the one moment it is unambiguous.
@@ -2594,12 +2638,7 @@ impl Session {
                         self.history.push(RequestMessage {
                             role: Role::User,
                             content: vec![ContentBlock::Text {
-                                text: "Nobody is reading this session, so no answer or approval \
-                                       will come. If the task is not finished, decide for \
-                                       yourself and finish it. If it is finished, run whatever \
-                                       proves the result (the tests, the compiler, the file's \
-                                       contents), fix what fails, then stop."
-                                    .into(),
+                                text: unattended_nudge_text(turn_prompt),
                             }],
                         });
                         ui(AgentEvent::Notice(

@@ -1534,13 +1534,26 @@ fn repeated_identical_failures_count_as_futile() {
 // of a 900 s budget, so one more turn is affordable everywhere.
 // ---------------------------------------------------------------------------
 
-/// The sentence the nudge sends, as one string, so a test cannot pass
-/// against a paraphrase of it.
+/// The T61 sentences the nudge starts with, as one string, so a test cannot
+/// pass against a paraphrase of them. Since U1 the nudge goes on to quote
+/// the turn's prompt; [`unattended_nudge_for`] is the whole text.
 const UNATTENDED_NUDGE: &str = "Nobody is reading this session, so no answer or approval will \
                                 come. If the task is not finished, decide for yourself and \
                                 finish it. If it is finished, run whatever proves the result \
                                 (the tests, the compiler, the file's contents), fix what \
                                 fails, then stop.";
+
+/// U1 (v043): the whole nudge for a turn whose prompt is `quoted` (already
+/// cut and marked, when the test is about the cap), written out here so a
+/// test cannot pass against a paraphrase.
+fn unattended_nudge_for(quoted: &str) -> String {
+    format!(
+        "{UNATTENDED_NUDGE}\n\nThe task as it was given:\n<task>\n{quoted}\n</task>\n\n\
+         Before you stop, go through what that task asks for one item at a time and check \
+         each against what you actually produced: open the file or run the command and \
+         compare what is there with what was asked. Fix every item that does not match."
+    )
+}
 
 fn user_texts(session: &Session) -> Vec<String> {
     session
@@ -1589,7 +1602,7 @@ fn an_unattended_turn_that_asks_a_question_is_told_to_finish_it() {
     assert_eq!(
         user_texts(&session)
             .iter()
-            .filter(|t| t.as_str() == UNATTENDED_NUDGE)
+            .filter(|t| t.starts_with(UNATTENDED_NUDGE))
             .count(),
         1,
         "exactly one nudge, verbatim: {:?}",
@@ -1622,7 +1635,7 @@ fn an_interactive_session_never_sees_the_unattended_nudge() {
 
     assert_eq!(requests.borrow().len(), 1, "no second request: no nudge");
     assert!(unattended_notices(&events).is_empty(), "{:?}", notices(&events));
-    assert!(!user_texts(&session).iter().any(|t| t == UNATTENDED_NUDGE));
+    assert!(!user_texts(&session).iter().any(|t| t.starts_with(UNATTENDED_NUDGE)));
 }
 
 #[test]
@@ -1729,7 +1742,7 @@ fn a_promise_in_an_unattended_session_gets_the_promise_nudge() {
     assert!(unattended_notices(&events).is_empty(), "{ns:?}");
     let nudges: Vec<String> = user_texts(&session)
         .into_iter()
-        .filter(|t| t.contains("Nothing runs between turns") || t == UNATTENDED_NUDGE)
+        .filter(|t| t.contains("Nothing runs between turns") || t.starts_with(UNATTENDED_NUDGE))
         .collect();
     assert_eq!(nudges.len(), 1, "{nudges:?}");
     assert!(nudges[0].contains("Nothing runs between turns"), "{}", nudges[0]);
@@ -1761,7 +1774,7 @@ fn the_unattended_nudge_fires_once_per_session_not_once_per_turn() {
     assert_eq!(
         user_texts(&session)
             .iter()
-            .filter(|t| t.as_str() == UNATTENDED_NUDGE)
+            .filter(|t| t.starts_with(UNATTENDED_NUDGE))
             .count(),
         1
     );
@@ -1794,7 +1807,7 @@ fn the_unattended_nudge_can_be_turned_off() {
     let events = collect_events(&mut session, "prove it");
     assert!(unattended_notices(&events).is_empty(), "{:?}", notices(&events));
     assert_eq!(
-        user_texts(&session).iter().filter(|t| t.as_str() == UNATTENDED_NUDGE).count(),
+        user_texts(&session).iter().filter(|t| t.starts_with(UNATTENDED_NUDGE)).count(),
         0
     );
     assert_eq!(requests.borrow().len(), 2, "no third request: the turn ended on the claim");
@@ -1831,6 +1844,158 @@ fn the_unattended_notice_is_emitted_once_and_verbatim() {
         unattended_notices(&events),
         vec!["unattended: the turn ended without a tool call; one continue nudge sent"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// U1 (v043): the unattended nudge quotes the turn's prompt and asks for each
+// requirement to be checked against what was produced.
+// ---------------------------------------------------------------------------
+
+/// The write-then-claim shape that earns the nudge, for any prompt.
+fn nudged_session(dir: &std::path::Path, prompt: &str) -> (Session, Vec<AgentEvent>) {
+    let (mut session, _requests) = session_unattended(
+        dir,
+        vec![
+            msg(
+                vec![tool_use(
+                    "tu_1",
+                    "write",
+                    serde_json::json!({"filePath": "out.txt", "content": "ok"}),
+                )],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+            msg(vec![text("Checked.")], StopReason::EndTurn),
+        ],
+    );
+    let events = collect_events(&mut session, prompt);
+    (session, events)
+}
+
+fn the_nudge(session: &Session) -> String {
+    let nudges: Vec<String> = user_texts(session)
+        .into_iter()
+        .filter(|t| t.starts_with(UNATTENDED_NUDGE))
+        .collect();
+    assert_eq!(nudges.len(), 1, "{nudges:?}");
+    nudges.into_iter().next().unwrap()
+}
+
+#[test]
+fn the_unattended_nudge_quotes_the_turn_prompt_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    // Several lines, quotes, a trailing space and non-ASCII: all verbatim.
+    let prompt = "Write out.txt with \"ok\" in it.\nThen check it. \n  Indented line, caf\u{e9}.";
+    let (session, events) = nudged_session(dir.path(), prompt);
+    assert_eq!(unattended_notices(&events).len(), 1, "{:?}", notices(&events));
+    assert_eq!(the_nudge(&session), unattended_nudge_for(prompt));
+}
+
+#[test]
+fn the_quoted_prompt_is_capped_at_1500_bytes_with_a_marker() {
+    // Exactly at the cap: whole, no marker.
+    let dir = tempfile::tempdir().unwrap();
+    let at_cap = "a".repeat(1500);
+    let (session, _) = nudged_session(dir.path(), &at_cap);
+    let n = the_nudge(&session);
+    assert_eq!(n, unattended_nudge_for(&at_cap));
+    assert!(!n.contains("[task text cut"), "{n}");
+
+    // One byte over: the first 1500 bytes and the marker line.
+    let dir = tempfile::tempdir().unwrap();
+    let over = format!("{}b", "a".repeat(1500));
+    let (session, _) = nudged_session(dir.path(), &over);
+    let want = format!("{}\n[task text cut: first 1500 of 1501 bytes shown]", "a".repeat(1500));
+    assert_eq!(the_nudge(&session), unattended_nudge_for(&want));
+
+    // The cap falls inside a two-byte char: cut back to the boundary.
+    let dir = tempfile::tempdir().unwrap();
+    let split = format!("{}\u{e9}tail", "a".repeat(1499));
+    assert!(!split.is_char_boundary(1500));
+    let (session, _) = nudged_session(dir.path(), &split);
+    let want = format!(
+        "{}\n[task text cut: first 1499 of {} bytes shown]",
+        "a".repeat(1499),
+        split.len()
+    );
+    assert_eq!(the_nudge(&session), unattended_nudge_for(&want));
+}
+
+#[test]
+fn a_long_prompt_is_quoted_by_its_head_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut prompt = String::from("HEAD of the task. ");
+    while prompt.len() < 20_000 {
+        prompt.push_str("filler line of a long task description.\n");
+    }
+    prompt.push_str("TAIL that must not be quoted.");
+    let (session, _) = nudged_session(dir.path(), &prompt);
+    let n = the_nudge(&session);
+    assert!(n.contains("<task>\nHEAD of the task. "), "{n}");
+    assert!(!n.contains("TAIL that must not be quoted."));
+    assert!(n.contains(&format!("[task text cut: first 1500 of {} bytes shown]", prompt.len())));
+    // The prompt itself is still in history whole; only the quote is cut.
+    assert!(user_texts(&session).iter().any(|t| t == &prompt));
+    assert!(n.len() < 1500 + 800, "the nudge stays bounded: {} bytes", n.len());
+}
+
+#[test]
+fn the_opt_out_and_an_attended_session_send_no_quote() {
+    // Opt-out: no nudge, no quote, the turn ends on the claim as before.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_with_nudge(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use("tu_1", "write", serde_json::json!({"filePath": "out.txt", "content": "ok"}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+        ],
+        true,
+        true,
+        false,
+    );
+    collect_events(&mut session, "write out.txt");
+    assert_eq!(requests.borrow().len(), 2);
+    assert_eq!(user_texts(&session), vec!["write out.txt".to_string()]);
+
+    // Attended: same.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_with(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use("tu_1", "write", serde_json::json!({"filePath": "out.txt", "content": "ok"}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+        ],
+    );
+    collect_events(&mut session, "write out.txt");
+    assert_eq!(requests.borrow().len(), 2);
+    assert_eq!(user_texts(&session), vec!["write out.txt".to_string()]);
+}
+
+#[test]
+fn in_a_piped_session_the_nudge_quotes_the_turn_it_fires_in() {
+    // The U1 deviation, pinned: not the session's first message.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, _requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(vec![text("Hello.")], StopReason::EndTurn),
+            msg(
+                vec![tool_use("tu_1", "write", serde_json::json!({"filePath": "out.txt", "content": "ok"}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+            msg(vec![text("Checked.")], StopReason::EndTurn),
+        ],
+    );
+    collect_events(&mut session, "say hello");
+    collect_events(&mut session, "write out.txt with ok");
+    assert_eq!(the_nudge(&session), unattended_nudge_for("write out.txt with ok"));
 }
 
 // ---------------------------------------------------------------------------
