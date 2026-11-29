@@ -1629,6 +1629,40 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   `\text \mathrm \textbf \textit \mathbf` unwrap to their argument, `~`
   becomes a space; `\frac` and friends stay honest source by design.
 
+### T72: the unattended nudge quotes the task; 0 means the default (as built, 2026-11-28)
+
+T72 follows v0.41.0 and changes the harness only. The operator approved
+it on 2026-11-28. It is built on the branch `v043` and is in no release.
+T71 stays held on `v042`.
+
+Why: in the failing runs of a small local model, the model read its file
+back after the unattended nudge and still claimed the file had a
+property it lacked. The nudge did not restate the task. A second model
+sent `0` for optional numeric arguments where it meant "not given".
+
+1. **The nudge quotes the task.** When the unattended nudge fires, it
+   now also quotes the prompt of the turn it fires in, verbatim, and asks
+   the model to check each thing that prompt asks for against what it
+   actually produced, one item at a time, and to fix what does not
+   match. The quote is capped at 1500 bytes; a longer prompt is cut at a
+   character boundary and a marker line gives the bytes shown and the
+   full size. The firing conditions, the once-per-session latch and the
+   `unattended_nudge` opt-out are unchanged; with the opt-out off, no
+   nudge and no quote are sent.
+2. **0 means the default.** read `limit: 0` used to return no lines, and
+   bash `timeout: 0` killed the command at once. Both now mean "not
+   given": 2000 lines, and the default timeout. Negative values are still
+   rejected. The two tool descriptions say so.
+3. **Measurement.** Qwen3.5-4B, reasoning off, with and without the new
+   nudge. On the two tasks where the failures were seen, 6 runs each: 2
+   of 12 passed without it, 11 of 12 with it. On the full 24-run task
+   set: 20 of 24 without it, 23 of 24 with it. The rule set before the
+   runs (a gain of 4 or more on the 12, a loss of no more than 1 on the
+   24) is met. With the new nudge, the model wrote or edited a file after
+   the nudge in 7 of the 12 targeted runs; with the old nudge, in 0 of the
+   11 runs where it fired.
+   The 0 fix is claimed by its tests, not measured.
+
 ### T70: small local models score higher (plan and as built, 2026-11-25)
 
 T70 follows v0.40.0 and is about the scores of small local models.
