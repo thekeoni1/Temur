@@ -607,6 +607,107 @@ fn bash_empty_workdir_falls_back_to_cwd() {
     assert!(bogus.is_err(), "a named but missing workdir must still error");
 }
 
+// --- v044 W: bash workdir outside the project (design (c)) -----------------
+
+fn canon(p: &std::path::Path) -> String {
+    p.canonicalize().unwrap().to_str().unwrap().to_string()
+}
+
+/// "/" and ".." run in cwd; the result starts with the note line, and the
+/// command's own output follows unchanged.
+#[test]
+fn bash_workdir_root_or_ancestor_runs_in_cwd_with_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let cwd = dir.path().display().to_string();
+    for given in ["/", ".."] {
+        let out = run(&reg, &mut ctx, "bash", json!({"command": "pwd", "workdir": given})).unwrap();
+        assert_eq!(
+            out.output,
+            format!(
+                "(workdir \"{given}\" is outside the project directory {cwd}; the command ran in {cwd} instead)\n{}\n",
+                canon(dir.path())
+            )
+        );
+    }
+}
+
+/// An absolute workdir inside cwd (Llama-3.1-8B's usual call) gives the
+/// same bytes as v0.42.0: the command's output and nothing else.
+#[test]
+fn bash_workdir_absolute_inside_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let out = run(
+        &reg,
+        &mut ctx,
+        "bash",
+        json!({"command": "pwd; echo hi >&2; exit 2", "workdir": sub.to_str().unwrap()}),
+    )
+    .unwrap();
+    assert_eq!(out.output, format!("{}\nhi\n(exit code 2)", canon(&sub)));
+}
+
+/// An existing directory outside the project that is not an ancestor (a
+/// deliberate /tmp-style workdir) gives the same bytes as v0.42.0. The
+/// test's own cwd sits under /tmp, which makes /tmp itself an ancestor
+/// here, so a sibling temp dir stands in for it.
+#[test]
+fn bash_workdir_other_outside_dir_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let out = run(
+        &reg,
+        &mut ctx,
+        "bash",
+        json!({"command": "pwd", "workdir": elsewhere.path().to_str().unwrap()}),
+    )
+    .unwrap();
+    assert_eq!(out.output, format!("{}\n", canon(elsewhere.path())));
+}
+
+/// A missing workdir is refused before the approval prompt and the spawn,
+/// and before the -p mutation refusal, with a message naming it.
+#[test]
+fn bash_workdir_missing_is_refused_before_prompt_and_spawn() {
+    use temur::tools::{ApprovalAnswer, ApprovalRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let count = std::rc::Rc::clone(&asked);
+    ctx.approver = Some(Box::new(move |_: &ApprovalRequest| {
+        count.set(count.get() + 1);
+        ApprovalAnswer::AllowOnce
+    }));
+    for given in ["nope", "/no/such/dir/anywhere"] {
+        let err = run(
+            &reg,
+            &mut ctx,
+            "bash",
+            json!({"command": "touch ran.txt", "workdir": given}),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("workdir \"{given}\" does not exist or is not a directory. Leave workdir out to run the command in the current directory.")
+        );
+    }
+    assert_eq!(asked.get(), 0, "no approval prompt for a missing workdir");
+    assert!(!dir.path().join("ran.txt").exists(), "nothing spawned");
+
+    let mut ctx = ctx_in(dir.path());
+    ctx.refuse_mutations = true;
+    let err = run(&reg, &mut ctx, "bash", json!({"command": "true", "workdir": "nope"})).unwrap_err();
+    assert!(err.to_string().starts_with("workdir \"nope\" does not exist"), "{err}");
+}
+
 #[test]
 fn glob_matches_and_sorts() {
     let dir = tempfile::tempdir().unwrap();
@@ -4841,7 +4942,6 @@ fn the_registry_names_the_tools_whose_results_only_acknowledge_a_change() {
         assert!(!reg.acknowledges(name), "{name}");
     }
 }
-
 
 // --- U2: limit 0 / timeout 0 mean "not given" --------------------------------
 

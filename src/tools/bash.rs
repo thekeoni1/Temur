@@ -285,6 +285,53 @@ struct Params {
     workdir: Option<String>,
 }
 
+/// Where a bash call runs, as decided by [`resolve_workdir`].
+#[derive(Debug, PartialEq, Eq)]
+enum Workdir {
+    /// Run here, the path exactly as today: cwd for an absent or blank
+    /// workdir, else `cwd.join(given)` (an absolute workdir is kept as
+    /// given, byte for byte).
+    Run(std::path::PathBuf),
+    /// The workdir was "/" or an ancestor of cwd: run in cwd and start the
+    /// result with this line.
+    Redirect(String),
+}
+
+/// The directory a bash call runs in (v044 W, design (c)). Absent, blank
+/// (T31) and anything inside the project directory run as before. "/" and
+/// the ancestors of the project directory are what a small model writes
+/// when it means "here" (W report: "/" and "/home" on the desktop, "/" on
+/// the laptop), and where `find .` or `> out.txt` do damage or lose the
+/// output, so they run in cwd with a note. A workdir that does not exist
+/// is refused before the approval prompt and the spawn, naming the path
+/// (p2 B3; the spawn's own error did not). Any other existing directory,
+/// e.g. /tmp, and a path that is a file (the spawn fails with the OS's
+/// error) run exactly as before. Inside and outside are decided on
+/// canonical paths, compared by component, as the key guard does.
+fn resolve_workdir(given: Option<&str>, cwd: &std::path::Path) -> Result<Workdir, String> {
+    use super::guard::canonicalize_lenient;
+    let Some(w) = given.filter(|w| !w.trim().is_empty()) else {
+        return Ok(Workdir::Run(cwd.to_path_buf()));
+    };
+    let joined = cwd.join(w);
+    if let Err(e) = std::fs::metadata(&joined) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Err(format!(
+                "workdir \"{w}\" does not exist or is not a directory. Leave workdir out to run the command in the current directory."
+            ));
+        }
+    }
+    let c = canonicalize_lenient(cwd);
+    let target = canonicalize_lenient(&joined);
+    if !target.starts_with(&c) && c.starts_with(&target) {
+        return Ok(Workdir::Redirect(format!(
+            "(workdir \"{w}\" is outside the project directory {cwd}; the command ran in {cwd} instead)",
+            cwd = cwd.display()
+        )));
+    }
+    Ok(Workdir::Run(joined))
+}
+
 /// T60 P2b: the sentence both nudges end with. Measured on Qwen3-4B
 /// (t60-2026-09-10, eight task 12 runs on two binaries): asked for a
 /// PDF, the model wrote its text to a .txt with the write tool and then
@@ -435,11 +482,16 @@ impl Tool for BashTool {
         // parroted that error text back into the next call's arguments and
         // got nowhere. Treating it as absent costs nothing: no real
         // directory is named by an empty string.
-        let workdir = p
-            .workdir
-            .filter(|w| !w.trim().is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| ctx.cwd.clone());
+        //
+        // v044 W: resolve_workdir decides the directory before
+        // decide_sandbox and the approval prompt, so the user is asked about
+        // the directory that is actually used, and a missing one is named
+        // before anything is asked or spawned.
+        let (workdir, redirect_note) =
+            match resolve_workdir(p.workdir.as_deref(), &ctx.cwd).map_err(ToolError::Failed)? {
+                Workdir::Run(dir) => (dir, None),
+                Workdir::Redirect(note) => (ctx.cwd.clone(), Some(note)),
+            };
 
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
@@ -573,6 +625,10 @@ impl Tool for BashTool {
                 output.push('\n');
             }
             output.push_str("(interrupted by user)");
+            if let Some(note) = &redirect_note {
+                output.insert(0, '\n');
+                output.insert_str(0, note);
+            }
             // An interrupted command is an error result: the model must not
             // treat whatever partial output exists as the command's outcome.
             return Err(ToolError::Failed(output));
@@ -600,6 +656,10 @@ impl Tool for BashTool {
         }
         if output.is_empty() {
             output.push_str("(no output)");
+        }
+        if let Some(note) = redirect_note {
+            output.insert(0, '\n');
+            output.insert_str(0, &note);
         }
 
         Ok(ToolOutput {
@@ -638,6 +698,87 @@ mod tests {
         assert_eq!(decide_sandbox(true, true, true, || false), SandboxDecision::Plain);
         assert_eq!(decide_sandbox(true, false, true, || false), SandboxDecision::Ask);
         assert_eq!(decide_sandbox(true, false, false, || false), SandboxDecision::Refuse);
+    }
+
+    /// v044 W, design (c): the resolve_workdir table. Layout under one
+    /// temp root: root/proj is the project dir (cwd), root/other an
+    /// unrelated directory, root/projlink a symlink to proj.
+    #[test]
+    fn workdir_design_c_table() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let cwd = root.join("proj");
+        let other = root.join("other");
+        std::fs::create_dir_all(cwd.join("sub")).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(cwd.join("f.txt"), "x").unwrap();
+        symlink(&other, cwd.join("to-other")).unwrap();
+        symlink(&root, cwd.join("to-root")).unwrap();
+        symlink(&cwd, root.join("projlink")).unwrap();
+        let s = |p: &std::path::Path| p.to_str().unwrap().to_string();
+        let redirect = |given: &str, cwd: &std::path::Path| {
+            Workdir::Redirect(format!(
+                "(workdir \"{given}\" is outside the project directory {c}; the command ran in {c} instead)",
+                c = cwd.display()
+            ))
+        };
+        let missing = |given: &str| {
+            format!("workdir \"{given}\" does not exist or is not a directory. Leave workdir out to run the command in the current directory.")
+        };
+
+        // Absent and blank (T31): cwd.
+        assert_eq!(resolve_workdir(None, &cwd), Ok(Workdir::Run(cwd.clone())));
+        for blank in ["", "   ", "\t\n"] {
+            assert_eq!(resolve_workdir(Some(blank), &cwd), Ok(Workdir::Run(cwd.clone())), "{blank:?}");
+        }
+        // "." and relative inside: run there.
+        assert_eq!(resolve_workdir(Some("."), &cwd), Ok(Workdir::Run(cwd.join("."))));
+        assert_eq!(resolve_workdir(Some("sub"), &cwd), Ok(Workdir::Run(cwd.join("sub"))));
+        // Absolute inside: the given path, byte for byte (Llama-8B's case).
+        let abs_sub = s(&cwd.join("sub"));
+        assert_eq!(
+            resolve_workdir(Some(&abs_sub), &cwd),
+            Ok(Workdir::Run(std::path::PathBuf::from(&abs_sub)))
+        );
+        let abs_cwd = s(&cwd);
+        assert_eq!(resolve_workdir(Some(&abs_cwd), &cwd), Ok(Workdir::Run(cwd.clone())));
+        // Root and ancestors: redirected to cwd with the note.
+        for given in ["/", "..", "../..", &s(&root), &s(root.parent().unwrap())] {
+            assert_eq!(resolve_workdir(Some(given), &cwd), Ok(redirect(given, &cwd)), "{given}");
+        }
+        // An existing non-ancestor outside: unchanged.
+        let abs_other = s(&other);
+        assert_eq!(
+            resolve_workdir(Some(&abs_other), &cwd),
+            Ok(Workdir::Run(std::path::PathBuf::from(&abs_other)))
+        );
+        assert_eq!(resolve_workdir(Some("../other"), &cwd), Ok(Workdir::Run(cwd.join("../other"))));
+        // Missing, inside and outside: refused, named as given.
+        for given in ["nope", "sub/nope", "/no/such/dir/anywhere", "../nope"] {
+            assert_eq!(resolve_workdir(Some(given), &cwd), Err(missing(given)), "{given}");
+        }
+        // Symlink inside pointing out to a non-ancestor: runs there, as today.
+        assert_eq!(
+            resolve_workdir(Some("to-other"), &cwd),
+            Ok(Workdir::Run(cwd.join("to-other")))
+        );
+        // Symlink inside pointing at an ancestor: redirected.
+        assert_eq!(resolve_workdir(Some("to-root"), &cwd), Ok(redirect("to-root", &cwd)));
+        // Symlinked cwd: inside stays inside, ancestors are still ancestors,
+        // and the note names cwd as the session has it.
+        let lcwd = root.join("projlink");
+        let abs_in = s(&cwd.join("sub"));
+        assert_eq!(
+            resolve_workdir(Some(&abs_in), &lcwd),
+            Ok(Workdir::Run(std::path::PathBuf::from(&abs_in)))
+        );
+        assert_eq!(resolve_workdir(Some("sub"), &lcwd), Ok(Workdir::Run(lcwd.join("sub"))));
+        assert_eq!(resolve_workdir(Some("/"), &lcwd), Ok(redirect("/", &lcwd)));
+        assert_eq!(resolve_workdir(Some(".."), &lcwd), Ok(redirect("..", &lcwd)));
+        // A file, not a directory: passed through as today (the spawn fails
+        // with the OS error).
+        assert_eq!(resolve_workdir(Some("f.txt"), &cwd), Ok(Workdir::Run(cwd.join("f.txt"))));
     }
 
     #[test]

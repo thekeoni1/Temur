@@ -163,7 +163,7 @@ impl GuardSnapshot<'_> {
 /// missing directory stops the split (`file_name()` is `None`); the
 /// original path is returned and the component-wise prefix rule still
 /// applies to it.
-fn canonicalize_lenient(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_lenient(path: &Path) -> PathBuf {
     if let Ok(c) = path.canonicalize() {
         return c;
     }
