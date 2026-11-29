@@ -17406,3 +17406,125 @@ The operator's word, "great, push", was typed in the cut session.
 - No dogfood or soak of the published v0.41.0 asset has run yet. ARM
   is verified at build level only.
 - T70 parts 2 and 3 ship nothing in this release.
+
+## v0.42.0 ship record
+
+2026-11-28. **The unattended nudge quotes the task, and 0 means the
+default, shipped at tag `v0.42.0`.** A MINOR release: the milestone
+T72, parts U1 and U2. The range is `b9090b7..2c9b1dc`, 5 commits: U2
+`bbea76e`, U1 `bd51118`, its docs `553c575`, the ROADMAP entry
+`b300a61`, and the bump `2c9b1dc`. Main was fast-forwarded to them and
+they were pushed together with the tag. The branch itself was not
+pushed. 13 files changed, 456 insertions and 26 deletions. The number
+is v0.42.0 because no v0.42.0 had been released; branch names do not
+set the number.
+
+- **The cut ran on the desktop.**
+
+The CHANGELOG's two v0.42.0 items ship as written in `2c9b1dc`:
+
+- When the unattended nudge fires, it quotes the prompt of the turn it
+  fires in (capped at 1500 bytes) and asks the model to check each
+  thing that prompt asks for against what it produced, and to fix what
+  does not match.
+- read `limit: 0` and bash `timeout: 0` mean the default.
+
+### Measurement
+
+Qwen3.5-4B, reasoning off, with and without the new nudge, measured
+before the cut. The rule was set before the runs: a gain of 4 or more
+on the 12 targeted runs, and a loss of no more than 1 on the 24.
+
+- On the two tasks where the failures were seen, 6 runs each: **2 of
+  12** passed without the new nudge, **11 of 12** with it.
+- On the full 24-run task set: **20 of 24** without it, **23 of 24**
+  with it.
+- The rule is met. The 0 fix is claimed by its tests, not measured.
+
+### Eval
+
+The nine-task eval on the staged i686 asset, Qwen3.5-4B at a window
+of 8192, served with `--reasoning off`, on CPU, one run: **9/9**. Of
+the four ungated tasks 10-13, task 13 failed on a context overflow at
+8192, as in v0.41.0 (recorded, not worked).
+
+Finding for the queue: `scripts/weak_model_eval.sh` mounts the
+directory of `MUSL_BIN` and runs a file named `temur` from it, and
+looks for the read-back test binary in `deps/` beside it. The staged
+asset has a versioned name and no `deps/`, so the first two attempts
+ran no task against the model. The run that counts used a
+byte-identical copy of the staged asset named `temur`, with
+`READBACK_BIN` set to the test binary from the gate build. The
+preflight checks neither the name nor the layout.
+
+### Sizes
+
+| asset | bytes | MB | v0.41.0 | change | under 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,389,036 | 8.39 | 8,388,268 | +768 | 1,610,964 |
+| x86_64 | 9,959,784 | 9.96 | 9,959,336 | +448 | 40,216 |
+| aarch64 | 8,045,640 | 8.05 | 8,045,576 | +64 | 1,954,360 |
+| armv7 | 7,764,472 | 7.76 | 7,764,600 | -128 | 2,235,528 |
+
+README:37-38 reads **8.39 MB** on i686 and **9.96 MB** on x86_64,
+unchanged. The x86_64 watch item stands: **40,216 bytes** under
+10,000,000.
+
+### Gates
+
+Logs are in `~/v043-logs/`. The cut report is `~/v043-report.md`.
+
+- `scripts/bump_version.sh 0.42.0` changed the four pinning files. Its
+  README hits were the five tag pins and the size sentence; no dated
+  record was hit, so nothing was reverted. The `bump_version.sh:37`
+  finding from v0.41.0 stands.
+- `release.sh` at `2c9b1dc`, at a clean tree, exited 0. check.sh ran on
+  both paths, with 48 test-result lines summing to 3,099 passed and 0
+  failed. The leak grep was clean, 4/4 artifacts were gated, the
+  metadata drift check matched all 4 profiles, and the installer test
+  passed against a local server.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `f5e6b579...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push", was typed in the cut session.
+
+- Annotated tag `v0.42.0` points at `2c9b1dc`, tag object
+  `c6fdb1a9e6306e5f9d3913ca171fba77c31a5f20`. The message is
+  `temur v0.42.0 - the unattended nudge quotes the task (T72)`.
+- `git push origin main v0.42.0`: main `b9090b7..2c9b1dc`, plus the new
+  tag. The remote carries 51 tags. CI on `2c9b1dc` completed with
+  success at 04:29:54Z.
+- The release was created with the command `release.sh` printed:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.42.0`, release id
+  462067866.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is marked latest.
+  - It has five assets.
+  - The notes are the CHANGELOG v0.42.0 section body (858 bytes). The
+    raw API body is identical.
+- The CHANGELOG and the tag are dated 2026-11-28, the local commit
+  date, and the release was published 2026-11-29T04:23:26Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.42.0`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `5ff540ab89498c67a25670f80b24b987dec44f7bcb7a09b456fdc51101ca8458` |
+| x86_64-unknown-linux-musl | `faca730a47d153bf4b657f847613d8c1b67c631876cd4a591f9e2225787474ef` |
+| aarch64-unknown-linux-musl | `4819a797c2897b90a4c239f49f83d6312b6119123efe5c3db7f7cc915933c079` |
+| armv7-unknown-linux-musleabihf | `376ab5b48cb2fb9d74d76504b89d4981846f0a4ea6126d37b5dd89661496d80a` |
+| SHA256SUMS (428 bytes) | `f5e6b5796517c21fb74c30b7ffeaab6edd0505b59e2df9b2ad050566c269d6a8` |
+
+### What this release does NOT establish
+
+- The measurement is one model, Qwen3.5-4B. The eval figure is one run
+  on CPU.
+- The 0 fix is claimed by its tests, not measured.
+- The task 13 context overflow at 8192 is recorded, not worked.
+- No dogfood or soak of the published v0.42.0 asset has run yet. ARM
+  is verified at build level only.
