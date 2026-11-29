@@ -1659,7 +1659,7 @@ sent `0` for optional numeric arguments where it meant "not given".
    runs (a gain of 4 or more on the 12, a loss of no more than 1 on the
    24) is met. With the new nudge, the model wrote or edited a file after
    the nudge in 7 of the 12 targeted runs; with the old nudge, in 0 of the
-   11 runs where it fired.
+   12 runs where it fired.
    The 0 fix is claimed by its tests, not measured.
 
 ### T70: small local models score higher (plan and as built, 2026-11-25)
