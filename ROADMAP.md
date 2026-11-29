@@ -1632,8 +1632,7 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
 ### T72: the unattended nudge quotes the task; 0 means the default (as built, 2026-11-28)
 
 T72 follows v0.41.0 and changes the harness only. The operator approved
-it on 2026-11-28. It is built on the branch `v043` and is in no release.
-T71 stays held on `v042`.
+it on 2026-11-28. It shipped in v0.42.0.
 
 Why: in the failing runs of a small local model, the model read its file
 back after the unattended nudge and still claimed the file had a

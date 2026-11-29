@@ -2,6 +2,22 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.42.0 - 2026-11-28
+
+- When the unattended nudge fires, it now quotes the prompt of the turn
+  it fires in and asks the model to check each thing that prompt asks
+  for against what it actually produced, one item at a time, and to fix
+  what does not match. The quote is capped at 1500 bytes; a longer
+  prompt is cut at a character boundary, with a line giving the bytes
+  shown. The firing conditions and the `unattended_nudge` opt-out are
+  unchanged. With Qwen3.5-4B, on the two tasks where the failures were
+  seen, 11 of 12 runs passed with the new nudge and 2 of 12 without it;
+  on the full 24-run task set, 23 of 24 with it and 20 of 24 without.
+- read `limit: 0` and bash `timeout: 0` now mean the default (2000
+  lines, and the default timeout). Before, `limit: 0` returned no lines
+  and `timeout: 0` killed the command at once. Negative values are
+  still rejected.
+
 ## v0.41.0 - 2026-11-25
 
 - The default local model is Qwen3.5-4B (Q4_K_M), replacing
