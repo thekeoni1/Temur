@@ -1629,6 +1629,28 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   `\text \mathrm \textbf \textit \mathbf` unwrap to their argument, `~`
   becomes a space; `\frac` and friends stay honest source by design.
 
+### T73: a bash workdir at "/" or above the project runs in the project (as built, 2026-11-29)
+
+T73 follows v0.42.0 and changes the harness only. The operator approved
+it on 2026-11-29. It shipped in v0.42.1.
+
+Why: a small local model sometimes sent bash a `workdir` of "/" or
+"/home", so its commands ran outside the project, and a `workdir` that
+did not exist reached the approval prompt before it failed.
+
+1. **Root and parents run in the project.** A `workdir` of "/" or of a
+   directory above the project ("..", "/home") runs the command in the
+   project directory, and the result starts with one line saying so.
+   Paths are compared canonical, by component.
+2. **A missing workdir is refused early.** A `workdir` that does not
+   exist is refused with a message that names it, before the approval
+   prompt and before anything runs.
+3. **Everything else is unchanged.** Absent, blank, ".", any path
+   inside the project, and any other existing directory such as /tmp
+   run as before. No tool schema or prompt change.
+
+The fix is claimed by its tests, not measured.
+
 ### T72: the unattended nudge quotes the task; 0 means the default (as built, 2026-11-28)
 
 T72 follows v0.41.0 and changes the harness only. The operator approved

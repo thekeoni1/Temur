@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.42.1 - 2026-11-29
+
+- A bash `workdir` of "/" or of a directory above the project (such as
+  ".." or "/home") now runs the command in the project directory, and
+  the result starts with one line saying so. A `workdir` that does not
+  exist is refused with a message that names it, before the approval
+  prompt. Any other directory, such as /tmp, and a `workdir` inside the
+  project run as before.
+
 ## v0.42.0 - 2026-11-28
 
 - When the unattended nudge fires, it now quotes the prompt of the turn

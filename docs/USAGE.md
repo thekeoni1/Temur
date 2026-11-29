@@ -2129,8 +2129,12 @@ six calls buy only a notice, and why the gap to eighteen is wide.
 An empty or whitespace `workdir` on bash falls back to the working
 directory (a model that filled it with `""` used to get `failed to
 spawn shell: No such file or directory (os error 2)` and parrot that
-text into its next call); a workdir naming a missing path still fails,
-loudly.
+text into its next call). A workdir that does not exist is refused
+with a message that names it, before the approval prompt. A workdir of
+"/" or of a directory above the project (`..`, `/home`) runs the
+command in the project directory instead, and the result starts with
+one line saying so; any other directory, such as `/tmp`, runs as
+given.
 
 Binary refusals suggest the right tool. `read` refuses binary files
 it cannot parse (PDFs and office documents it reads directly; see
