@@ -67,8 +67,9 @@
 #                            only, nonzero = exit 1 when ANY run is below it
 #         EVAL_KEEP_ALL      1 = archive every task's artifacts, not just the
 #                            failures (default 0)
-#         EVAL_TRANSCRIPT_DIR  where per-task transcripts, per-run results and
-#                            kept artifacts are stored
+#         EVAL_TRANSCRIPT_DIR  where per-task transcripts, per-run results,
+#                            temur's exit status per task (exit-status.txt)
+#                            and kept artifacts are stored
 #         CHAT_TEMPLATE_FILE  path to a .jinja chat template to serve the
 #                            model with INSTEAD of its bundled one. Unset
 #                            (the default) is byte-identical to before.
@@ -377,6 +378,10 @@ T59LOG="$EVAL_ROOT/task5-glob.txt"
 T60LOG="$EVAL_ROOT/documents.txt"
 T62LOG="$EVAL_ROOT/task13-pdf-section.txt"
 : > "$T60LOG"
+# temur's exit status per task per run (run|task|name|exit|seconds),
+# kept with the transcripts because $EVAL_ROOT is removed at teardown.
+EXITLOG="$EVAL_TRANSCRIPT_DIR/exit-status.txt"
+: > "$EXITLOG"
 
 trimmed() { cat "$1" 2>/dev/null | tr -d '[:space:]' || true; }
 
@@ -456,6 +461,9 @@ run_task() {
     if [ "$EVAL_TASK_TIMEOUT" -gt 0 ] && [ "$rc" -ne 0 ] && [ "$SECS" -ge "$EVAL_TASK_TIMEOUT" ]; then
         TIMED_OUT=1
     fi
+    # temur's exit status, one row per task in one shape for all thirteen
+    # (task 13 included), beside the scores and never summed into them.
+    printf '%s|%s|%s|%s|%s\n' "$RUN" "$n" "$name" "$rc" "$SECS" >> "$EXITLOG"
 }
 
 # archive_task <n> <PASS|FAIL>: keeps a failed task's evidence before
@@ -1096,6 +1104,7 @@ echo "  template  : $(template_desc)"
 echo "  profile   : $PROMPT_PROFILE, max_tokens $EVAL_MAX_TOKENS"
 echo "  transcripts: $EVAL_TRANSCRIPT_DIR/task<n>.run<r>.txt"
 echo "  results    : $EVAL_TRANSCRIPT_DIR/results.run<r>.txt"
+echo "  exit status: $EXITLOG (run|task|name|exit|seconds)"
 template_banner
 BELOW=0
 while IFS='|' read -r r score denom; do
@@ -1113,6 +1122,7 @@ while IFS='|' read -r r score denom; do
     grep "^$r|" "$T60LOG" 2>/dev/null | cut -d'|' -f2- | while IFS= read -r t60row; do
         echo "T60 (run $r): $t60row"
     done
+    echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then
         BELOW=1
     fi
