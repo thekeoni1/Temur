@@ -226,6 +226,10 @@ trap teardown EXIT INT TERM
 echo "==== weak-model eval: preflight ===="
 
 [ -x "$MUSL_BIN" ] || { echo "FAIL: musl binary not found at $MUSL_BIN (build with: cargo build --release --target i686-unknown-linux-musl)"; exit 1; }
+# Every task runs /app/temur from MUSL_BIN's directory mounted at /app, so a
+# binary staged under any other name would leave each task running whatever
+# "temur" sits beside it, or nothing.
+[ "$(basename "$MUSL_BIN")" = temur ] || { echo "FAIL: MUSL_BIN must be a file named temur (got '$(basename "$MUSL_BIN")'): the tasks run /app/temur from its directory; stage it as <dir>/temur"; exit 1; }
 readelf -l "$MUSL_BIN" | grep -q 'INTERP' && { echo "FAIL: INTERP present — binary is not static"; exit 1; }
 readelf -d "$MUSL_BIN" 2>/dev/null | grep -q 'NEEDED' && { echo "FAIL: NEEDED entries — binary is not static"; exit 1; }
 echo "OK: musl binary static (no INTERP, no NEEDED)"
