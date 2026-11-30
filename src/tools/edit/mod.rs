@@ -191,14 +191,14 @@ impl EditTool {
         let result = matchers::fuzzy_match(content, &p.old_string);
         if p.replace_all {
             return Err(match result {
-                matchers::FuzzyResult::NoMatch => ToolError::failed(NOT_FOUND_MSG),
+                matchers::FuzzyResult::NoMatch => not_found(content, &p.old_string),
                 _ => ToolError::failed(
                     "replaceAll requires an exact match. Re-read the file and copy the text exactly, or make individual edits without replaceAll.",
                 ),
             });
         }
         match result {
-            matchers::FuzzyResult::NoMatch => Err(ToolError::failed(NOT_FOUND_MSG)),
+            matchers::FuzzyResult::NoMatch => Err(not_found(content, &p.old_string)),
             matchers::FuzzyResult::Ambiguous { count, matcher } => {
                 // F28 (review finding 6): widening oldString on a file with no
                 // trusted read would only be refused next; a read resolves both.
@@ -308,6 +308,43 @@ fn shown_refusal(path: &std::path::Path, state: ShownState, read_pending: bool) 
 }
 
 const NOT_FOUND_MSG: &str = "oldString was not found in the file, even with whitespace-tolerant matching. Re-read the file and copy the text exactly.";
+
+/// v046 B2: the not-found answer, plus one sentence when oldString differs
+/// from exactly one place in the file only in its quote characters (' for
+/// " or the other way round; the v042 T0 table: 16 of 115 assessable misses,
+/// all a print(...) line). Both texts are compared with every ' and " read
+/// as one character; both are ASCII, so offsets stay aligned. The edit is
+/// never applied from this match. No such match, or two or more: the text
+/// is NOT_FOUND_MSG, byte for byte.
+fn not_found(content: &str, old: &str) -> ToolError {
+    match quote_only_match(content, old) {
+        Some(range) => {
+            let (first, last) = line_range(content, &range);
+            let at = if first == last { format!("line {first}") } else { format!("lines {first}-{last}") };
+            ToolError::failed(format!(
+                "{NOT_FOUND_MSG} A match that differs only in quotes (' and \") exists at {at}; copy it exactly, with the file's quotes."
+            ))
+        }
+        None => ToolError::failed(NOT_FOUND_MSG),
+    }
+}
+
+/// The byte range of the single place `old` matches once ' and " are read
+/// as the same character, or None (no quote in `old`, no match, or more
+/// than one).
+fn quote_only_match(content: &str, old: &str) -> Option<std::ops::Range<usize>> {
+    if old.is_empty() || !old.contains(['\'', '"']) {
+        return None;
+    }
+    let fold = |s: &str| s.replace('\'', "\"");
+    let (c, o) = (fold(content), fold(old));
+    let mut hits = c.match_indices(o.as_str());
+    let (start, _) = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(start..start + o.len())
+}
 
 /// The edit tool's answer when it cannot read `path` as text.
 fn read_error(path: &std::path::Path, e: std::io::Error) -> ToolError {

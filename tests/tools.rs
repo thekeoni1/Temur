@@ -5014,3 +5014,51 @@ fn read_and_bash_schemas_say_zero_means_the_default() {
     assert!(defs.contains("The maximum number of lines to read (defaults to 2000; 0 means the default)"));
     assert!(defs.contains("Optional timeout in milliseconds (0 means the default)"));
 }
+
+/// v046 B2: an oldString that differs from one place in the file only in
+/// its quotes gets the not-found text plus one sentence naming the line;
+/// nothing is applied. Two such places, or none: the not-found text byte
+/// for byte, as before.
+#[test]
+fn edit_quote_only_miss_names_the_line_and_applies_nothing() {
+    const NOT_FOUND: &str = "oldString was not found in the file, even with whitespace-tolerant matching. Re-read the file and copy the text exactly.";
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let f = dir.path().join("greet.py");
+    let edit = |ctx: &mut ToolCtx, old: &str, all: bool| {
+        run(
+            &reg,
+            ctx,
+            "edit",
+            json!({"filePath": f.to_str().unwrap(), "oldString": old, "newString": "X", "replaceAll": all}),
+        )
+        .unwrap_err()
+        .to_string()
+    };
+
+    // Quote-only miss, single line: hint names line 3. Mixed quotes too.
+    let body = "import sys\n\nprint('Hello, ' + name)\n";
+    std::fs::write(&f, body).unwrap();
+    let hint = |at: &str| {
+        format!("{NOT_FOUND} A match that differs only in quotes (' and \") exists at {at}; copy it exactly, with the file's quotes.")
+    };
+    assert_eq!(edit(&mut ctx, "print(\"Hello, \" + name)", false), hint("line 3"));
+    assert_eq!(edit(&mut ctx, "print(\"Hello, ' + name)", false), hint("line 3"));
+    // replaceAll takes the same not-found path.
+    assert_eq!(edit(&mut ctx, "print(\"Hello, \" + name)", true), hint("line 3"));
+    // Spanning lines: the range is named.
+    std::fs::write(&f, "a = 'x'\nb = \"y\"\nc\n").unwrap();
+    assert_eq!(edit(&mut ctx, "a = \"x\"\nb = 'y'", false), hint("lines 1-2"));
+    // Nothing applied.
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "a = 'x'\nb = \"y\"\nc\n");
+
+    // Ambiguous: two quote-only matches -> no hint.
+    std::fs::write(&f, "print('a')\nprint('a')\n").unwrap();
+    assert_eq!(edit(&mut ctx, "print(\"a\")", false), NOT_FOUND);
+    // No match even with quotes folded, and no quote at all: unchanged text.
+    std::fs::write(&f, body).unwrap();
+    assert_eq!(edit(&mut ctx, "print(\"Goodbye\")", false), NOT_FOUND);
+    assert_eq!(edit(&mut ctx, "no such line", false), NOT_FOUND);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), body);
+}
