@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.43.0 - 2026-11-30
 
 - Before each request is sent, temur now estimates its full size against
   the context window, counting characters outside plain ASCII text at

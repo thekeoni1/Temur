@@ -1629,6 +1629,36 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   `\text \mathrm \textbf \textit \mathbf` unwrap to their argument, `~`
   becomes a space; `\frac` and friends stay honest source by design.
 
+### T74: requests that do not fit the context window (as built, 2026-11-30)
+
+T74 follows v0.42.1 and changes the harness only. The operator approved
+it on 2026-11-29 and 2026-11-30. It shipped in v0.43.0.
+
+Why: with a small context window, a turn that had already folded could
+still send a request the server rejected, a retry was sent without
+being sized again, and with `auto_compact` off (the REPL and TUI
+default) the only remedy was to cut the largest tool result.
+
+1. **After an overflow (X).** With `auto_compact` on, a turn that the
+   server has rejected once may fold again at the advisory threshold,
+   up to three more times after its usual three. When a retry is
+   rejected again, temur halves the largest tool result and retries, up
+   to three more times per request, before it reports the error.
+2. **A size check before each request (P).** temur estimates the whole
+   request against the window, counting characters outside plain ASCII
+   text at 1.5 tokens each. At the window it folds the turn once if it
+   can, else halves the largest tool result, at most four steps per
+   request. It folds at most three times per turn, a bound of its own:
+   these folds neither use up the recoveries after a server rejection
+   nor count as one. A conversation below the window sends the same
+   requests as before.
+3. **Folding with `auto_compact` off (R).** A request that does not
+   fit, rejected by the server or predicted by the check, folds the
+   turn as one-shot runs do. The 80% advisory is unchanged.
+
+A measurement against v0.42.1 on the same day showed no regression on
+the core tasks.
+
 ### T73: a bash workdir at "/" or above the project runs in the project (as built, 2026-11-29)
 
 T73 follows v0.42.0 and changes the harness only. The operator approved
