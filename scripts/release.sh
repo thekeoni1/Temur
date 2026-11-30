@@ -273,13 +273,15 @@ else
     TITLE="temur $TAG - <name> (T<n>)"
 fi
 # The title is printed for pasting into a shell, so it is single-quoted with
-# each ' written as '\'' : a tag message holding quotes, $ or backticks then
-# pastes as the same string instead of breaking the command or expanding.
+# each ' written as '\'' : a tag message holding quotes, $, backticks or
+# backslashes then pastes as the same string instead of breaking the
+# command or expanding.
 shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 echo "  run from inside the repo worktree (gh resolves the repo from git):"
 echo ""
 echo "    gh release create $TAG \\"
-echo "      --title $(shell_quote "$TITLE") \\"
+# printf, not echo: dash's echo reads backslash escapes (\t, \c) in the title.
+printf '      --title %s \\\n' "$(shell_quote "$TITLE")"
 echo "      --notes-file <notes> \\"
 echo "      $STAGE/temur-$TAG-* $STAGE/SHA256SUMS"
 echo ""
