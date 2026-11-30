@@ -230,6 +230,9 @@ echo "==== weak-model eval: preflight ===="
 # binary staged under any other name would leave each task running whatever
 # "temur" sits beside it, or nothing.
 [ "$(basename "$MUSL_BIN")" = temur ] || { echo "FAIL: MUSL_BIN must be a file named temur (got '$(basename "$MUSL_BIN")'): the tasks run /app/temur from its directory; stage it as <dir>/temur"; exit 1; }
+# readelf must read the file at all: on a non-ELF file it errors, prints
+# no INTERP or NEEDED, and the two checks below would pass it as static.
+readelf -h "$MUSL_BIN" >/dev/null 2>&1 || { echo "FAIL: $MUSL_BIN is not an ELF file (readelf cannot read its header)"; exit 1; }
 readelf -l "$MUSL_BIN" | grep -q 'INTERP' && { echo "FAIL: INTERP present — binary is not static"; exit 1; }
 readelf -d "$MUSL_BIN" 2>/dev/null | grep -q 'NEEDED' && { echo "FAIL: NEEDED entries — binary is not static"; exit 1; }
 echo "OK: musl binary static (no INTERP, no NEEDED)"
