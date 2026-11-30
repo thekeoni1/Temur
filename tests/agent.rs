@@ -7295,6 +7295,9 @@ fn overflow_recovery_respects_the_per_turn_bound() {
         Some(1000),
         true,
     );
+    // v045: the estimate is modelled as having missed this overflow (the
+    // plain-code under-estimate), so the reactive path runs on its own.
+    session.disable_presend_check_for_tests();
     let mut events = vec![];
     let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
     assert!(
@@ -7336,6 +7339,9 @@ fn an_overflow_after_three_proactive_folds_is_recovered() {
     script.extend([overflow_error(), Ok(summary_response("S4")), Ok(done())]);
     let (mut session, requests) =
         session_overflow(dir.path(), script, None, 0, Some(1000), true);
+    // v045: the estimate is modelled as having missed this overflow (the
+    // plain-code under-estimate), so the reactive path runs on its own.
+    session.disable_presend_check_for_tests();
     let events = collect_events(&mut session, "the task");
     let n = notices(&events);
     assert_eq!(
@@ -7451,6 +7457,9 @@ fn after_an_overflow_crossings_fold_again_up_to_three_then_advise() {
         Ok(done()),
     ]);
     let (mut session, requests) = session_overflow(dir.path(), script, None, 0, Some(1000), true);
+    // v045: the estimate is modelled as having missed this overflow (the
+    // plain-code under-estimate), so the reactive path runs on its own.
+    session.disable_presend_check_for_tests();
     let n = notices(&collect_events(&mut session, "the task"));
     let ordinary = n.iter().filter(|x| x.ends_with("compacting automatically")).count();
     let again = n.iter().filter(|x| x.ends_with(POST_OVERFLOW_FOLD_SUFFIX)).count();
@@ -7573,12 +7582,14 @@ fn retry_elision_ignores_other_errors_after_a_recovery() {
 }
 
 /// T69 1a: the recovery's own bound holds. No window and no
-/// auto-compaction, so nothing here is proactive and the only arm is the
-/// elision. The result is 20,000 chars and is halved three times, to
-/// about 2,500, still above the 1,024-char floor: the fourth overflow is
-/// refused by the bound and not by the floor. This test pins the value of
-/// the bound; with auto-compaction off it does not show the separation
-/// from the proactive count, which the three tests around it do.
+/// auto-compaction, so nothing here is proactive. The result is 20,000
+/// chars. Recoveries 1 and 2 come before the turn holds three round trips,
+/// so they can only halve it (20,000 -> 10,244 -> 5,365). v045 R(c): by
+/// recovery 3 the turn can fold, and a rejection now folds with
+/// auto-compaction off too, which takes the big result into the summary.
+/// The fourth rejection is refused by the bound: no fourth recovery, and
+/// design B finds nothing above the floor, so the error propagates. (Until
+/// v045 recovery 3 halved as well and B then halved three more times.)
 #[test]
 fn the_fourth_overflow_recovery_in_a_turn_propagates() {
     let dir = tempfile::tempdir().unwrap();
@@ -7591,12 +7602,9 @@ fn the_fourth_overflow_recovery_in_a_turn_propagates() {
             overflow_error(),
             Ok(rt(3, 10)),
             overflow_error(),
+            // v045 R(c): recovery 3's fold.
+            Ok(summary_response("S")),
             Ok(rt(4, 10)),
-            overflow_error(),
-            // v044 X (design B): the bound is spent, so the elision loop
-            // runs alone on the fourth rejected send.
-            overflow_error(),
-            overflow_error(),
             overflow_error(),
         ],
         None,
@@ -7610,20 +7618,19 @@ fn the_fourth_overflow_recovery_in_a_turn_propagates() {
     let n = notices(&events);
     assert_eq!(
         n.iter().filter(|x| *x == OVERFLOW_ELIDE_MARKER).count(),
-        3,
-        "three recoveries and no fourth: {n:?}"
+        2,
+        "recoveries 1 and 2 halve: {n:?}"
     );
-    // v044 X (design B): no fourth RECOVERY (the markers above), but the
-    // bounded elision loop runs alone, three times, with no fold.
-    assert_eq!(retry_elisions(&n), 3, "{n:?}");
-    assert!(!n.iter().any(|x| x == OVERFLOW_COMPACT_MARKER), "{n:?}");
-    // Four round-trips, three retries, the fourth rejected send and its
-    // three rejected elision retries.
-    assert_eq!(requests.borrow().len(), 8 + 3, "no fourth recovery");
-    // The recovery bound, not the floor, stopped the recoveries: the
-    // result was still above the floor when the fourth send was rejected,
-    // which is why the elision loop had something to halve.
-    assert!(n.iter().any(|x| x.ends_with("(elision 1 of 3)")), "{n:?}");
+    assert_eq!(
+        n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(),
+        1,
+        "recovery 3 folds with auto-compaction off (R(c)), and no fourth: {n:?}"
+    );
+    assert!(n.iter().any(|x| x.starts_with("compacted: ")), "{n:?}");
+    assert_eq!(retry_elisions(&n), 0, "nothing left above the floor: {n:?}");
+    // Four round-trips, three retries, recovery 3's summary call, the
+    // fourth rejected send.
+    assert_eq!(requests.borrow().len(), 4 + 3 + 1 + 1, "no fourth recovery");
 }
 
 /// T69 1a, the other direction of the separation: a recovery spends none
@@ -7744,6 +7751,9 @@ fn a_retry_that_overflows_again_after_three_folds_is_elided_to_the_floor_then_pr
     script.extend([overflow_error(), overflow_error()]);
     let (mut session, requests) =
         session_overflow(dir.path(), script, None, 0, Some(1000), true);
+    // v045: the estimate is modelled as having missed this overflow (the
+    // plain-code under-estimate), so the reactive path runs on its own.
+    session.disable_presend_check_for_tests();
     let mut events = vec![];
     let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
     assert!(err.to_string().contains("exceed_context_size_error"), "{err}");
@@ -8371,8 +8381,18 @@ fn one_crossing_gets_one_speaker_across_both_check_sites() {
         false,
     );
     let n = notices(&collect_events(&mut session, "the task"));
-    let spoken: Vec<&String> = n.iter().filter(|x| x.starts_with("context: ")).collect();
+    // v045: the pre-send size check's own lines ("tokens estimated for the
+    // next request") are not crossing speakers; it halves the big result
+    // before the send, which is its job, not a second advisory.
+    let spoken: Vec<&String> = n
+        .iter()
+        .filter(|x| x.starts_with("context: ") && !x.contains("tokens estimated for the next request"))
+        .collect();
     assert_eq!(spoken.len(), 1, "exactly one speaker: {n:?}");
+    assert!(
+        n.iter().any(|x| x.contains("tokens estimated for the next request; truncated")),
+        "{n:?}"
+    );
     assert!(spoken[0].starts_with("context: ~800 of 1000"), "{:?}", spoken[0]);
 }
 
@@ -9290,4 +9310,287 @@ fn the_unattended_nudge_quotes_the_prompt_after_a_compaction() {
         nudge.contains(&format!("<task>\n{prompt}\n</task>")),
         "{nudge}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// v045 P: the pre-send size check, and R(c): brink compaction with
+// auto-compaction off.
+// ---------------------------------------------------------------------------
+
+const PRESEND_MARK: &str = "tokens estimated for the next request";
+
+fn presend_halvings(n: &[String]) -> usize {
+    n.iter()
+        .filter(|x| x.contains(PRESEND_MARK) && x.contains("; truncated the largest tool result before sending: "))
+        .count()
+}
+
+fn presend_folds(n: &[String]) -> usize {
+    n.iter()
+        .filter(|x| x.contains(PRESEND_MARK) && x.contains("; compacting before sending ("))
+        .count()
+}
+
+/// P halves the big result BEFORE it is sent: no rejection is ever seen,
+/// and the line never reaches a request.
+#[test]
+fn presend_halves_before_sending_and_no_rejection_is_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![Ok(cat_rt(dir.path(), "big.txt", 200, 800)), Ok(done())],
+        Some(1_500), // the mock server's own limit, in chars
+        0,
+        Some(1000),
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert!(presend_halvings(&n) >= 1, "{n:?}");
+    assert!(
+        n.iter().any(|x| x.starts_with("context: ~1836 of 1000 tokens estimated for the next request; truncated the largest tool result before sending: 4145 -> 2314 chars (pre-send 1 of 4)")),
+        "{n:?}"
+    );
+    assert_eq!(overflow_markers(&n), 0, "the server never rejected anything: {n:?}");
+    assert_eq!(retry_elisions(&n), 0, "{n:?}");
+    // The first send, then the halved one: no rejected request in between.
+    assert_eq!(requests.borrow().len(), 2);
+    let sent = tool_results(&requests.borrow()[1].messages);
+    assert!(sent[0].chars().count() < 4145, "the halved result is what went out");
+    assert!(!wire_text(&requests).contains(PRESEND_MARK), "status output only");
+}
+
+/// P stops at MAX_PRESEND_ACTIONS_PER_SEND (4) with results still above
+/// the floor, and then sends what it has.
+#[test]
+fn presend_stops_at_four_actions_then_sends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(cat_rt(dir.path(), "a.txt", 200, 100)),
+            // The window is already full: no halving can bring the
+            // estimate under it, so only the bound stops the loop.
+            Ok(cat_rt(dir.path(), "b.txt", 200, 5000)),
+            Ok(done()),
+        ],
+        None,
+        0,
+        Some(4000),
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(presend_halvings(&n), 4, "{n:?}");
+    assert!(n.iter().any(|x| x.ends_with("(pre-send 4 of 4)")), "{n:?}");
+    assert!(!n.iter().any(|x| x.contains("(pre-send 5 of")), "{n:?}");
+    assert_eq!(presend_folds(&n), 0, "two round trips cannot fold: {n:?}");
+    // Three sends: P never refuses to send.
+    assert_eq!(requests.borrow().len(), 3);
+    let largest = tool_results(session.history()).iter().map(|r| r.chars().count()).max().unwrap();
+    assert!(largest > OVERFLOW_ELISION_FLOOR, "the bound stopped it, not the floor: {largest}");
+}
+
+/// P never halves a result at or below the 1024-char floor.
+#[test]
+fn presend_never_goes_below_the_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![Ok(cat_rt(dir.path(), "small.txt", 9, 5000)), Ok(done())], // 900 chars
+        None,
+        0,
+        Some(1000),
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(presend_halvings(&n), 0, "{n:?}");
+    assert_eq!(requests.borrow().len(), 2);
+    assert_eq!(tool_results(session.history())[0].chars().count(), 900);
+}
+
+/// R(c) + P: with auto-compaction OFF, a turn that can fold folds at the
+/// brink, before sending, and the 80% crossing before it only advised.
+#[test]
+fn presend_folds_at_the_brink_with_auto_compaction_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(rt(1, 100)),
+            Ok(rt(2, 850)), // 80% crossing: advises (auto-compaction off)
+            Ok(cat_rt(dir.path(), "big.txt", 200, 900)),
+            Ok(summary_response("WORK SO FAR")),
+            Ok(done()),
+        ],
+        None,
+        0,
+        Some(1000),
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(n.iter().filter(|x| x.contains("/compact frees the window")).count(), 1, "{n:?}");
+    assert!(!n.iter().any(|x| x.ends_with("compacting automatically")), "{n:?}");
+    assert_eq!(presend_folds(&n), 1, "{n:?}");
+    assert!(n.iter().any(|x| x.ends_with("compacting before sending (pre-send 1 of 4)")), "{n:?}");
+    assert!(n.iter().any(|x| x.starts_with("compacted: ")), "{n:?}");
+    assert_eq!(overflow_markers(&n), 0, "{n:?}");
+    // Three round trips, the summary call (no tools), the send after it.
+    let reqs = requests.borrow();
+    assert!(reqs[3].tools.is_empty(), "the fold's summary call");
+    assert!(!wire_text(&requests).contains(PRESEND_MARK));
+}
+
+/// A P fold counts against MAX_OVERFLOW_RECOVERIES_PER_TURN: with the
+/// three recoveries spent by rejections, P at the brink halves instead of
+/// folding.
+#[test]
+fn presend_respects_the_recovery_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, _requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(cat_rt(dir.path(), "f1.txt", 8, 100)), // 800 chars: a fold frees enough
+            Ok(rt(2, 100)),
+            Ok(rt(3, 100)),
+            overflow_error(),
+            Ok(summary_response("S1")),
+            Ok(cat_rt(dir.path(), "f4.txt", 8, 100)),
+            Ok(rt(41, 100)),
+            Ok(rt(42, 100)),
+            overflow_error(),
+            Ok(summary_response("S2")),
+            Ok(cat_rt(dir.path(), "f5.txt", 8, 100)),
+            Ok(rt(51, 100)),
+            Ok(rt(52, 100)),
+            overflow_error(),
+            Ok(summary_response("S3")),
+            Ok(cat_rt(dir.path(), "big.txt", 200, 900)),
+            Ok(done()),
+        ],
+        None,
+        0,
+        Some(1000),
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 3, "{n:?}");
+    assert_eq!(presend_folds(&n), 0, "the recovery bound is spent: {n:?}");
+    assert!(presend_halvings(&n) >= 1, "{n:?}");
+    assert!(!n.iter().any(|x| *x == OVERFLOW_FALLTHROUGH_MARKER), "{n:?}");
+    assert_eq!(_requests.borrow().len(), 17, "every scripted outcome used, no extra summary call");
+}
+
+/// A P fold uses up a recovery: after it, a turn gets two more, and the
+/// third rejection finds the bound spent (design B then has nothing above
+/// the floor, so the error propagates).
+#[test]
+fn a_presend_fold_counts_as_a_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, _requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(rt(1, 100)),
+            Ok(rt(2, 100)),
+            Ok(cat_rt(dir.path(), "big.txt", 200, 900)),
+            Ok(summary_response("P")), // P's fold: recovery 1 of 3
+            Ok(rt(3, 100)),
+            Ok(rt(31, 100)),
+            Ok(rt(32, 100)),
+            overflow_error(),
+            Ok(summary_response("S2")), // recovery 2
+            Ok(rt(4, 100)),
+            Ok(rt(41, 100)),
+            Ok(rt(42, 100)),
+            overflow_error(),
+            Ok(summary_response("S3")), // recovery 3
+            Ok(rt(5, 100)),
+            overflow_error(), // the bound is spent
+        ],
+        None,
+        0,
+        Some(1000),
+        false,
+    );
+    let mut events = vec![];
+    let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
+    assert!(err.to_string().contains("exceed_context_size_error"), "{err}");
+    let n = notices(&events);
+    assert_eq!(presend_folds(&n), 1, "{n:?}");
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 2, "two more, not three: {n:?}");
+    assert_eq!(n.iter().filter(|x| x.starts_with("compacted: ")).count(), 3, "{n:?}");
+    assert!(!n.iter().any(|x| *x == OVERFLOW_FALLTHROUGH_MARKER), "{n:?}");
+    // Every scripted outcome used: the third rejection is the last send.
+    assert_eq!(_requests.borrow().len(), 16);
+}
+
+/// R(c): with auto-compaction off and no window (so no P), a server
+/// rejection of a turn that can fold now folds and retries.
+#[test]
+fn a_rejection_folds_with_auto_compaction_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(cat_rt(dir.path(), "f1.txt", 8, 100)), // 800 chars: the fold frees enough
+            Ok(rt(2, 100)),
+            Ok(rt(3, 100)),
+            overflow_error(),
+            Ok(summary_response("S")),
+            Ok(done()),
+        ],
+        None,
+        0,
+        None,
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 1, "{n:?}");
+    assert!(n.iter().any(|x| x.starts_with("compacted: ")), "{n:?}");
+    // 3 round trips, the rejected send, the summary call, the retry.
+    assert_eq!(requests.borrow().len(), 6);
+    assert_eq!(session.history().last().map(|m| texts_of(m)), Some(vec!["done"]));
+}
+
+/// R(c) leaves the 80% crossing alone: below the brink, auto-compaction
+/// off only advises, with no summary call and no P line.
+#[test]
+fn below_the_brink_auto_compaction_off_only_advises() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![Ok(rt(1, 100)), Ok(rt(2, 100)), Ok(rt(3, 850)), Ok(rt(4, 870)), Ok(done())],
+        None,
+        0,
+        Some(1000),
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(
+        n,
+        vec!["context: ~850 of 1000 tokens used; /compact frees the window by summarizing the conversation, or start a new session".to_string()]
+    );
+    assert!(requests.borrow().iter().all(|r| !r.tools.is_empty()), "no summary call");
+}
+
+/// With auto-compaction ON the proactive fold takes the crossing first, as
+/// before; P has nothing left to do for that send.
+#[test]
+fn with_auto_compaction_on_the_proactive_fold_comes_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, _requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(rt(1, 100)),
+            Ok(rt(2, 100)),
+            Ok(rt(3, 850)),
+            Ok(summary_response("WORK SO FAR")),
+            Ok(done()),
+        ],
+        None,
+        0,
+        Some(1000),
+        true,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert!(n.iter().any(|x| x.ends_with("compacting automatically")), "{n:?}");
+    assert_eq!(presend_folds(&n) + presend_halvings(&n), 0, "{n:?}");
 }

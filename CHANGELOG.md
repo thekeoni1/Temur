@@ -2,6 +2,25 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- Before each request is sent, temur now estimates its full size against
+  the context window, counting characters outside plain ASCII text at
+  1.5 tokens each instead of a quarter. If the estimate reaches the
+  window it makes room first: it folds the turn once if it can, else it
+  halves the largest tool result, at most four steps per request, each
+  with a line ending "(pre-send k of 4)". A conversation that stays
+  below the window sends the same requests as before.
+- With `auto_compact` off (the default in the REPL and TUI), a request
+  that does not fit, whether the server rejected it or the check above
+  predicts it, now folds the turn as one-shot runs do, instead of only
+  cutting the largest tool result. The 80% advisory is unchanged.
+- After the server rejects a retry again, temur halves the largest tool
+  result and retries up to three more times before reporting the error.
+  With `auto_compact` on, a turn that has been rejected once may fold
+  again at the advisory threshold up to three more times after its usual
+  three.
+
 ## v0.42.1 - 2026-11-29
 
 - A bash `workdir` of "/" or of a directory above the project (such as

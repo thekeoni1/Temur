@@ -283,6 +283,9 @@ pub struct Session {
     last_context_used: Option<u64>,
     /// The context pre-warning fires once per session, not per turn.
     context_warned: bool,
+    /// v045 P: whether the pre-send size check runs. Always true outside
+    /// tests; see [`Session::disable_presend_check_for_tests`].
+    presend_enabled: bool,
     /// T26: the highest cost-advisory step multiple already accounted for.
     /// Reset (recomputed from the current estimate, never to a bare 0) at
     /// every point where the money already spent must stop being new news:
@@ -431,6 +434,32 @@ fn post_overflow_fold_notice_text(used: u64, window: u64) -> String {
 fn retry_elision_notice_text(before: u64, after: u64, k: u32) -> String {
     format!(
         "context overflow: the request was rejected again; truncated the largest tool result: {before} -> {after} chars (elision {k} of {MAX_RETRY_ELISIONS_PER_SEND})"
+    )
+}
+
+/// v045 P: the most actions the pre-send size check takes for one send
+/// (each a halving of the largest tool result, or at most one fold). A
+/// ruled value (operator, 2026-11-30): eval task 13 on v0.42.x needed four
+/// halvings to fit in one overflow, and two in each of three others.
+/// The check stops earlier on fit, on cancel, or when nothing is left to
+/// fold or above [`OVERFLOW_ELISION_FLOOR_CHARS`], and then sends what it
+/// has: the server, not the estimate, decides.
+const MAX_PRESEND_ACTIONS_PER_SEND: u32 = 4;
+
+/// v045 P marker, STABLE and greppable: the pre-send check halved a tool
+/// result before a request went out. Status output only; never in history.
+fn presend_halve_notice_text(est: u64, window: u64, before: u64, after: u64, k: u32) -> String {
+    format!(
+        "context: ~{est} of {window} tokens estimated for the next request; truncated the largest tool result before sending: {before} -> {after} chars (pre-send {k} of {MAX_PRESEND_ACTIONS_PER_SEND})"
+    )
+}
+
+/// v045 P marker, STABLE and greppable: the pre-send check folded the turn
+/// before a request went out. The ordinary "compacted: ..." outcome line
+/// follows it. Status output only; never in history.
+fn presend_fold_notice_text(est: u64, window: u64, k: u32) -> String {
+    format!(
+        "context: ~{est} of {window} tokens estimated for the next request; compacting before sending (pre-send {k} of {MAX_PRESEND_ACTIONS_PER_SEND})"
     )
 }
 
@@ -701,6 +730,7 @@ impl Session {
             session_usage,
             last_context_used,
             context_warned: false,
+            presend_enabled: true,
             cost_latch,
             cancel,
             // T40 P2: installed by the caller that owns a session file.
@@ -772,6 +802,17 @@ impl Session {
                 ui(AgentEvent::Notice(context_advisory_text(used, window)));
             }
         }
+    }
+
+    /// v045 P, TEST SEAM ONLY: turn the pre-send size check off, so a test
+    /// can model a server that rejects a request the estimate did not see
+    /// coming (code output runs at 2.1 to 3.3 characters per token, so the
+    /// chars/4 part can be a few hundred tokens low near the window) and so
+    /// exercise the reactive recovery, A and B on their own. Not reachable
+    /// from any config, flag or command.
+    #[doc(hidden)]
+    pub fn disable_presend_check_for_tests(&mut self) {
+        self.presend_enabled = false;
     }
 
     /// T40 P2: install (or clear) the persist target. Called before every
@@ -1130,8 +1171,9 @@ impl Session {
     /// [`MAX_OVERFLOW_RECOVERIES_PER_TURN`] (T69 1a; until then it shared
     /// auto-compaction's).
     ///
-    /// Arm (a) is the ordinary fold, taken whenever auto-compaction is on
-    /// and the turn already holds enough round-trips. Arm (b) is the class
+    /// Arm (a) is the ordinary fold, taken whenever the turn already holds
+    /// enough round-trips (v045 R(c): whether or not auto-compaction is
+    /// on; until v045 it needed auto-compaction). Arm (b) is the class
     /// the fold cannot reach at all: desktop experiment 5's gcode cells
     /// died on ROUND-TRIP ONE, where there is nothing to fold, and where
     /// even a fold would keep the oversized result verbatim in the tail. It
@@ -1170,9 +1212,12 @@ impl Session {
         // already built), which is what `auto_compact` will operate on, so
         // the plain predicate applies here and not the `will_fold`
         // lookahead the advisory site needs.
-        if self.cfg.auto_compact
-            && auto_compact_folds(self.history.len(), turn_start, AUTO_COMPACT_TAIL_ROUND_TRIPS)
-        {
+        //
+        // v045 R(c): no longer gated on `cfg.auto_compact`. The server has
+        // refused the request, so this is the overflow path, not the
+        // proactive one: an interactive turn (auto_compact off by default)
+        // folds here too. The 80% crossing is untouched and still advises.
+        if auto_compact_folds(self.history.len(), turn_start, AUTO_COMPACT_TAIL_ROUND_TRIPS) {
             ui(AgentEvent::Notice(OVERFLOW_COMPACT_NOTICE.into()));
             match self.auto_compact(turn_start) {
                 AutoCompactOutcome::Compacted {
@@ -1232,6 +1277,136 @@ impl Session {
             // folding history is valid either way, it just did not help.
             None => OverflowRecovery::None,
         }
+    }
+
+    /// v045 P: the PRE-SEND size check, run immediately before a turn
+    /// request, a recovery's retry and each design-B retry go out.
+    ///
+    /// Acts only with a window and an estimate (`last_context_used` is
+    /// None on a session's first request and after any fold, and then this
+    /// does nothing). The estimate is [`presend_estimate`]: the previous
+    /// response's usage plus the pending messages, dense characters
+    /// weighted; for text with none it is today's chars/4 estimate. When it
+    /// reaches the window ([`presend_acts`], margin 0) the check does what a
+    /// rejection would have made recovery do, before the server has to say
+    /// so: fold once if the turn can fold and the recovery bound allows
+    /// (R(c): whatever `auto_compact` says), else halve the largest tool
+    /// result; then it estimates again.
+    ///
+    /// Bounds: at most [`MAX_PRESEND_ACTIONS_PER_SEND`] actions, of which at
+    /// most one is a fold; the fold counts against
+    /// [`MAX_OVERFLOW_RECOVERIES_PER_TURN`] exactly as a recovery does
+    /// (ruled). Stops on fit, on cancel, at the elision floor or with
+    /// nothing to fold. It never refuses to send.
+    ///
+    /// After its fold `last_context_used` is None, so the rest of the loop
+    /// runs on P's own base: the old base, less a chars/4 credit for what
+    /// the fold removed, plus the summary's output tokens and the resume
+    /// line. `last_context_used` itself and the crossing test are not
+    /// touched.
+    ///
+    /// Returns true when the turn was interrupted (the caller lands it).
+    /// Notices go to `ui` only; nothing here enters history except the
+    /// fold's and the halvings' own, existing rewrites.
+    fn presend_check(
+        &mut self,
+        turn_start: &mut usize,
+        overflow_recoveries: &mut u32,
+        round_trips_since_fold: &mut Option<usize>,
+        ui: &mut dyn FnMut(AgentEvent),
+    ) -> bool {
+        if !self.presend_enabled {
+            return false;
+        }
+        let Some(window) = self.cfg.context_window else {
+            return false;
+        };
+        let Some(mut base) = self.last_context_used else {
+            return false;
+        };
+        let mut freed_old: u64 = 0;
+        let mut fold_tried = false;
+        for k in 1..=MAX_PRESEND_ACTIONS_PER_SEND {
+            if self.cancel.is_set() {
+                return true;
+            }
+            let est = base
+                .saturating_add(presend_pending_estimate(&self.history))
+                .saturating_sub(freed_old / CHARS_PER_TOKEN_ESTIMATE);
+            if !presend_acts(est, window) {
+                return false;
+            }
+            if !fold_tried
+                && *overflow_recoveries < MAX_OVERFLOW_RECOVERIES_PER_TURN
+                && auto_compact_folds(self.history.len(), *turn_start, AUTO_COMPACT_TAIL_ROUND_TRIPS)
+            {
+                fold_tried = true;
+                ui(AgentEvent::Notice(presend_fold_notice_text(est, window, k)));
+                let before_chars = content_chars(&self.history);
+                let out_before = self.session_usage.output_tokens;
+                match self.auto_compact(*turn_start) {
+                    AutoCompactOutcome::Compacted {
+                        folded,
+                        kept,
+                        before_bytes,
+                        after_bytes,
+                    } => {
+                        *overflow_recoveries += 1;
+                        *turn_start = 0;
+                        *round_trips_since_fold = Some(0);
+                        ui(AgentEvent::Notice(auto_compacted_notice_text(
+                            folded,
+                            kept,
+                            before_bytes,
+                            after_bytes,
+                        )));
+                        // [prompt, summary, resume, tail]: what is no longer
+                        // there is everything but the prompt and the tail.
+                        let summary_chars = content_chars(&self.history[1..2]);
+                        let resume_chars = content_chars(&self.history[2..3]);
+                        let kept_chars = content_chars(&self.history)
+                            .saturating_sub(summary_chars)
+                            .saturating_sub(resume_chars);
+                        let removed = before_chars.saturating_sub(kept_chars);
+                        let summary_tokens = match (out_before, self.session_usage.output_tokens) {
+                            (b, Some(a)) if a > b.unwrap_or(0) => a - b.unwrap_or(0),
+                            _ => summary_chars / CHARS_PER_TOKEN_ESTIMATE,
+                        };
+                        base = base
+                            .saturating_sub(removed / CHARS_PER_TOKEN_ESTIMATE)
+                            .saturating_add(summary_tokens)
+                            .saturating_add(resume_chars / CHARS_PER_TOKEN_ESTIMATE);
+                        freed_old = 0;
+                    }
+                    // A summary call was spent and failed: it counts, as a
+                    // failed proactive fold does, and the loop halves next.
+                    AutoCompactOutcome::Failed(reason) => {
+                        *overflow_recoveries += 1;
+                        ui(AgentEvent::Notice(format!(
+                            "auto-compact failed ({reason}); continuing without compacting"
+                        )));
+                    }
+                    AutoCompactOutcome::Nothing => {}
+                    AutoCompactOutcome::Cancelled => return true,
+                }
+                continue;
+            }
+            let pending_from = pending_start(&self.history);
+            match halve_largest_tool_result_at(&mut self.history) {
+                Some((mi, before, after)) => {
+                    // F29, as in arm (b).
+                    self.tool_ctx.forget_shown();
+                    if mi < pending_from {
+                        freed_old = freed_old.saturating_add(before.saturating_sub(after));
+                    }
+                    ui(AgentEvent::Notice(presend_halve_notice_text(
+                        est, window, before, after, k,
+                    )));
+                }
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The summary provider call shared by `/compact` (T20) and T40
@@ -1785,6 +1960,18 @@ impl Session {
             // just-completed auto-compaction. Combined with the write after
             // each assistant append below, a SIGKILL costs at most the one
             // request that was in flight.
+            //
+            // v045 P: the pre-send size check first, so the file on disk
+            // describes what is actually sent.
+            if self.presend_check(
+                &mut turn_start,
+                &mut overflow_recoveries,
+                &mut round_trips_since_fold,
+                ui,
+            ) {
+                ui(AgentEvent::Notice("turn interrupted".into()));
+                break;
+            }
             self.persist_now(ui);
 
             let req = self.chat_request();
@@ -1846,16 +2033,27 @@ impl Session {
                             // retry IS a request going out, and T40 P2's rule is
                             // that the file on disk is current before every one
                             // of them.
-                            self.persist_now(ui);
-                            let retry = self.chat_request();
-                            result = self.provider.stream(
-                                &retry,
-                                &mut |ev| {
-                                    note_kept_calls(&ev, &mut kept);
-                                    ui(stream_event_to_agent(ev))
-                                },
-                                &self.cancel,
-                            );
+                            //
+                            // v045 P: the retry is checked before it goes
+                            // out too. Interrupted: no retry; the cancel arm
+                            // below lands the turn.
+                            if !self.presend_check(
+                                &mut turn_start,
+                                &mut overflow_recoveries,
+                                &mut round_trips_since_fold,
+                                ui,
+                            ) {
+                                self.persist_now(ui);
+                                let retry = self.chat_request();
+                                result = self.provider.stream(
+                                    &retry,
+                                    &mut |ev| {
+                                        note_kept_calls(&ev, &mut kept);
+                                        ui(stream_event_to_agent(ev))
+                                    },
+                                    &self.cancel,
+                                );
+                            }
                             // v044 X (design B): a retry that is rejected
                             // again is no longer final; see the loop below.
                             elide_on_rejection = true;
@@ -1884,6 +2082,15 @@ impl Session {
                         // read whose middle just left the model's context.
                         self.tool_ctx.forget_shown();
                         ui(AgentEvent::Notice(retry_elision_notice_text(before, after, k)));
+                        // v045 P: checked before this retry goes out too.
+                        if self.presend_check(
+                            &mut turn_start,
+                            &mut overflow_recoveries,
+                            &mut round_trips_since_fold,
+                            ui,
+                        ) {
+                            break;
+                        }
                         self.persist_now(ui);
                         let retry = self.chat_request();
                         result = self.provider.stream(
@@ -3044,6 +3251,87 @@ fn pending_input_estimate(history: &[RequestMessage]) -> u64 {
     chars / CHARS_PER_TOKEN_ESTIMATE
 }
 
+/// v045 P: a character the pre-send estimate counts as dense: anything
+/// outside ASCII, or an ASCII control other than newline, carriage return
+/// and tab. Raw PDF bytes read through `cat` were 25% to 42% such
+/// characters and cost 1.35 to 1.44 characters per token on Qwen3.5-4B;
+/// ordinary text, code and logs had none.
+fn is_dense_char(c: char) -> bool {
+    let u = u32::from(c);
+    u > 126 || (u < 32 && c != '\n' && c != '\r' && c != '\t')
+}
+
+/// v045 P: the pending part of the pre-send estimate, over the same
+/// messages and blocks as [`pending_input_estimate`]: plain characters at
+/// [`CHARS_PER_TOKEN_ESTIMATE`] per token, dense ones at 1.5 tokens each.
+/// The divisions are taken over the totals, so with no dense character
+/// this is EXACTLY `pending_input_estimate` (pinned by test).
+fn presend_pending_estimate(history: &[RequestMessage]) -> u64 {
+    let (mut plain, mut dense) = (0u64, 0u64);
+    for b in history
+        .iter()
+        .rev()
+        .take_while(|m| m.role != Role::Assistant)
+        .flat_map(|m| m.content.iter())
+    {
+        let s = match b {
+            ContentBlock::Text { text } => text.as_str(),
+            ContentBlock::ToolResult { content, .. } => content.as_str(),
+            _ => continue,
+        };
+        for c in s.chars() {
+            if is_dense_char(c) {
+                dense += 1;
+            } else {
+                plain += 1;
+            }
+        }
+    }
+    presend_estimate(0, plain, dense, 0)
+}
+
+/// v045 P: the whole estimate from its parts, pure so measured act/no-act
+/// rows can be tested as a table. `base` is the previous
+/// response's input + output (or P's own base after its fold); `freed_old`
+/// is what this check's own halvings removed from results that were
+/// already in the previous request, credited at chars/4 (an under-credit
+/// for denser text, so the estimate errs high).
+fn presend_estimate(base: u64, plain: u64, dense: u64, freed_old: u64) -> u64 {
+    base.saturating_add(plain / CHARS_PER_TOKEN_ESTIMATE)
+        .saturating_add(dense.saturating_mul(3) / 2)
+        .saturating_sub(freed_old / CHARS_PER_TOKEN_ESTIMATE)
+}
+
+/// v045 P: the condition. Margin 0 (ruled): act when the estimate reaches
+/// the window. llama.cpp rejects on prompt tokens alone.
+fn presend_acts(est: u64, window: u64) -> bool {
+    est >= window
+}
+
+/// v045 P: characters of the Text and ToolResult blocks of `msgs`, the
+/// measure the estimate uses.
+fn content_chars(msgs: &[RequestMessage]) -> u64 {
+    msgs.iter()
+        .flat_map(|m| m.content.iter())
+        .map(|b| match b {
+            ContentBlock::Text { text } => text.chars().count() as u64,
+            ContentBlock::ToolResult { content, .. } => content.chars().count() as u64,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Index of the first of the trailing non-assistant messages (the part
+/// [`pending_input_estimate`] reads); `history.len()` when there is none.
+fn pending_start(history: &[RequestMessage]) -> usize {
+    history.len()
+        - history
+            .iter()
+            .rev()
+            .take_while(|m| m.role != Role::Assistant)
+            .count()
+}
+
 /// T42: is this send's failure the one overflow recovery is allowed to act
 /// on? EXACT match on the parsed wire kind (see [`CONTEXT_OVERFLOW_KIND`]);
 /// every other error, including every other 400, is left exactly as it was
@@ -3061,6 +3349,12 @@ fn is_context_overflow(result: &Result<ResponseMessage, ProviderError>) -> bool 
 /// stands. Ties go to the last block, which is deterministic and, being the
 /// most recent, the one the model still has the best chance of re-reading.
 fn halve_largest_tool_result(history: &mut [RequestMessage]) -> Option<(u64, u64)> {
+    halve_largest_tool_result_at(history).map(|(_, before, after)| (before, after))
+}
+
+/// [`halve_largest_tool_result`], also returning the index of the message
+/// the halved block sits in (v045 P needs to know whether it was pending).
+fn halve_largest_tool_result_at(history: &mut [RequestMessage]) -> Option<(usize, u64, u64)> {
     let (chars, mi, bi) = history
         .iter()
         .enumerate()
@@ -3077,7 +3371,7 @@ fn halve_largest_tool_result(history: &mut [RequestMessage]) -> Option<(u64, u64
         return None;
     };
     *content = elide_to_half(content);
-    Some((chars as u64, content.chars().count() as u64))
+    Some((mi, chars as u64, content.chars().count() as u64))
 }
 
 /// The T19 head+tail central elision, applied a SECOND time to one
@@ -3749,5 +4043,86 @@ mod tests {
         // The tool_use/tool_result pair survived intact.
         assert_eq!(merged[1], assistant_tool_use("tu_1"));
         assert_eq!(merged[2], user_tool_result("tu_1"));
+    }
+
+    // v045 P: the estimator.
+
+    fn pending_user(texts: &[&str]) -> Vec<RequestMessage> {
+        vec![
+            user_text("the task"),
+            assistant_text("ok"),
+            RequestMessage {
+                role: Role::User,
+                content: texts
+                    .iter()
+                    .map(|t| ContentBlock::ToolResult {
+                        tool_use_id: "t".into(),
+                        content: (*t).to_string(),
+                        is_error: false,
+                    })
+                    .collect(),
+            },
+        ]
+    }
+
+    #[test]
+    fn presend_estimate_without_dense_chars_is_todays_estimate() {
+        for texts in [
+            vec![""],
+            vec!["a"],
+            vec!["abc", "defgh"],
+            vec!["line of notes\n"; 120].iter().map(|s| *s).collect::<Vec<_>>(),
+            vec!["x\ty\r\nz"; 7].iter().map(|s| *s).collect::<Vec<_>>(),
+        ] {
+            let h = pending_user(&texts);
+            assert_eq!(presend_pending_estimate(&h), pending_input_estimate(&h), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn dense_chars_are_non_ascii_and_controls_other_than_newline_return_tab() {
+        for c in ['\u{0}', '\u{1b}', '\u{7f}', '\u{fffd}', 'e', '\u{e9}'] {
+            let want = !matches!(c, 'e');
+            assert_eq!(is_dense_char(c), want, "{c:?}");
+        }
+        for c in ['\n', '\r', '\t', ' ', '~', 'A'] {
+            assert!(!is_dense_char(c), "{c:?}");
+        }
+        // 4 plain + 2 dense: 4/4 + 2*3/2 = 4.
+        let h = pending_user(&["ab\u{fffd}c\u{1}d"]);
+        assert_eq!(presend_pending_estimate(&h), 1 + 3);
+    }
+
+    /// Measured requests (tests/fixtures/presend/estimator_table.tsv: the
+    /// previous response's tokens, the pending plain and dense characters,
+    /// and the server's prompt count, Qwen3.5-4B at a window of 8192): at
+    /// margin 0 the check acts on exactly the requests the server rejected,
+    /// 16 of 190, and on none that fit.
+    #[test]
+    fn presend_acts_on_exactly_the_logged_overflows() {
+        let table = include_str!("../../tests/fixtures/presend/estimator_table.tsv");
+        let (mut rows, mut acted, mut overflowed) = (0u64, 0u64, 0u64);
+        for line in table.lines().filter(|l| !l.starts_with('#')) {
+            let f: Vec<&str> = line.split('\t').collect();
+            let num = |i: usize| f[i].parse::<u64>().unwrap();
+            let (base, plain, dense, server) = (num(1), num(2), num(3), num(4));
+            let over = server > 8192;
+            let act = presend_acts(presend_estimate(base, plain, dense, 0), 8192);
+            assert_eq!(act, over, "{line}");
+            rows += 1;
+            acted += u64::from(act);
+            overflowed += u64::from(over);
+        }
+        assert_eq!((rows, overflowed, acted), (190, 16, 16));
+    }
+
+    #[test]
+    fn presend_estimate_credits_freed_older_chars_at_a_quarter() {
+        assert_eq!(presend_estimate(8000, 400, 0, 0), 8100);
+        assert_eq!(presend_estimate(8000, 400, 0, 1000), 7850);
+        assert_eq!(presend_estimate(8000, 0, 100, 0), 8150);
+        assert_eq!(presend_estimate(10, 0, 0, 1000), 0, "saturating");
+        assert!(presend_acts(8192, 8192));
+        assert!(!presend_acts(8191, 8192));
     }
 }

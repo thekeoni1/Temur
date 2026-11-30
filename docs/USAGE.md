@@ -322,9 +322,11 @@ The check therefore runs a second time immediately before each request
 goes out, adding a rough four-characters-per-token estimate of
 everything appended since. Dense content defeats that average (G-code
 measured about 1.2 characters per token in one experiment), so it
-catches the ordinary large result rather than every one. The backstop
-for the rest is further down: temur also recovers *after* a server
-rejects an over-sized request. One crossing produces exactly one line.
+catches the ordinary large result rather than every one. What it misses
+is handled further down: a separate check sizes each request against
+the whole window before it is sent, and temur also recovers *after* a
+server rejects an over-sized request. One crossing produces exactly one
+line.
 
 ### Auto-compaction for unattended runs
 
@@ -348,6 +350,11 @@ to act on the advice:
 | one-shot `-p` | on | nobody can type `/compact` |
 | plain REPL | off | the advisory plus `/compact` already work |
 | TUI | off | same |
+
+This setting governs the advisory crossing only. When a request is
+about to exceed the window, or the server has rejected one, temur may
+compact in every mode, `"auto_compact": false` included; see "When the
+server rejects the request anyway" below.
 
 An explicit `true` or `false` wins in every mode: `true` enables the
 same mechanism interactively, `false` restores advisory-only behaviour
@@ -409,9 +416,33 @@ whose tool calls are still unanswered is never cut.
 Prediction is not enough on its own. A single capped tool result of
 dense content can take one request past the window with no crossing
 ever detected, and on the first round-trip of a turn there is nothing
-to fold even if it were. So a rejection is treated as recoverable:
-when a request comes back as a context-size rejection, temur recovers
-once and retries once, and says which it did.
+to fold even if it were.
+
+So before each request goes out, temur estimates its full size: the
+last response's reported tokens plus what has been appended since,
+counting ordinary characters at four per token and characters outside
+plain ASCII text (raw binary output, for example) at one and a half
+tokens each. If that reaches the window, temur makes room before
+sending, with the same two remedies a rejection gets (below): it folds
+the turn once if it can, otherwise it cuts the largest tool result in
+half, and estimates again, at most four times per request. Then the
+request goes out whether or not the estimate now fits; the server
+decides. Each step prints one line. Here a turn too short to fold has
+just read a PDF's text and then dumped the raw file:
+
+```
+[!] context: ~11981 of 8192 tokens estimated for the next request; truncated the largest tool result before sending: 8336 -> 4410 chars (pre-send 1 of 4)
+[!] context: ~8930 of 8192 tokens estimated for the next request; truncated the largest tool result before sending: 7795 -> 4139 chars (pre-send 2 of 4)
+```
+
+A fold made here is followed by the ordinary "compacted:" line. The
+check acts only when the estimate reaches the whole window, so a
+conversation that stays below it sends exactly what it sent before.
+
+The estimate can still be low, for code in particular, so a rejection
+is treated as recoverable too: when a request comes back as a
+context-size rejection, temur recovers and retries, and says which it
+did.
 
 ```
 [!] context overflow: the server rejected the request; compacting and retrying
@@ -423,8 +454,10 @@ once and retries once, and says which it did.
 [!] truncated the largest tool result: 12433 -> 6216 chars
 ```
 
-The first line is the ordinary fold, taken when auto-compaction is on
-and the turn has enough round-trips for it. The second is for the case
+The first line is the ordinary fold, taken when the turn has enough
+round-trips for it. This happens with auto-compaction off as well: at
+this point the request does not fit, so the advisory's "/compact or
+start a new session" would come too late. The second is for the case
 a fold cannot reach: the largest tool result in the conversation is cut
 to half its size in place, keeping its head and tail with a marker in
 the middle saying what happened, so the model can see its own earlier
@@ -455,10 +488,25 @@ single retry goes out.
 
 Bounded, like everything else here: at most one recovery per request
 and three per turn, counted separately from the three automatic
-compactions, and a retry that is rejected again propagates rather than
-looping. If anything
-goes wrong inside the recovery, the error reported is the server's
-original one.
+compactions; a fold made before sending counts as one of the three. A
+retry that is rejected again gets at most three more halvings of the
+largest tool result, each followed by a retry, then the last rejection
+is reported:
+
+```
+[!] context overflow: the request was rejected again; truncated the largest tool result: 7795 -> 4139 chars (elision 1 of 3)
+```
+
+With auto-compaction on, a turn that has already been rejected once may
+also fold proactively again at the advisory threshold after its three
+ordinary compactions, up to three more times:
+
+```
+[!] context: ~6265 of 8192 tokens used; compacting again after an overflow
+```
+
+If anything goes wrong inside a recovery, the error reported is the
+server's original one.
 
 Requests are append-only by design (pinned by a prefix-stability test
 suite), which is what makes provider prompt caching effective: the
