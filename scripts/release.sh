@@ -272,10 +272,14 @@ else
     echo "  then re-run this script so the title is read from it rather than typed."
     TITLE="temur $TAG - <name> (T<n>)"
 fi
+# The title is printed for pasting into a shell, so it is single-quoted with
+# each ' written as '\'' : a tag message holding quotes, $ or backticks then
+# pastes as the same string instead of breaking the command or expanding.
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 echo "  run from inside the repo worktree (gh resolves the repo from git):"
 echo ""
 echo "    gh release create $TAG \\"
-echo "      --title \"$TITLE\" \\"
+echo "      --title $(shell_quote "$TITLE") \\"
 echo "      --notes-file <notes> \\"
 echo "      $STAGE/temur-$TAG-* $STAGE/SHA256SUMS"
 echo ""
