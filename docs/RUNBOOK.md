@@ -17646,3 +17646,131 @@ The operator's word, "go", was typed in the cut session.
 - The task 13 context overflow at 8192 is recorded, not worked.
 - No dogfood or soak of the published v0.42.1 asset has run yet. ARM
   is verified at build level only.
+
+## v0.43.0 ship record
+
+2026-11-30. **Requests that do not fit the context window are folded
+first, shipped at tag `v0.43.0`.** A MINOR release: the milestone T74
+alone. The range is `7f20edc..33a0868`, 6 commits: the overflow work
+`3f28b55` (fold again after an overflow, re-examine a rejected retry)
+and `1add751` (its byte-identity test in the container suites), the
+merge `2ea8b18`, the pre-send size check and folding with
+`auto_compact` off `95973a8`, the pre-send fold bound `89e0a23`, and
+the bump with its release text `33a0868`. Main was fast-forwarded to
+them and they were pushed together with the tag. The branches
+themselves were not pushed. 16 files changed, 1879 insertions and 97
+deletions.
+
+- **The cut ran on the desktop.**
+
+The CHANGELOG's v0.43.0 items ship as written in `33a0868`:
+
+- Before each request, temur estimates its size against the window and,
+  at the window, folds the turn once or halves the largest tool result,
+  at most four steps per request and three folds per turn, on a bound of
+  its own.
+- With `auto_compact` off (the REPL and TUI default), a request that
+  does not fit folds the turn as one-shot runs do.
+- A rejected retry is re-examined up to three more times; with
+  `auto_compact` on, a turn rejected once may fold again at the
+  advisory threshold up to three more times.
+
+### Measurement
+
+Against v0.42.1 on the same day, with the same setup: no regression on
+the core tier. No score improvement is claimed.
+
+### Eval
+
+The nine-task eval on the staged i686 asset, Qwen3.5-4B at a window
+of 8192, served with `--reasoning off`, on CPU, one run: **9/9**, in
+51m21s. Of the four ungated tasks 10-13, task 13 passed in 374 s, with
+no pre-send fold and no overflow; it failed on a context overflow at
+v0.42.0 and v0.42.1. One run, so this is recorded, not claimed as a
+fix. Task 12 timed out at 1200 s: the model searched for a way to make
+a PDF, one pre-send fold fired and the server rejected nothing; it
+failed at v0.42.1 and in both v0.41.0 runs too.
+
+The eval ran on a copy of the staged asset named `temur`, with the
+read-back test binary from the gate build beside it in `deps/`; the
+preflight was dry-run first. `scripts/serve.sh stop` stopped the
+server; no SIGKILL fallback was needed.
+
+### Sizes
+
+| asset | bytes | MB | v0.42.1 | change | under 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,399,340 | 8.40 | 8,391,596 | +7,744 | 1,600,660 |
+| x86_64 | 9,971,272 | 9.97 | 9,961,768 | +9,504 | 28,728 |
+| aarch64 | 8,053,416 | 8.05 | 8,047,112 | +6,304 | 1,946,584 |
+| armv7 | 7,773,480 | 7.77 | 7,766,392 | +7,088 | 2,226,520 |
+
+README:37-38 now reads **8.40 MB** on i686 and **9.97 MB** on x86_64,
+measured on a release build of the bump tree before the commit and
+equal to the gated assets. The x86_64 watch item stands: **28,728
+bytes** under 10,000,000.
+
+### Gates
+
+Logs are in `~/v045-logs/C/` and `~/v045-logs/P/`. The cut report is
+`~/v045-fix-report.md`.
+
+- `scripts/bump_version.sh 0.43.0` changed the four pinning files. Its
+  README hits were the five tag pins and the size sentence; no dated
+  record was hit, so nothing was reverted. The `bump_version.sh:37`
+  finding stands.
+- `release.sh` at `33a0868`, at a clean tree, exited 0. check.sh ran on
+  both paths, with 51 test-result lines summing to 3,176 passed and 0
+  failed. The leak grep was clean, 4/4 artifacts were gated, the
+  metadata drift check matched all 4 profiles, and the installer test
+  passed against a local server, which was stopped after the test.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `d8972f67...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push", was typed in the cut session.
+
+- Annotated tag `v0.43.0` points at `33a0868`, tag object
+  `4a9b6682e32bb74e57a63b344da0911ebe5097cb`. The message is
+  `temur v0.43.0 - requests that do not fit the context window are folded first`.
+- `git push origin main v0.43.0`: main `7f20edc..33a0868`, plus the new
+  tag. The remote carries 53 tags. CI on `33a0868` was in progress at
+  verification.
+- The release was created with the command `release.sh` printed; the
+  title, read back from the tag, has no inner quotes:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.43.0`, release id
+  463734130.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.43.0 section body (1225 bytes). The
+    raw API body is identical.
+- The CHANGELOG and the tag are dated 2026-11-30, and the release was
+  published 2026-11-30T17:50:00Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.43.0`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `4a5c40251ffe4c6fa7f95c5f32808cdd09e7f38f044aaab440a48ae90b7678c7` |
+| x86_64-unknown-linux-musl | `a90399088df33502c9b979518d6b912c51b211a07446800567aa67df93ab0ef5` |
+| aarch64-unknown-linux-musl | `c3d5f756e15c7525696e837f1784e212b57fd4ae129c2a329668b8b94ed96eb5` |
+| armv7-unknown-linux-musleabihf | `2d8c109f3e5e4e15d5496843f5789b0e3f4331804330f944a41db2fe9a79a976` |
+| SHA256SUMS (428 bytes) | `d8972f67acc0a816e080a8d7dce96ce64af594c91444b98bfb70053ad9e52752` |
+
+### What this release does NOT establish
+
+- No score improvement: the measurement shows no regression on the core
+  tier, nothing more.
+- The eval figure is one run on CPU. Task 13's pass is one run and is
+  not claimed as a fix; slow CPU runs of that task remain an open
+  finding.
+- The size estimate's 1.5 tokens per character outside plain ASCII is
+  fitted to the cases it was built from.
+- No dogfood or soak of the published v0.43.0 asset has run yet. ARM
+  is verified at build level only.
