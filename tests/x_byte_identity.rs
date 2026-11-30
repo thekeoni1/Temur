@@ -9,7 +9,14 @@
 //! not the body, so a later prompt or schema change does not mean a large
 //! re-record.
 //!
-//! The reference is produced on main, never on a later branch:
+//! Re-recorded once, deliberately: the reference is main 6451532 plus v046
+//! B3 (the bash workdir text in prompts/bash.txt; the commit "prompts: bash
+//! workdir advice points at the project directory, not / or home" on branch
+//! v046, sha in the v046 report). 40 of 46 requests changed, each by +225
+//! bytes (the text delta); the 6 tool-less summary requests did not. B3 was
+//! recorded with X_BYTE_REF_REGEN=1 on the v046 commit itself, not on main.
+//!
+//! The original reference was produced on main, never on a later branch:
 //!   git archive 6451532 | tar -x -C <dir>; copy this file into <dir>/tests;
 //!   X_BYTE_REF_REGEN=1 cargo test --test x_byte_identity   (in <dir>)
 //! then copy <dir>/tests/fixtures/x_byte_identity/*.fnv here. With

@@ -38,12 +38,12 @@ Usage notes:
     - If the commands depend on each other and must run sequentially, use a single Bash call with '&&' to chain them together (e.g., `git add . && git commit -m "message" && git push`). For instance, if one operation must complete before another starts (like mkdir before cp, Write before Bash for git operations, or git add before git commit), run these operations sequentially instead.
     - Use ';' only when you need to run commands sequentially but don't care if earlier commands fail
     - DO NOT use newlines to separate commands (newlines are ok in quoted strings)
-  - AVOID using `cd <directory> && <command>`. Use the `workdir` parameter to change directories instead.
+  - AVOID using `cd <directory> && <command>`. Use the `workdir` parameter to change directories instead. workdir names a directory inside the project: relative to the current directory (e.g. "tests") or an absolute path inside it. Leave workdir out to run in the project directory itself; do not set it to "/" or your home directory.
     <good-example>
-    Use workdir="/foo/bar" with command: pytest tests
+    Use workdir="tests" with command: pytest unit
     </good-example>
     <bad-example>
-    cd /foo/bar && pytest tests
+    cd tests && pytest unit
     </bad-example>
 
 # Committing changes with git
