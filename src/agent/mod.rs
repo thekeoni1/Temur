@@ -387,11 +387,60 @@ const MAX_AUTO_COMPACTIONS_PER_TURN: u32 = 3;
 /// recovery attempt before the error.
 ///
 /// The bound in full: one turn performs at most 3 proactive folds plus 3
-/// recoveries. Each recovery is at most one summary call and one retry,
-/// and a retry that overflows still propagates. A recovery acts only after
+/// recoveries. Each recovery is at most one summary call and one retry.
+/// v044 X: a retry that overflows again gets at most
+/// [`MAX_RETRY_ELISIONS_PER_SEND`] more halvings and retries, then
+/// propagates; see also [`MAX_POST_OVERFLOW_FOLDS_PER_TURN`]. A recovery acts only after
 /// the server has already refused a request, so a turn that fits pays
 /// nothing for this.
 const MAX_OVERFLOW_RECOVERIES_PER_TURN: u32 = 3;
+
+/// v044 X (design A): the most proactive folds one turn may make after its
+/// first overflow recovery, once [`MAX_AUTO_COMPACTIONS_PER_TURN`] is spent.
+/// H office-timesheet-pdf r2 (2026-11-28) spent its three folds, then ran
+/// from each recovery to the hard limit with nothing acting, three times,
+/// and ended on a fourth rejection. After a turn has overflowed once, a
+/// crossing folds again at the trigger instead of advising, up to this
+/// bound. A turn that never overflows never reaches it, so its requests are
+/// byte-identical to v0.42.0's. The bound in full, per turn: 3 proactive
+/// folds, plus 3 of these, plus 3 recoveries, each fold one summary call.
+/// A ruled value (operator, 2026-11-29), not a derived one.
+const MAX_POST_OVERFLOW_FOLDS_PER_TURN: u32 = 3;
+
+/// v044 X (design B): the most extra halvings of the largest tool result
+/// for one send, after the server has rejected that send's retry again (or
+/// rejected the send itself once the recovery bound is spent). No summary
+/// call. Each one is a retry; the loop stops at this bound, at the elision
+/// floor, on an interrupt, or on any outcome that is not a context
+/// overflow, and the last rejection propagates unchanged. Eval task 13 on
+/// v0.42.0 was 2544 tokens over after the single halving there was; one
+/// more halving of the raw PDF and one of a read cover that with margin.
+/// A ruled value (operator, 2026-11-29).
+const MAX_RETRY_ELISIONS_PER_SEND: u32 = 3;
+
+/// v044 X marker, STABLE and greppable: a design-A fold (after a turn's
+/// first overflow, past [`MAX_AUTO_COMPACTIONS_PER_TURN`]) is announced with
+/// this line in place of the ordinary "compacting automatically" one, so
+/// the two can be counted apart. Status output only; never in history.
+fn post_overflow_fold_notice_text(used: u64, window: u64) -> String {
+    format!("context: ~{used} of {window} tokens used; compacting again after an overflow")
+}
+
+/// v044 X marker, STABLE and greppable: a design-B elision. Status output
+/// only; never in history.
+fn retry_elision_notice_text(before: u64, after: u64, k: u32) -> String {
+    format!(
+        "context overflow: the request was rejected again; truncated the largest tool result: {before} -> {after} chars (elision {k} of {MAX_RETRY_ELISIONS_PER_SEND})"
+    )
+}
+
+/// v044 X (design A): may a crossing take the fold path? Until the
+/// three-fold bound is spent, as always; past it, only once this turn has
+/// overflowed, and then up to [`MAX_POST_OVERFLOW_FOLDS_PER_TURN`] more.
+fn fold_allowed(auto_compactions: u32, overflow_recoveries: u32, post_overflow_folds: u32) -> bool {
+    auto_compactions < MAX_AUTO_COMPACTIONS_PER_TURN
+        || (overflow_recoveries > 0 && post_overflow_folds < MAX_POST_OVERFLOW_FOLDS_PER_TURN)
+}
 
 /// T69 (C2): the most of the window the "room for one full response"
 /// test reserves for a model that is not a reasoning model: a quarter.
@@ -1566,6 +1615,10 @@ impl Session {
         // MAX_OVERFLOW_RECOVERIES_PER_TURN. Separate from the count above:
         // proactive folds no longer use up the recovery.
         let mut overflow_recoveries: u32 = 0;
+        // v044 X (design A): folds made past MAX_AUTO_COMPACTIONS_PER_TURN
+        // after this turn's first overflow, against
+        // MAX_POST_OVERFLOW_FOLDS_PER_TURN.
+        let mut post_overflow_folds: u32 = 0;
         // T69 (C1): round trips completed since this turn's last fold,
         // proactive or recovery; `None` until the turn folds. A proactive
         // fold waits for [`fold_margin_met`]. The recovery does not.
@@ -1600,7 +1653,10 @@ impl Session {
             // crossing to ONE speaker: whichever site fires first closes it
             // and the other says nothing.
             if let Some((used, window)) = self.pending_context_crossing() {
-                let at_bound = auto_compactions >= MAX_AUTO_COMPACTIONS_PER_TURN;
+                // v044 X (design A): past the three-fold bound a crossing
+                // still folds once this turn has overflowed.
+                let at_bound =
+                    !fold_allowed(auto_compactions, overflow_recoveries, post_overflow_folds);
                 if !self.cfg.auto_compact || at_bound {
                     self.context_warned = true;
                     crossing_unspoken = false;
@@ -1650,7 +1706,16 @@ impl Session {
             // turn that ends holding a pending crossing now says nothing
             // rather than something false.
             if let Some((used, window)) = compact_pending.take() {
-                ui(AgentEvent::Notice(auto_compact_notice_text(used, window)));
+                // v044 X (design A): which bound this fold is spent against.
+                // Below MAX_AUTO_COMPACTIONS_PER_TURN it is the ordinary
+                // fold, announced and counted exactly as before.
+                let post_overflow = auto_compactions >= MAX_AUTO_COMPACTIONS_PER_TURN;
+                if post_overflow {
+                    post_overflow_folds += 1;
+                    ui(AgentEvent::Notice(post_overflow_fold_notice_text(used, window)));
+                } else {
+                    ui(AgentEvent::Notice(auto_compact_notice_text(used, window)));
+                }
                 match self.auto_compact(turn_start) {
                     AutoCompactOutcome::Compacted {
                         folded,
@@ -1658,7 +1723,9 @@ impl Session {
                         before_bytes,
                         after_bytes,
                     } => {
-                        auto_compactions += 1;
+                        if !post_overflow {
+                            auto_compactions += 1;
+                        }
                         round_trips_since_fold = Some(0);
                         // The fold rewrote history as [prompt, summary,
                         // resume, tail], so this turn's prompt is at 0 now.
@@ -1685,7 +1752,9 @@ impl Session {
                     // the flag was set (a PauseTurn append). Rare, and still
                     // fail-closed: advise, count it, never spin.
                     AutoCompactOutcome::Nothing => {
-                        auto_compactions += 1;
+                        if !post_overflow {
+                            auto_compactions += 1;
+                        }
                         if let (Some(used), Some(window)) =
                             (self.last_context_used, self.cfg.context_window)
                         {
@@ -1696,7 +1765,9 @@ impl Session {
                     // cannot retry inside the turn; the request goes out on
                     // the uncompacted history, which may 400.
                     AutoCompactOutcome::Failed(reason) => {
-                        auto_compactions += 1;
+                        if !post_overflow {
+                            auto_compactions += 1;
+                        }
                         ui(AgentEvent::Notice(format!(
                             "auto-compact failed ({reason}); continuing without compacting"
                         )));
@@ -1733,40 +1804,86 @@ impl Session {
             // terminal: three of desktop experiment 5's five CTX deaths
             // never saw a crossing at all, because the estimate is one
             // round-trip stale and a single large tool result appended
-            // client-side is invisible to it. Recover once, then retry once.
+            // client-side is invisible to it. Recover once, then retry once
+            // (v044 X: then the bounded elision loop below).
             //
             // Not on an interrupted send (the cancel arm below owns that),
             // and never past its own per-turn bound (T69 1a). Before T69
             // this read auto-compaction's counter, and three proactive
             // folds left an overflow with nothing to act on it.
-            if !self.cancel.is_set()
-                && is_context_overflow(&result)
-                && overflow_recoveries < MAX_OVERFLOW_RECOVERIES_PER_TURN
-            {
-                match self.recover_from_context_overflow(turn_start, ui) {
-                    OverflowRecovery::None => {}
-                    outcome => {
-                        overflow_recoveries += 1;
-                        if matches!(
-                            outcome,
-                            OverflowRecovery::Compacted
-                                | OverflowRecovery::Elided { folded: true }
-                        ) {
-                            // Same reset as the safe point's Compacted arm,
-                            // and for the same reason (F1): the fold moved
-                            // this turn's prompt to index 0. T44's
-                            // fall-through folded too, so it owes the reset
-                            // even though what it REPORTS is the elision.
-                            turn_start = 0;
-                            // T69 (C1): a recovery fold starts the margin
-                            // for the next proactive fold as well.
-                            round_trips_since_fold = Some(0);
+            if !self.cancel.is_set() && is_context_overflow(&result) {
+                // v044 X (design B): whether the bounded elision loop below
+                // may look at the result. Set after a recovery's retry, and
+                // when the recovery bound is spent (arm (b) alone, no fold).
+                let mut elide_on_rejection = false;
+                if overflow_recoveries >= MAX_OVERFLOW_RECOVERIES_PER_TURN {
+                    elide_on_rejection = true;
+                } else {
+                    match self.recover_from_context_overflow(turn_start, ui) {
+                        // FAIL-OPEN as before: recovery found nothing to fold
+                        // and nothing above the floor, so neither would the
+                        // loop below. The original error propagates.
+                        OverflowRecovery::None => {}
+                        outcome => {
+                            overflow_recoveries += 1;
+                            if matches!(
+                                outcome,
+                                OverflowRecovery::Compacted
+                                    | OverflowRecovery::Elided { folded: true }
+                            ) {
+                                // Same reset as the safe point's Compacted arm,
+                                // and for the same reason (F1): the fold moved
+                                // this turn's prompt to index 0. T44's
+                                // fall-through folded too, so it owes the reset
+                                // even though what it REPORTS is the elision.
+                                turn_start = 0;
+                                // T69 (C1): a recovery fold starts the margin
+                                // for the next proactive fold as well.
+                                round_trips_since_fold = Some(0);
+                            }
+                            // The pre-send save above ran against the history
+                            // recovery has just rewritten, so it is stale. This
+                            // retry IS a request going out, and T40 P2's rule is
+                            // that the file on disk is current before every one
+                            // of them.
+                            self.persist_now(ui);
+                            let retry = self.chat_request();
+                            result = self.provider.stream(
+                                &retry,
+                                &mut |ev| {
+                                    note_kept_calls(&ev, &mut kept);
+                                    ui(stream_event_to_agent(ev))
+                                },
+                                &self.cancel,
+                            );
+                            // v044 X (design B): a retry that is rejected
+                            // again is no longer final; see the loop below.
+                            elide_on_rejection = true;
                         }
-                        // The pre-send save above ran against the history
-                        // recovery has just rewritten, so it is stale. This
-                        // retry IS a request going out, and T40 P2's rule is
-                        // that the file on disk is current before every one
-                        // of them.
+                    }
+                }
+                // v044 X (design B). The retry above (or, with the recovery
+                // bound spent, the send itself) was rejected again: halve
+                // the largest tool result and retry, with no summary call.
+                // Hard bound: at most MAX_RETRY_ELISIONS_PER_SEND passes,
+                // the `for` range itself. Each pass also stops on an
+                // interrupt, on any outcome other than a context overflow,
+                // and when nothing is left above OVERFLOW_ELISION_FLOOR_CHARS;
+                // whatever `result` holds then is what the turn sees, so the
+                // last rejection propagates unchanged through `result?`.
+                if elide_on_rejection {
+                    for k in 1..=MAX_RETRY_ELISIONS_PER_SEND {
+                        if self.cancel.is_set() || !is_context_overflow(&result) {
+                            break;
+                        }
+                        let Some((before, after)) = halve_largest_tool_result(&mut self.history)
+                        else {
+                            break;
+                        };
+                        // F29, as in arm (b): the halved result may be a
+                        // read whose middle just left the model's context.
+                        self.tool_ctx.forget_shown();
+                        ui(AgentEvent::Notice(retry_elision_notice_text(before, after, k)));
                         self.persist_now(ui);
                         let retry = self.chat_request();
                         result = self.provider.stream(
@@ -1777,9 +1894,6 @@ impl Session {
                             },
                             &self.cancel,
                         );
-                        // Deliberately NOT re-examined: one recovery per
-                        // send, so a retry that overflows again propagates
-                        // instead of looping.
                     }
                 }
             }
@@ -1821,7 +1935,10 @@ impl Session {
             if let Some((used, window)) = self.context_crossing() {
                 // T40 rider 2: three outcomes, and only two of them consume
                 // the once-per-session latch.
-                let at_bound = auto_compactions >= MAX_AUTO_COMPACTIONS_PER_TURN;
+                // v044 X (design A): past the three-fold bound a crossing
+                // still folds once this turn has overflowed.
+                let at_bound =
+                    !fold_allowed(auto_compactions, overflow_recoveries, post_overflow_folds);
                 if !self.cfg.auto_compact || at_bound {
                     // Nobody is going to compact this: advise, and latch, as
                     // temur always did.

@@ -7243,6 +7243,15 @@ fn three_folds_then_a_big_result(
 /// the recovery cuts the largest result as well before its single retry.
 const OVERFLOW_MARKERS_PER_RECOVERY: usize = 2;
 
+/// v044 X (design B): the elision loop's own marker.
+const RETRY_ELISION_PREFIX: &str =
+    "context overflow: the request was rejected again; truncated the largest tool result: ";
+const OVERFLOW_ELISION_FLOOR: usize = 1_024;
+
+fn retry_elisions(n: &[String]) -> usize {
+    n.iter().filter(|x| x.starts_with(RETRY_ELISION_PREFIX)).count()
+}
+
 fn overflow_markers(n: &[String]) -> usize {
     n.iter()
         .filter(|x| *x == OVERFLOW_COMPACT_MARKER || *x == OVERFLOW_ELIDE_MARKER)
@@ -7406,6 +7415,163 @@ fn an_overflow_after_three_folds_of_small_results_is_recovered_by_the_fold() {
     );
 }
 
+// ---- v044 X: design A (fold again after an overflow) and B (bounded
+// elision of a rejected retry) ----
+
+const POST_OVERFLOW_FOLD_SUFFIX: &str = "tokens used; compacting again after an overflow";
+
+/// Every request the provider saw, as text, for "never on the wire" checks.
+fn wire_text(requests: &Rc<RefCell<Vec<ChatRequest>>>) -> String {
+    requests.borrow().iter().map(|r| format!("{r:?}")).collect::<Vec<_>>().join("\n")
+}
+
+/// Design A: after the three-fold bound is spent and the turn has
+/// overflowed once, crossings fold again (with their own notice) up to
+/// MAX_POST_OVERFLOW_FOLDS_PER_TURN (3); the next crossing advises.
+#[test]
+fn after_an_overflow_crossings_fold_again_up_to_three_then_advise() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut script = three_folds_then_a_big_result(dir.path());
+    script.extend([
+        // Recovery 1: fold (S4) and its retry, which fits.
+        overflow_error(),
+        Ok(summary_response("S4")),
+        Ok(rt(7, 100)),
+        // T69 (C1): a fold waits two round trips after the last one.
+        Ok(rt(8, 800)), // cross: post-overflow fold 1
+        Ok(summary_response("A1")),
+        Ok(rt(9, 800)),  // waits
+        Ok(rt(91, 800)), // post-overflow fold 2
+        Ok(summary_response("A2")),
+        Ok(rt(10, 800)),  // waits
+        Ok(rt(101, 800)), // post-overflow fold 3
+        Ok(summary_response("A3")),
+        Ok(rt(11, 800)),  // waits
+        Ok(rt(111, 800)), // A's bound is spent: advises
+        Ok(done()),
+    ]);
+    let (mut session, requests) = session_overflow(dir.path(), script, None, 0, Some(1000), true);
+    let n = notices(&collect_events(&mut session, "the task"));
+    let ordinary = n.iter().filter(|x| x.ends_with("compacting automatically")).count();
+    let again = n.iter().filter(|x| x.ends_with(POST_OVERFLOW_FOLD_SUFFIX)).count();
+    let compacted = n.iter().filter(|x| x.starts_with("compacted: ")).count();
+    let advised = n.iter().filter(|x| x.contains("/compact frees the window")).count();
+    assert_eq!(ordinary, 3, "{n:?}");
+    assert_eq!(again, 3, "three folds past the bound, no fourth: {n:?}");
+    assert!(n.iter().any(|x| x == "context: ~800 of 1000 tokens used; compacting again after an overflow"), "{n:?}");
+    // 3 proactive + 1 recovery fold + 3 post-overflow folds.
+    assert_eq!(compacted, 7, "{n:?}");
+    assert_eq!(advised, 2, "before the overflow, and after A's bound: {n:?}");
+    assert_eq!(retry_elisions(&n), 0, "{n:?}");
+    // The 11 of the three-fold script, then 14: the rejected send, S4, its
+    // retry, 7 more round trips, 3 post-overflow summary calls, "done".
+    assert_eq!(requests.borrow().len(), 11 + 14);
+    assert_eq!(session.history().last().map(|m| texts_of(m)), Some(vec!["done"]));
+    // Status output only: neither marker reached any request.
+    let wire = wire_text(&requests);
+    assert!(!wire.contains("compacting again after an overflow"));
+    assert!(!wire.contains("compacting automatically"));
+}
+
+/// Design A needs a server rejection: the same crossings with no overflow
+/// stop at three folds and advise, as v0.42.0 does (also pinned by
+/// auto_compact_is_bounded_at_three_then_advises and the byte-identity
+/// test).
+#[test]
+fn without_an_overflow_no_fold_is_made_past_the_three_fold_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut script = three_folds_then_a_big_result(dir.path());
+    script.extend([Ok(rt(8, 800)), Ok(rt(9, 800)), Ok(rt(91, 800)), Ok(done())]);
+    let (mut session, requests) = session_overflow(dir.path(), script, None, 0, Some(1000), true);
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(n.iter().filter(|x| x.ends_with(POST_OVERFLOW_FOLD_SUFFIX)).count(), 0, "{n:?}");
+    assert_eq!(n.iter().filter(|x| x.starts_with("compacted: ")).count(), 3, "{n:?}");
+    assert_eq!(retry_elisions(&n), 0, "{n:?}");
+    assert_eq!(requests.borrow().len(), 11 + 4, "no summary call past the bound");
+}
+
+/// Design B stops at MAX_RETRY_ELISIONS_PER_SEND (3) with the result still
+/// above the floor, and the last rejection propagates. Auto-compaction off
+/// (the REPL shape of eval task 13): arm (b) is the recovery, then the loop.
+#[test]
+fn retry_elision_stops_at_three_and_the_rejection_propagates() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![Ok(big_file(dir.path(), "big.txt", 200))],
+        Some(1_500), // 20,000 chars never fit in three halvings
+        0,
+        None,
+        false,
+    );
+    let mut events = vec![];
+    let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
+    assert!(err.to_string().contains("exceed_context_size_error"), "{err}");
+    let n = notices(&events);
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_ELIDE_MARKER).count(), 1, "{n:?}");
+    assert_eq!(retry_elisions(&n), 3, "{n:?}");
+    for k in 1..=3 {
+        assert!(n.iter().any(|x| x.ends_with(&format!("(elision {k} of 3)"))), "{k}: {n:?}");
+    }
+    // The send, the rejected send, the rejected retry, three rejected
+    // elision retries.
+    assert_eq!(requests.borrow().len(), 1 + 1 + 1 + 3);
+    let largest = tool_results(session.history()).iter().map(|r| r.chars().count()).max().unwrap();
+    assert!(largest > OVERFLOW_ELISION_FLOOR, "the bound stopped it, not the floor: {largest}");
+    let wire = wire_text(&requests);
+    assert!(!wire.contains("rejected again; truncated"), "status output only");
+}
+
+/// Design B, nothing above the floor: the loop makes no retry at all and
+/// the existing error propagates (the recovery itself declined).
+#[test]
+fn retry_elision_never_goes_below_the_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![Ok(big_file(dir.path(), "small.txt", 9))], // 900 chars
+        Some(100),
+        0,
+        None,
+        false,
+    );
+    let mut events = vec![];
+    let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
+    assert!(err.to_string().contains("exceed_context_size_error"), "{err}");
+    let n = notices(&events);
+    assert_eq!(retry_elisions(&n), 0, "{n:?}");
+    assert_eq!(requests.borrow().len(), 2, "no retry");
+    assert_eq!(tool_results(session.history())[0].chars().count(), 900);
+}
+
+/// Neither design acts on a different API error: no elision, no retry.
+#[test]
+fn retry_elision_ignores_other_errors_after_a_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(big_file(dir.path(), "big.txt", 200)),
+            overflow_error(),
+            Err(ProviderError::Api {
+                status: 400,
+                kind: "invalid_request_error".into(),
+                message: "messages: unexpected role".into(),
+            }),
+        ],
+        None,
+        0,
+        None,
+        false,
+    );
+    let mut events = vec![];
+    let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
+    assert!(err.to_string().contains("invalid_request_error"), "{err}");
+    let n = notices(&events);
+    assert_eq!(retry_elisions(&n), 0, "{n:?}");
+    assert_eq!(requests.borrow().len(), 3);
+}
+
 /// T69 1a: the recovery's own bound holds. No window and no
 /// auto-compaction, so nothing here is proactive and the only arm is the
 /// elision. The result is 20,000 chars and is halved three times, to
@@ -7427,6 +7593,11 @@ fn the_fourth_overflow_recovery_in_a_turn_propagates() {
             overflow_error(),
             Ok(rt(4, 10)),
             overflow_error(),
+            // v044 X (design B): the bound is spent, so the elision loop
+            // runs alone on the fourth rejected send.
+            overflow_error(),
+            overflow_error(),
+            overflow_error(),
         ],
         None,
         0,
@@ -7442,17 +7613,17 @@ fn the_fourth_overflow_recovery_in_a_turn_propagates() {
         3,
         "three recoveries and no fourth: {n:?}"
     );
-    // Four round-trips, three retries, and the fourth rejected send.
-    assert_eq!(requests.borrow().len(), 8, "no fourth retry");
-    let largest = tool_results(session.history())
-        .iter()
-        .map(|r| r.chars().count())
-        .max()
-        .unwrap();
-    assert!(
-        largest > 2_048,
-        "a fourth halving was possible, so the bound is what stopped it: {largest}"
-    );
+    // v044 X (design B): no fourth RECOVERY (the markers above), but the
+    // bounded elision loop runs alone, three times, with no fold.
+    assert_eq!(retry_elisions(&n), 3, "{n:?}");
+    assert!(!n.iter().any(|x| x == OVERFLOW_COMPACT_MARKER), "{n:?}");
+    // Four round-trips, three retries, the fourth rejected send and its
+    // three rejected elision retries.
+    assert_eq!(requests.borrow().len(), 8 + 3, "no fourth recovery");
+    // The recovery bound, not the floor, stopped the recoveries: the
+    // result was still above the floor when the fourth send was rejected,
+    // which is why the elision loop had something to halve.
+    assert!(n.iter().any(|x| x.ends_with("(elision 1 of 3)")), "{n:?}");
 }
 
 /// T69 1a, the other direction of the separation: a recovery spends none
@@ -7559,14 +7730,18 @@ fn a_kept_call_notice_on_the_overflow_retry_is_recorded_too() {
 }
 
 /// T69 1a: the separate budget does not make a recovery loop. After three
-/// proactive folds the overflow is recovered once and retried once; the
-/// retry is rejected again and that error ends the turn, although two
-/// recoveries are still unspent.
+/// proactive folds the overflow is recovered once and retried once.
+/// v044 X (design B): the rejected retry is no longer final. The bounded
+/// loop halves the largest result and retries until nothing is left above
+/// the 1,024-char floor (two halvings here, under the bound of 3), and the
+/// last rejection ends the turn, although two recoveries are still unspent:
+/// no further summary call is made.
 #[test]
-fn a_retry_that_overflows_again_after_three_folds_propagates() {
+fn a_retry_that_overflows_again_after_three_folds_is_elided_to_the_floor_then_propagates() {
     let dir = tempfile::tempdir().unwrap();
     let mut script = three_folds_then_a_big_result(dir.path());
     script.extend([overflow_error(), Ok(summary_response("S4")), overflow_error()]);
+    script.extend([overflow_error(), overflow_error()]);
     let (mut session, requests) =
         session_overflow(dir.path(), script, None, 0, Some(1000), true);
     let mut events = vec![];
@@ -7578,9 +7753,12 @@ fn a_retry_that_overflows_again_after_three_folds_propagates() {
         OVERFLOW_MARKERS_PER_RECOVERY,
         "exactly one recovery ran: {n:?}"
     );
+    assert_eq!(retry_elisions(&n), 2, "the loop stops at the floor: {n:?}");
+    let largest = tool_results(session.history()).iter().map(|r| r.chars().count()).max().unwrap();
+    assert!(largest <= OVERFLOW_ELISION_FLOOR, "nothing left above the floor: {largest}");
     // 11 scripted sends, the rejected send, the summary call, the rejected
-    // retry, and nothing after it.
-    assert_eq!(requests.borrow().len(), 14, "one retry, no loop");
+    // retry, two rejected elision retries, and nothing after them.
+    assert_eq!(requests.borrow().len(), 14 + 2, "bounded, no summary call");
 }
 
 #[test]
@@ -7614,8 +7792,13 @@ fn a_different_api_error_is_untouched_by_overflow_recovery() {
     assert_eq!(tool_results(session.history())[0].chars().count(), 5_000);
 }
 
+/// v044 X (design B) REVERSED what this test pinned ("one send, one
+/// retry, no loop"; operator ruling 2026-11-29). The retry is rejected
+/// again, so the bounded loop halves the result once more and the second
+/// retry fits. The loop's bound is pinned by the tests named
+/// `retry_elision_*` and by the two after the three-fold script below.
 #[test]
-fn an_overflow_that_survives_recovery_propagates_without_looping() {
+fn an_overflow_that_survives_recovery_is_halved_again_by_the_retry_loop() {
     let dir = tempfile::tempdir().unwrap();
     let (mut session, requests) = session_overflow(
         dir.path(),
@@ -7625,16 +7808,17 @@ fn an_overflow_that_survives_recovery_propagates_without_looping() {
         None,
         true,
     );
-    let mut events = vec![];
-    let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
-    assert!(err.to_string().contains("exceed_context_size_error"), "{err}");
+    let events = collect_events(&mut session, "the task");
     let n = notices(&events);
     assert_eq!(
         n.iter().filter(|x| *x == OVERFLOW_ELIDE_MARKER).count(),
         1,
         "exactly one recovery ran: {n:?}"
     );
-    assert_eq!(requests.borrow().len(), 3, "one send, one retry, no loop");
+    assert_eq!(retry_elisions(&n), 1, "one more halving: {n:?}");
+    // The send, the rejected retry, the second retry that fit.
+    assert_eq!(requests.borrow().len(), 3 + 1);
+    assert_eq!(session.history().last().map(|m| texts_of(m)), Some(vec!["done"]));
 }
 
 #[test]
