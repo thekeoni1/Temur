@@ -436,6 +436,9 @@ just read a PDF's text and then dumped the raw file:
 ```
 
 A fold made here is followed by the ordinary "compacted:" line. The
+check folds at most three times per turn, a bound of its own; after
+that it only cuts tool results. These folds do not use up the
+recoveries below and do not count as a rejection. The
 check acts only when the estimate reaches the whole window, so a
 conversation that stays below it sends exactly what it sent before.
 
@@ -488,7 +491,7 @@ single retry goes out.
 
 Bounded, like everything else here: at most one recovery per request
 and three per turn, counted separately from the three automatic
-compactions; a fold made before sending counts as one of the three. A
+compactions and from the three folds made before sending. A
 retry that is rejected again gets at most three more halvings of the
 largest tool result, each followed by a retry, then the last rejection
 is reported:
@@ -497,9 +500,10 @@ is reported:
 [!] context overflow: the request was rejected again; truncated the largest tool result: 7795 -> 4139 chars (elision 1 of 3)
 ```
 
-With auto-compaction on, a turn that has already been rejected once may
-also fold proactively again at the advisory threshold after its three
-ordinary compactions, up to three more times:
+With auto-compaction on, a turn the server has already rejected once
+(a fold made before sending does not count) may also fold proactively
+again at the advisory threshold after its three ordinary compactions,
+up to three more times:
 
 ```
 [!] context: ~6265 of 8192 tokens used; compacting again after an overflow

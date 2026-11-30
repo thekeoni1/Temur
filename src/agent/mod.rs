@@ -446,6 +446,15 @@ fn retry_elision_notice_text(before: u64, after: u64, k: u32) -> String {
 /// has: the server, not the estimate, decides.
 const MAX_PRESEND_ACTIONS_PER_SEND: u32 = 4;
 
+/// v045 P: the most folds the pre-send check makes in one turn, a failed
+/// summary call included. Its own bound: a pre-send fold neither spends
+/// [`MAX_OVERFLOW_RECOVERIES_PER_TURN`] nor unlocks
+/// [`MAX_POST_OVERFLOW_FOLDS_PER_TURN`], so the "after an overflow" path
+/// still needs a server rejection. Once it is spent, the check only
+/// halves. A ruled value (planning, 2026-11-30): the most pre-send folds
+/// one measured turn made, when they still shared the recovery bound.
+const MAX_PRESEND_FOLDS_PER_TURN: u32 = 3;
+
 /// v045 P marker, STABLE and greppable: the pre-send check halved a tool
 /// result before a request went out. Status output only; never in history.
 fn presend_halve_notice_text(est: u64, window: u64, before: u64, after: u64, k: u32) -> String {
@@ -1295,9 +1304,10 @@ impl Session {
     ///
     /// Bounds: at most [`MAX_PRESEND_ACTIONS_PER_SEND`] actions, of which at
     /// most one is a fold; the fold counts against
-    /// [`MAX_OVERFLOW_RECOVERIES_PER_TURN`] exactly as a recovery does
-    /// (ruled). Stops on fit, on cancel, at the elision floor or with
-    /// nothing to fold. It never refuses to send.
+    /// [`MAX_PRESEND_FOLDS_PER_TURN`], its own per-turn bound, and never
+    /// against the overflow recoveries, so it does not unlock design A.
+    /// Stops on fit, on cancel, at the elision floor or with nothing to
+    /// fold. It never refuses to send.
     ///
     /// After its fold `last_context_used` is None, so the rest of the loop
     /// runs on P's own base: the old base, less a chars/4 credit for what
@@ -1311,7 +1321,7 @@ impl Session {
     fn presend_check(
         &mut self,
         turn_start: &mut usize,
-        overflow_recoveries: &mut u32,
+        presend_folds: &mut u32,
         round_trips_since_fold: &mut Option<usize>,
         ui: &mut dyn FnMut(AgentEvent),
     ) -> bool {
@@ -1337,7 +1347,7 @@ impl Session {
                 return false;
             }
             if !fold_tried
-                && *overflow_recoveries < MAX_OVERFLOW_RECOVERIES_PER_TURN
+                && *presend_folds < MAX_PRESEND_FOLDS_PER_TURN
                 && auto_compact_folds(self.history.len(), *turn_start, AUTO_COMPACT_TAIL_ROUND_TRIPS)
             {
                 fold_tried = true;
@@ -1351,7 +1361,7 @@ impl Session {
                         before_bytes,
                         after_bytes,
                     } => {
-                        *overflow_recoveries += 1;
+                        *presend_folds += 1;
                         *turn_start = 0;
                         *round_trips_since_fold = Some(0);
                         ui(AgentEvent::Notice(auto_compacted_notice_text(
@@ -1381,7 +1391,7 @@ impl Session {
                     // A summary call was spent and failed: it counts, as a
                     // failed proactive fold does, and the loop halves next.
                     AutoCompactOutcome::Failed(reason) => {
-                        *overflow_recoveries += 1;
+                        *presend_folds += 1;
                         ui(AgentEvent::Notice(format!(
                             "auto-compact failed ({reason}); continuing without compacting"
                         )));
@@ -1790,6 +1800,9 @@ impl Session {
         // MAX_OVERFLOW_RECOVERIES_PER_TURN. Separate from the count above:
         // proactive folds no longer use up the recovery.
         let mut overflow_recoveries: u32 = 0;
+        // v045 P: pre-send folds this turn, against
+        // MAX_PRESEND_FOLDS_PER_TURN. Never added to the count above.
+        let mut presend_folds: u32 = 0;
         // v044 X (design A): folds made past MAX_AUTO_COMPACTIONS_PER_TURN
         // after this turn's first overflow, against
         // MAX_POST_OVERFLOW_FOLDS_PER_TURN.
@@ -1965,7 +1978,7 @@ impl Session {
             // describes what is actually sent.
             if self.presend_check(
                 &mut turn_start,
-                &mut overflow_recoveries,
+                &mut presend_folds,
                 &mut round_trips_since_fold,
                 ui,
             ) {
@@ -2039,7 +2052,7 @@ impl Session {
                             // below lands the turn.
                             if !self.presend_check(
                                 &mut turn_start,
-                                &mut overflow_recoveries,
+                                &mut presend_folds,
                                 &mut round_trips_since_fold,
                                 ui,
                             ) {
@@ -2085,7 +2098,7 @@ impl Session {
                         // v045 P: checked before this retry goes out too.
                         if self.presend_check(
                             &mut turn_start,
-                            &mut overflow_recoveries,
+                            &mut presend_folds,
                             &mut round_trips_since_fold,
                             ui,
                         ) {

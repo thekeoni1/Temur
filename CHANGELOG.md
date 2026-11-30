@@ -9,8 +9,11 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   1.5 tokens each instead of a quarter. If the estimate reaches the
   window it makes room first: it folds the turn once if it can, else it
   halves the largest tool result, at most four steps per request, each
-  with a line ending "(pre-send k of 4)". A conversation that stays
-  below the window sends the same requests as before.
+  with a line ending "(pre-send k of 4)". It folds at most three times
+  per turn, a bound of its own, then only halves; these folds do not
+  use up the recoveries after a server rejection and do not count as
+  one. A conversation that stays below the window sends the same
+  requests as before.
 - With `auto_compact` off (the default in the REPL and TUI), a request
   that does not fit, whether the server rejected it or the check above
   predicts it, now folds the turn as one-shot runs do, instead of only

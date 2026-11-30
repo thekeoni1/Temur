@@ -9439,13 +9439,12 @@ fn presend_folds_at_the_brink_with_auto_compaction_off() {
     assert!(!wire_text(&requests).contains(PRESEND_MARK));
 }
 
-/// A P fold counts against MAX_OVERFLOW_RECOVERIES_PER_TURN: with the
-/// three recoveries spent by rejections, P at the brink halves instead of
-/// folding.
+/// A P fold has its own per-turn bound: with the three recoveries spent by
+/// rejections, P at the brink still folds.
 #[test]
-fn presend_respects_the_recovery_bound() {
+fn presend_folds_after_the_recovery_bound_is_spent() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut session, _requests) = session_overflow(
+    let (mut session, requests) = session_overflow(
         dir.path(),
         vec![
             Ok(cat_rt(dir.path(), "f1.txt", 8, 100)), // 800 chars: a fold frees enough
@@ -9464,6 +9463,7 @@ fn presend_respects_the_recovery_bound() {
             overflow_error(),
             Ok(summary_response("S3")),
             Ok(cat_rt(dir.path(), "big.txt", 200, 900)),
+            Ok(summary_response("P")), // P's fold: the recovery bound does not apply
             Ok(done()),
         ],
         None,
@@ -9473,36 +9473,40 @@ fn presend_respects_the_recovery_bound() {
     );
     let n = notices(&collect_events(&mut session, "the task"));
     assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 3, "{n:?}");
-    assert_eq!(presend_folds(&n), 0, "the recovery bound is spent: {n:?}");
-    assert!(presend_halvings(&n) >= 1, "{n:?}");
+    assert_eq!(presend_folds(&n), 1, "{n:?}");
     assert!(!n.iter().any(|x| *x == OVERFLOW_FALLTHROUGH_MARKER), "{n:?}");
-    assert_eq!(_requests.borrow().len(), 17, "every scripted outcome used, no extra summary call");
+    assert_eq!(requests.borrow().len(), 18, "every scripted outcome used");
 }
 
-/// A P fold uses up a recovery: after it, a turn gets two more, and the
-/// third rejection finds the bound spent (design B then has nothing above
-/// the floor, so the error propagates).
+/// A P fold leaves the overflow recoveries at zero: after it, a turn still
+/// gets all three, and only the fourth rejection finds the bound spent
+/// (design B then has nothing above the floor, so the error propagates).
 #[test]
-fn a_presend_fold_counts_as_a_recovery() {
+fn a_presend_fold_leaves_the_recovery_budget_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut session, _requests) = session_overflow(
+    let (mut session, requests) = session_overflow(
         dir.path(),
         vec![
             Ok(rt(1, 100)),
             Ok(rt(2, 100)),
             Ok(cat_rt(dir.path(), "big.txt", 200, 900)),
-            Ok(summary_response("P")), // P's fold: recovery 1 of 3
+            Ok(summary_response("P")), // P's fold: no recovery spent
             Ok(rt(3, 100)),
             Ok(rt(31, 100)),
             Ok(rt(32, 100)),
             overflow_error(),
-            Ok(summary_response("S2")), // recovery 2
+            Ok(summary_response("S1")), // recovery 1
             Ok(rt(4, 100)),
             Ok(rt(41, 100)),
             Ok(rt(42, 100)),
             overflow_error(),
-            Ok(summary_response("S3")), // recovery 3
+            Ok(summary_response("S2")), // recovery 2
             Ok(rt(5, 100)),
+            Ok(rt(51, 100)),
+            Ok(rt(52, 100)),
+            overflow_error(),
+            Ok(summary_response("S3")), // recovery 3
+            Ok(rt(6, 100)),
             overflow_error(), // the bound is spent
         ],
         None,
@@ -9515,11 +9519,105 @@ fn a_presend_fold_counts_as_a_recovery() {
     assert!(err.to_string().contains("exceed_context_size_error"), "{err}");
     let n = notices(&events);
     assert_eq!(presend_folds(&n), 1, "{n:?}");
-    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 2, "two more, not three: {n:?}");
-    assert_eq!(n.iter().filter(|x| x.starts_with("compacted: ")).count(), 3, "{n:?}");
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 3, "all three: {n:?}");
+    assert_eq!(n.iter().filter(|x| x.starts_with("compacted: ")).count(), 4, "{n:?}");
     assert!(!n.iter().any(|x| *x == OVERFLOW_FALLTHROUGH_MARKER), "{n:?}");
-    // Every scripted outcome used: the third rejection is the last send.
-    assert_eq!(_requests.borrow().len(), 16);
+    // Every scripted outcome used: the fourth rejection is the last send.
+    assert_eq!(requests.borrow().len(), 21);
+}
+
+/// A P fold alone never unlocks design A: once the three proactive folds
+/// are spent, a crossing after a P fold advises, and no "after an
+/// overflow" line appears in a turn the server never rejected.
+#[test]
+fn a_presend_fold_does_not_unlock_post_overflow_folds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut script = three_folds_then_a_big_result(dir.path());
+    script.extend([
+        // The crossing above advised; the next send is over the window, so
+        // P folds before sending.
+        Ok(summary_response("P")),
+        Ok(rt(8, 100)),
+        Ok(rt(9, 800)),  // crossing: A would fold here after a rejection
+        Ok(rt(91, 800)), // and here
+        Ok(done()),
+    ]);
+    let (mut session, requests) = session_overflow(dir.path(), script, None, 0, Some(1000), true);
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(presend_folds(&n), 1, "{n:?}");
+    assert_eq!(n.iter().filter(|x| x.ends_with(POST_OVERFLOW_FOLD_SUFFIX)).count(), 0, "{n:?}");
+    assert!(!n.iter().any(|x| x.contains("after an overflow")), "{n:?}");
+    // 3 proactive folds + the P fold, nothing more.
+    assert_eq!(n.iter().filter(|x| x.starts_with("compacted: ")).count(), 4, "{n:?}");
+    assert_eq!(overflow_markers(&n), 0, "{n:?}");
+    assert_eq!(requests.borrow().len(), 11 + 5, "no summary call past the P fold");
+}
+
+/// Four brinks in one turn, each foldable, auto-compaction off: P folds at
+/// the first three, the bound MAX_PRESEND_FOLDS_PER_TURN (3), and the
+/// fourth only halves. `tail` follows the script.
+fn four_presend_brinks(
+    dir: &std::path::Path,
+    tail: Vec<Result<ResponseMessage, ProviderError>>,
+) -> Vec<Result<ResponseMessage, ProviderError>> {
+    let mut s = vec![];
+    for i in 1..=4u32 {
+        s.push(Ok(rt(10 * i, 100)));
+        s.push(Ok(rt(10 * i + 1, 100)));
+        s.push(Ok(cat_rt(dir, &format!("big{i}.txt"), 200, 900)));
+        if i <= 3 {
+            s.push(Ok(summary_response(&format!("P{i}"))));
+        }
+    }
+    s.extend(tail);
+    s
+}
+
+/// P folds up to MAX_PRESEND_FOLDS_PER_TURN in a turn, then only halves.
+#[test]
+fn presend_folds_stop_at_three_per_turn_then_halve() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = four_presend_brinks(dir.path(), vec![Ok(done())]);
+    let (mut session, requests) = session_overflow(dir.path(), script, None, 0, Some(1000), false);
+    let n = notices(&collect_events(&mut session, "the task"));
+    assert_eq!(presend_folds(&n), 3, "{n:?}");
+    assert_eq!(n.iter().filter(|x| x.starts_with("compacted: ")).count(), 3, "{n:?}");
+    // The fourth brink: halvings only, starting at action 1 of the send.
+    let last_fold = n.iter().rposition(|x| x.contains("; compacting before sending (")).unwrap();
+    let after: Vec<&String> = n[last_fold..].iter().filter(|x| x.contains(PRESEND_MARK)).collect();
+    assert!(
+        after.iter().any(|x| x.contains("; truncated the largest tool result before sending: ") && x.ends_with("(pre-send 1 of 4)")),
+        "{n:?}"
+    );
+    assert_eq!(overflow_markers(&n), 0, "{n:?}");
+    assert_eq!(requests.borrow().len(), 16, "every scripted outcome used, no fourth summary call");
+}
+
+/// With the P fold bound spent, a real rejection still gets all
+/// MAX_OVERFLOW_RECOVERIES_PER_TURN (3) recoveries; the fourth propagates.
+#[test]
+fn after_three_presend_folds_a_rejection_still_gets_three_recoveries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tail = vec![];
+    for i in 5..=7u32 {
+        tail.push(Ok(rt(10 * i, 100)));
+        tail.push(Ok(rt(10 * i + 1, 100)));
+        tail.push(Ok(rt(10 * i + 2, 100)));
+        tail.push(overflow_error());
+        tail.push(Ok(summary_response(&format!("S{i}"))));
+    }
+    tail.push(Ok(rt(80, 100)));
+    tail.push(overflow_error()); // the bound is spent
+    let script = four_presend_brinks(dir.path(), tail);
+    let (mut session, requests) = session_overflow(dir.path(), script, None, 0, Some(1000), false);
+    let mut events = vec![];
+    let err = session.turn("the task", &mut |e| events.push(e)).unwrap_err();
+    assert!(err.to_string().contains("exceed_context_size_error"), "{err}");
+    let n = notices(&events);
+    assert_eq!(presend_folds(&n), 3, "{n:?}");
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 3, "all three: {n:?}");
+    assert!(!n.iter().any(|x| *x == OVERFLOW_FALLTHROUGH_MARKER), "{n:?}");
+    assert_eq!(requests.borrow().len(), 15 + 17, "every scripted outcome used");
 }
 
 /// R(c): with auto-compaction off and no window (so no P), a server
@@ -9593,4 +9691,68 @@ fn with_auto_compaction_on_the_proactive_fold_comes_first() {
     let n = notices(&collect_events(&mut session, "the task"));
     assert!(n.iter().any(|x| x.ends_with("compacting automatically")), "{n:?}");
     assert_eq!(presend_folds(&n) + presend_halvings(&n), 0, "{n:?}");
+}
+
+/// P at a recovery's retry: the fold it makes there counts against
+/// MAX_PRESEND_FOLDS_PER_TURN and spends no recovery. The window is full
+/// (5000 of 4000), so P acts at every send. P fold 1 fails (empty summary)
+/// and P halves; the server rejects; recovery 1's fold fails too and it
+/// halves; P at its retry folds (P fold 2); the next brink folds (P fold
+/// 3); the one after only halves, the bound spent. The turn still gets
+/// recoveries 2 and 3, and ends normally.
+#[test]
+fn a_presend_fold_at_a_recovery_retry_counts_against_its_own_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_overflow(
+        dir.path(),
+        vec![
+            Ok(cat_rt(dir.path(), "a.txt", 200, 100)),
+            Ok(cat_rt(dir.path(), "b.txt", 200, 100)),
+            Ok(cat_rt(dir.path(), "big.txt", 200, 5000)),
+            Ok(summary_response("")), // P fold 1 fails
+            overflow_error(),
+            Ok(summary_response("")), // recovery 1: its fold fails, it halves
+            Ok(summary_response("P2")), // P fold 2, at the retry
+            Ok(rt(3, 5000)),
+            Ok(summary_response("P3")), // P fold 3, before the next send
+            Ok(cat_rt(dir.path(), "c.txt", 200, 5000)),
+            // P's bound is spent: this send is only halved, then rejected.
+            overflow_error(),
+            Ok(summary_response("S2")), // recovery 2 folds
+            Ok(cat_rt(dir.path(), "d.txt", 200, 100)),
+            Ok(rt(4, 100)),
+            Ok(rt(5, 100)),
+            overflow_error(),
+            Ok(summary_response("S3")), // recovery 3 folds
+            Ok(done()),
+        ],
+        None,
+        0,
+        Some(4000),
+        false,
+    );
+    let n = notices(&collect_events(&mut session, "the task"));
+    let folds: Vec<usize> = n
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.contains(PRESEND_MARK) && x.contains("; compacting before sending ("))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(folds.len(), 3, "the bound, no fourth: {n:?}");
+    // P fold 2 is the one at recovery 1's retry: right after its halving.
+    assert!(n[folds[1] - 1].starts_with("truncated the largest tool result: "), "{n:?}");
+    // After the third, the next brink only halves.
+    assert!(
+        n[folds[2]..].iter().any(|x| x.contains("; truncated the largest tool result before sending: ") && x.ends_with("(pre-send 1 of 4)")),
+        "{n:?}"
+    );
+    // All three recoveries, none blocked by the P folds.
+    let rejections = n.iter().filter(|x| x.starts_with("context overflow: the server rejected the request; ")).count();
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_COMPACT_MARKER).count(), 3, "{n:?}");
+    assert_eq!(n.iter().filter(|x| *x == OVERFLOW_ELIDE_MARKER).count(), 1, "recovery 1's halving: {n:?}");
+    assert_eq!(rejections, 4, "3 recoveries, recovery 1 printing two lines: {n:?}");
+    assert_eq!(retry_elisions(&n), 0, "{n:?}");
+    assert!(!n.iter().any(|x| x.ends_with(POST_OVERFLOW_FOLD_SUFFIX)), "{n:?}");
+    assert_eq!(requests.borrow().len(), 18, "every scripted outcome used");
+    assert_eq!(session.history().last().map(|m| texts_of(m)), Some(vec!["done"]));
 }
