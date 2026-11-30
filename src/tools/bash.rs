@@ -305,9 +305,11 @@ enum Workdir {
 /// output, so they run in cwd with a note. A workdir that does not exist,
 /// or whose path goes through a file (`f.txt/x`, ENOTDIR), is refused
 /// before the approval prompt and the spawn with the same message, naming
-/// the path (p2 B3; the spawn's own error did not). Any other existing directory,
-/// e.g. /tmp, and a path that is a file (the spawn fails with the OS's
-/// error) run exactly as before. Inside and outside are decided on
+/// the path (p2 B3; the spawn's own error did not). A file named with a
+/// trailing slash (`f.txt/`) asks for a directory, gets ENOTDIR and is
+/// refused the same way. Any other existing directory, e.g. /tmp, and a
+/// plain file path (`f.txt`: the spawn fails with the OS's error) run
+/// exactly as before. Inside and outside are decided on
 /// canonical paths, compared by component, as the key guard does.
 fn resolve_workdir(given: Option<&str>, cwd: &std::path::Path) -> Result<Workdir, String> {
     use super::guard::canonicalize_lenient;
@@ -761,8 +763,10 @@ mod tests {
         }
         // A path through a file (ENOTDIR): refused the same way, relative
         // and absolute.
+        // A trailing slash on a file asks for a directory: ENOTDIR, refused.
         let abs_through_file = s(&cwd.join("f.txt/x"));
-        for given in ["f.txt/x", "f.txt/x/y", "sub/../f.txt/x", &abs_through_file] {
+        let abs_file_slash = format!("{}/", s(&cwd.join("f.txt")));
+        for given in ["f.txt/x", "f.txt/x/y", "sub/../f.txt/x", &abs_through_file, "f.txt/", &abs_file_slash] {
             assert_eq!(resolve_workdir(Some(given), &cwd), Err(missing(given)), "{given}");
         }
         // Symlink inside pointing out to a non-ancestor: runs there, as today.
