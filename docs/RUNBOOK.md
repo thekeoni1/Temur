@@ -17528,3 +17528,121 @@ The operator's word, "push", was typed in the cut session.
 - The task 13 context overflow at 8192 is recorded, not worked.
 - No dogfood or soak of the published v0.42.0 asset has run yet. ARM
   is verified at build level only.
+
+## v0.42.1 ship record
+
+2026-11-29. **A bash workdir at "/" or above the project runs in the
+project, shipped at tag `v0.42.1`.** A PATCH release: the milestone T73
+alone. The range is `6451532..2de7517`, 2 commits: the fix `074eb91` and
+the bump with its release text `2de7517`. Main was fast-forwarded to them
+and they were pushed together with the tag. The branch itself was not
+pushed. 10 files changed, 294 insertions and 18 deletions.
+
+- **The cut ran on the desktop.**
+
+The CHANGELOG's v0.42.1 item ships as written in `2de7517`:
+
+- A bash `workdir` of "/" or of a directory above the project runs the
+  command in the project directory, with one line saying so; a
+  `workdir` that does not exist is refused before the approval prompt.
+
+### Measurement
+
+None. The fix is claimed by its tests, not measured; no GPU run was made
+for it.
+
+### Eval
+
+The nine-task eval on the staged i686 asset, Qwen3.5-4B at a window
+of 8192, served with `--reasoning off`, on CPU, one run: **9/9**. Of
+the four ungated tasks 10-13, task 13 failed on a context overflow at
+8192, as in v0.42.0 (recorded, not worked). Task 12 failed: the model
+looped on a command for a tool that does not exist until the
+repeated-call guard stopped it, and wrote no file. It passed at v0.42.0
+and failed in both v0.41.0 runs. No transcript shows the new workdir
+note or refusal, so the fix did not act in this eval.
+
+The eval ran on a copy of the staged asset named `temur`, with the
+read-back test binary from the gate build beside it in `deps/`, as the
+v0.42.0 finding requires; the preflight was dry-run first.
+
+### Sizes
+
+| asset | bytes | MB | v0.42.0 | change | under 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,391,596 | 8.39 | 8,389,036 | +2,560 | 1,608,404 |
+| x86_64 | 9,961,768 | 9.96 | 9,959,784 | +1,984 | 38,232 |
+| aarch64 | 8,047,112 | 8.05 | 8,045,640 | +1,472 | 1,952,888 |
+| armv7 | 7,766,392 | 7.77 | 7,764,472 | +1,920 | 2,233,608 |
+
+README:37-38 reads **8.39 MB** on i686 and **9.96 MB** on x86_64,
+unchanged. The x86_64 watch item stands: **38,232 bytes** under
+10,000,000.
+
+### Gates
+
+Logs are in `~/v0421-logs/`. The cut report is `~/v0421-report.md`.
+
+- `scripts/bump_version.sh 0.42.1` changed the four pinning files. Its
+  README hits were the five tag pins and the size sentence; no dated
+  record was hit, so nothing was reverted. The sizes were measured
+  before the commit and the size sentence holds. The
+  `bump_version.sh:37` finding stands.
+- `release.sh` at `2de7517`, at a clean tree, exited 0. check.sh ran on
+  both paths, with 48 test-result lines summing to 3,112 passed and 0
+  failed. The leak grep was clean, 4/4 artifacts were gated, the
+  metadata drift check matched all 4 profiles, and the installer test
+  passed against a local server. That server was left running after
+  the test and was stopped later the same day; the stop is logged.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `2efc433f...`).
+
+### Tag, publication and live verification
+
+The operator's word, "go", was typed in the cut session.
+
+- Annotated tag `v0.42.1` points at `2de7517`, tag object
+  `e879f0eb46662c5144069a18be4e1c07a0acf59b`. The message is
+  `temur v0.42.1 - bash workdir at "/" or above the project runs in the project`.
+- `git push origin main v0.42.1`: main `6451532..2de7517`, plus the new
+  tag. The remote carries 52 tags. CI on `2de7517` completed with
+  success at 00:14:24Z.
+- The release was created with the command `release.sh` printed, except
+  for the title: the printed `--title` puts the tag message's own
+  quotes inside double quotes, which the shell drops, so the title was
+  passed as the tag message read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.42.1`, release id
+  462768706.
+  - The title equals the tag message, quotes included.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.42.1 section body (378 bytes). The
+    raw API body is identical.
+- The CHANGELOG and the tag are dated 2026-11-29, the local commit
+  date, and the release was published 2026-11-30T00:08:46Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.42.1`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `83e552fede882a49dc213882ef0c8e5cab80c1e012ac9cb333f128cf251e8ab6` |
+| x86_64-unknown-linux-musl | `2922048a7dda61d2e465e717eef80ee3b0b0ca386f065e1391fe3717acedcb23` |
+| aarch64-unknown-linux-musl | `02e0aa91c24f0d1fed33ae81ff35e4dba0077adc02b06f2460a022299ce3baf8` |
+| armv7-unknown-linux-musleabihf | `eed822bd156e783ad47635501dd156d9719f68240b74ad9fbc572e37d6cd0df1` |
+| SHA256SUMS (428 bytes) | `2efc433fe802bed088fc442457c61d2f386c85ca8873e0e59e1a384c1b48d79a` |
+
+### What this release does NOT establish
+
+- The fix is claimed by its tests, not measured on any model.
+- The eval figure is one run on CPU, and the fix did not act in it.
+- A workdir that names a file, or a path under a file, is not refused;
+  it reaches the spawn and fails there, as before. The refusal message
+  says "does not exist or is not a directory"; only the first half
+  applies.
+- The task 13 context overflow at 8192 is recorded, not worked.
+- No dogfood or soak of the published v0.42.1 asset has run yet. ARM
+  is verified at build level only.
