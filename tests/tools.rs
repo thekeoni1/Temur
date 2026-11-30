@@ -5086,3 +5086,40 @@ fn edit_quote_only_miss_names_the_line_and_applies_nothing() {
     assert_eq!(edit(&mut ctx, "no such line", false), NOT_FOUND);
     assert_eq!(std::fs::read_to_string(&f).unwrap(), body);
 }
+
+
+/// v046 B5: a read that is not found, where the project directory holds a
+/// file of the same name, names that file in one more sentence. Every
+/// other not-found answer is unchanged.
+#[test]
+fn read_not_found_names_the_project_file_of_the_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.log"), "x\n").unwrap();
+    std::fs::create_dir(dir.path().join("logs")).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let read = |ctx: &mut ToolCtx, p: &str| {
+        run(&reg, ctx, "read", json!({"filePath": p})).unwrap_err().to_string()
+    };
+    // Outside, wrong prefix: the project file is named.
+    let got = read(&mut ctx, "/nonexistent-v046/app.log");
+    assert_eq!(
+        got,
+        format!(
+            "File not found: /nonexistent-v046/app.log. The project directory has {}: read that path.",
+            dir.path().join("app.log").display()
+        )
+    );
+    // Inside, a wrong subdirectory: the same hint.
+    assert!(read(&mut ctx, "sub/app.log").ends_with(": read that path."));
+    // No such file in the project: byte-identical to before.
+    assert_eq!(read(&mut ctx, "/nonexistent-v046/other.log"), "File not found: /nonexistent-v046/other.log");
+    let missing = dir.path().join("missing.txt");
+    assert_eq!(read(&mut ctx, "missing.txt"), format!("File not found: {}", missing.display()));
+    // A directory of that name is not a file to read: no hint.
+    assert_eq!(read(&mut ctx, "/nonexistent-v046/logs"), "File not found: /nonexistent-v046/logs");
+    // A protected file of that name is never named.
+    std::fs::write(dir.path().join("api.key"), "placeholder-not-a-real-key\n").unwrap();
+    ctx.guard = temur::tools::KeyGuard::from_paths(vec![dir.path().join("api.key")]);
+    assert_eq!(read(&mut ctx, "/nonexistent-v046/api.key"), "File not found: /nonexistent-v046/api.key");
+}

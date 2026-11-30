@@ -82,8 +82,7 @@ impl Tool for ReadTool {
         // metadata leaks existence under a secrets dir).
         ctx.guard.check(&path)?;
 
-        let meta = std::fs::metadata(&path)
-            .map_err(|_| ToolError::failed(format!("File not found: {}", path.display())))?;
+        let meta = std::fs::metadata(&path).map_err(|_| not_found(ctx, &path))?;
 
         if meta.is_dir() {
             return read_dir(&path, offset, limit, title);
@@ -358,6 +357,25 @@ fn read_dir(path: &std::path::Path, offset: u64, limit: u64, title: String) -> R
 /// read a PDF as text), but the generic hint sent it toward `unzip -l` on a
 /// PDF. A remedy the model can act on is worth a table this small. Unknown
 /// types keep the generic sentence, byte-identical to the pre-T31 message.
+/// The read tool's not-found answer. v046 B5: reads outside the project
+/// stay allowed, but every outside read in 805 stored suite sessions was a
+/// project file named with a wrong prefix (`/app.log` for `app.log`), so
+/// when `cwd/<basename>` is an existing file other than the path asked
+/// for, one sentence names it. Any other not-found text is unchanged. The
+/// named file passes the key guard first, so the hint never confirms a
+/// protected path.
+fn not_found(ctx: &ToolCtx, path: &std::path::Path) -> ToolError {
+    let plain = format!("File not found: {}", path.display());
+    let candidate = path.file_name().map(|n| ctx.cwd.join(n));
+    match candidate {
+        Some(c) if c != path && c.is_file() && ctx.guard.check(&c).is_ok() => ToolError::failed(format!(
+            "{plain}. The project directory has {}: read that path.",
+            c.display()
+        )),
+        _ => ToolError::failed(plain),
+    }
+}
+
 fn binary_hint(path: &std::path::Path) -> &'static str {
     const GENERIC: &str = "Inspect it with bash instead (e.g. file, unzip -l, strings).";
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
