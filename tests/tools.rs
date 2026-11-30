@@ -686,7 +686,9 @@ fn bash_workdir_missing_is_refused_before_prompt_and_spawn() {
         count.set(count.get() + 1);
         ApprovalAnswer::AllowOnce
     }));
-    for given in ["nope", "/no/such/dir/anywhere"] {
+    // v046 B1: a path through a file (ENOTDIR) is refused the same way.
+    std::fs::write(dir.path().join("f.txt"), "x").unwrap();
+    for given in ["nope", "/no/such/dir/anywhere", "f.txt/x"] {
         let err = run(
             &reg,
             &mut ctx,
@@ -699,7 +701,7 @@ fn bash_workdir_missing_is_refused_before_prompt_and_spawn() {
             format!("workdir \"{given}\" does not exist or is not a directory. Leave workdir out to run the command in the current directory.")
         );
     }
-    assert_eq!(asked.get(), 0, "no approval prompt for a missing workdir");
+    assert_eq!(asked.get(), 0, "no approval prompt for a missing or ENOTDIR workdir");
     assert!(!dir.path().join("ran.txt").exists(), "nothing spawned");
 
     let mut ctx = ctx_in(dir.path());

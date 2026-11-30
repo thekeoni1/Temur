@@ -302,9 +302,10 @@ enum Workdir {
 /// the ancestors of the project directory are what a small model writes
 /// when it means "here" (W report: "/" and "/home" on the desktop, "/" on
 /// the laptop), and where `find .` or `> out.txt` do damage or lose the
-/// output, so they run in cwd with a note. A workdir that does not exist
-/// is refused before the approval prompt and the spawn, naming the path
-/// (p2 B3; the spawn's own error did not). Any other existing directory,
+/// output, so they run in cwd with a note. A workdir that does not exist,
+/// or whose path goes through a file (`f.txt/x`, ENOTDIR), is refused
+/// before the approval prompt and the spawn with the same message, naming
+/// the path (p2 B3; the spawn's own error did not). Any other existing directory,
 /// e.g. /tmp, and a path that is a file (the spawn fails with the OS's
 /// error) run exactly as before. Inside and outside are decided on
 /// canonical paths, compared by component, as the key guard does.
@@ -315,7 +316,7 @@ fn resolve_workdir(given: Option<&str>, cwd: &std::path::Path) -> Result<Workdir
     };
     let joined = cwd.join(w);
     if let Err(e) = std::fs::metadata(&joined) {
-        if e.kind() == std::io::ErrorKind::NotFound {
+        if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) {
             return Err(format!(
                 "workdir \"{w}\" does not exist or is not a directory. Leave workdir out to run the command in the current directory."
             ));
@@ -756,6 +757,12 @@ mod tests {
         assert_eq!(resolve_workdir(Some("../other"), &cwd), Ok(Workdir::Run(cwd.join("../other"))));
         // Missing, inside and outside: refused, named as given.
         for given in ["nope", "sub/nope", "/no/such/dir/anywhere", "../nope"] {
+            assert_eq!(resolve_workdir(Some(given), &cwd), Err(missing(given)), "{given}");
+        }
+        // A path through a file (ENOTDIR): refused the same way, relative
+        // and absolute.
+        let abs_through_file = s(&cwd.join("f.txt/x"));
+        for given in ["f.txt/x", "f.txt/x/y", "sub/../f.txt/x", &abs_through_file] {
             assert_eq!(resolve_workdir(Some(given), &cwd), Err(missing(given)), "{given}");
         }
         // Symlink inside pointing out to a non-ancestor: runs there, as today.
