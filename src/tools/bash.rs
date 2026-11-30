@@ -361,6 +361,41 @@ fn names_install(command: &str) -> bool {
         .any(|w| lower.contains(w))
 }
 
+/// v046 B4: names of document converters (and their packages) a model
+/// hunts for when asked for a PDF or Word file. Substrings of the
+/// lowercased command: "latex" covers pdflatex, xelatex, lualatex, latexmk
+/// and texlive-latex-*; "pdflat" covers names like pdflatmk that only exist
+/// in the model's guess (v0.42.1 summary-pdf run).
+const CONVERTER_NAMES: &[&str] = &[
+    "latex", "pdflat", "texlive", "pandoc", "soffice", "libreoffice",
+    "unoconv", "reportlab", "wkhtmltopdf", "weasyprint", "ps2pdf",
+    "docx2pdf",
+];
+
+/// The command looks for a program or a package rather than using one:
+/// a lookup (`which`, `command -v`, `whereis`, `type`, package queries)
+/// or a Python import check.
+fn names_lookup(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    lower.split(|c: char| c == ';' || c == '&' || c == '|' || c == '(' || c == '`' || c == '$')
+        .any(|part| {
+            let w: Vec<&str> = part.split_whitespace().collect();
+            matches!(w.first().copied(), Some("which" | "whereis" | "type" | "apt-cache" | "dpkg"))
+                || (w.first() == Some(&"command") && w.get(1) == Some(&"-v"))
+                || (matches!(w.first().copied(), Some("pip" | "pip3")) && w.get(1) == Some(&"show"))
+        })
+        || lower.contains("import ")
+}
+
+/// v046 B4: a failed lookup or install of a known converter, or the
+/// shell's 127 for one. Whether or not the command names a document: the
+/// hunt in the v0.42.1 and v0.43.0 summary-pdf runs never did.
+fn converter_hunt(command: &str, exit_code: i32) -> bool {
+    let lower = command.to_ascii_lowercase();
+    CONVERTER_NAMES.iter().any(|n| lower.contains(n))
+        && (exit_code == 127 || names_lookup(command) || names_install(command))
+}
+
 /// Case 2: a command that exited 0 and left plain text under a .pdf or
 /// .docx name it mentions. Each whitespace-separated word is stripped of
 /// quotes and a leading `>` or `>>`; a word ending in either extension
@@ -418,8 +453,9 @@ fn misnamed_document(command: &str, workdir: &std::path::Path, started: std::tim
 /// missing converter: a document named, and either exit 127 or a failed
 /// install (an install that names no document is any failed install on
 /// a real box, and the line would talk about PDFs to a user who never
-/// asked for one); case 2 is a redirect that left text under a document
-/// name.
+/// asked for one), or, since v046 B4, a failed lookup or install that names
+/// a known converter (`converter_hunt`); case 2 is a redirect that left
+/// text under a document name.
 /// The cases need different exit codes, so at most one can hold.
 fn converter_nudge(
     command: &str,
@@ -428,7 +464,9 @@ fn converter_nudge(
     started: std::time::SystemTime,
 ) -> Option<String> {
     if exit_code != 0 {
-        if names_document(command) && (exit_code == 127 || names_install(command)) {
+        if (names_document(command) && (exit_code == 127 || names_install(command)))
+            || converter_hunt(command, exit_code)
+        {
             return Some(CONVERTER_NUDGE.to_string());
         }
         return None;
@@ -701,6 +739,43 @@ mod tests {
         assert_eq!(decide_sandbox(true, true, true, || false), SandboxDecision::Plain);
         assert_eq!(decide_sandbox(true, false, true, || false), SandboxDecision::Ask);
         assert_eq!(decide_sandbox(true, false, false, || false), SandboxDecision::Refuse);
+    }
+
+    /// v046 B4: every converter name fires on a failed lookup, a failed
+    /// install and the shell's 127; never on success; never for a failed
+    /// command that names no converter or does not look one up.
+    #[test]
+    fn converter_hunt_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = std::time::SystemTime::now();
+        let nudge = |cmd: &str, code: i32| converter_nudge(cmd, code, dir.path(), t);
+        let fires = Some(CONVERTER_NUDGE.to_string());
+        for w in CONVERTER_NAMES {
+            for cmd in [
+                format!("which {w}"),
+                format!("command -v {w} || echo none"),
+                format!("apt-cache search {w}"),
+                format!("dpkg -l | grep -i {w}"),
+                format!("apt-get install -y {w}"),
+                format!("pip3 install {w}"),
+                format!("python3 -c 'import {w}'"),
+            ] {
+                assert_eq!(nudge(&cmd, 1), fires, "{cmd}");
+                assert_eq!(nudge(&cmd, 0), None, "succeeded: {cmd}");
+            }
+            assert_eq!(nudge(&format!("{w} in.md -o out"), 127), fires, "{w} 127");
+        }
+        // The v0.42.1 and v0.43.0 hunts, verbatim shapes.
+        assert_eq!(nudge("which pdflatmk || which pdflatmk", 1), fires);
+        assert_eq!(nudge("apt-get install -y texlive-latex-base texlive-latex-extra 2>&1 | tail -30", 100), fires);
+        // Failed, but no converter named: unchanged (no nudge).
+        for cmd in ["which nosuchtool", "pip3 install fpdf2", "make", "apt-get install -y curl"] {
+            assert_eq!(nudge(cmd, 1), None, "{cmd}");
+        }
+        // A converter named, failed, but not a lookup, install or 127.
+        for cmd in ["grep latex notes.txt", "cat main.latex", "ls reportlab/"] {
+            assert_eq!(nudge(cmd, 1), None, "{cmd}");
+        }
     }
 
     /// v044 W, design (c): the resolve_workdir table. Layout under one

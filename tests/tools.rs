@@ -3947,6 +3947,24 @@ fn a_missing_converter_names_the_write_tool() {
     assert!(!out.output.contains(NUDGE), "{}", out.output);
 }
 
+/// v046 B4: a converter hunt that names no document fires the nudge
+/// through a real spawn (the shell's 127 for a converter name).
+#[test]
+fn a_converter_hunt_without_a_document_name_names_the_write_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let out = run(&reg, &mut ctx, "bash", json!({"command": "pdflatmk-v046-missing summary.tex"})).unwrap();
+    assert!(out.output.contains("(exit code 127)"), "{}", out.output);
+    assert_eq!(out.output.matches(NUDGE).count(), 1, "{}", out.output);
+    // Success: no nudge, even with a converter name in the command.
+    let out = run(&reg, &mut ctx, "bash", json!({"command": "echo pandoc"})).unwrap();
+    assert!(!out.output.contains(NUDGE), "{}", out.output);
+    // An unrelated failure: no nudge.
+    let out = run(&reg, &mut ctx, "bash", json!({"command": "false"})).unwrap();
+    assert!(!out.output.contains(NUDGE), "{}", out.output);
+}
+
 #[test]
 fn text_redirected_into_a_document_name_names_the_write_tool() {
     let dir = tempfile::tempdir().unwrap();
