@@ -69,7 +69,6 @@ BIND="${BIND:-127.0.0.1}"
 # so a NAME knob would silently rename the container on every WSL box.
 CONTAINER_NAME="${CONTAINER_NAME:-temur-llama}"
 STOP_TIMEOUT="${STOP_TIMEOUT:-10}"
-case "$STOP_TIMEOUT" in ""|*[!0-9]*) echo "FAIL: STOP_TIMEOUT must be a whole number of seconds (got '$STOP_TIMEOUT')" >&2; exit 2 ;; esac
 # T34: substitute chat template, off unless set. The mount destination is
 # fixed so a running server can be inspected for it (see start_cmd).
 CHAT_TEMPLATE_FILE="${CHAT_TEMPLATE_FILE:-}"
@@ -353,20 +352,24 @@ start_cmd() { # $1 (optional) = model name resolved via select_model
 # that SIGKILL fired. The stop is itself bounded, and if it fails or hangs,
 # or the container still runs after it, `podman kill` forces it.
 stop_cmd() {
+    # Checked here, not at the top, so a bad value cannot stop start or
+    # status. Leading zeros are dropped: dash reads 08 as bad octal.
+    case "$STOP_TIMEOUT" in ""|*[!0-9]*) echo "FAIL: STOP_TIMEOUT must be a whole number of seconds (got '$STOP_TIMEOUT')" >&2; exit 2 ;; esac
+    STOP_TIMEOUT=$(printf '%s' "$STOP_TIMEOUT" | sed 's/^0*//')
+    STOP_TIMEOUT=${STOP_TIMEOUT:-0}
     if ! podman container exists "$CONTAINER_NAME"; then
         echo "OK: not running"
         return 0
     fi
     how=""
     if is_running; then
-        if timeout "$((STOP_TIMEOUT + 15))" podman stop -t "$STOP_TIMEOUT" "$CONTAINER_NAME" >/dev/null 2>&1 \
-            && ! is_running; then
-            code=$(podman container inspect -f '{{.State.ExitCode}}' "$CONTAINER_NAME" 2>/dev/null || echo "?")
-            if [ "$code" = "137" ]; then
-                how="forced: SIGKILL after the ${STOP_TIMEOUT}s stop timeout"
-            else
-                how="graceful: exited on SIGTERM within ${STOP_TIMEOUT}s (exit code $code)"
-            fi
+        if timeout "$((STOP_TIMEOUT + 15))" podman stop -t "$STOP_TIMEOUT" "$CONTAINER_NAME" >/dev/null 2>&1; then
+            code=$(podman container inspect -f '{{.State.ExitCode}}' "$CONTAINER_NAME" 2>/dev/null || true)
+            case "$code" in
+                137) how="forced: SIGKILL after the ${STOP_TIMEOUT}s stop timeout" ;;
+                ''|*[!0-9]*) how="stopped by podman stop -t ${STOP_TIMEOUT}; exit code unreadable, so graceful or forced is unknown" ;;
+                *) how="graceful: exited on SIGTERM within ${STOP_TIMEOUT}s (exit code $code)" ;;
+            esac
         else
             podman kill -s KILL "$CONTAINER_NAME" >/dev/null 2>&1 || true
             how="forced: podman stop failed or timed out, podman kill sent SIGKILL"
@@ -374,7 +377,7 @@ stop_cmd() {
     else
         how="already exited"
     fi
-    podman rm -f "$CONTAINER_NAME" >/dev/null
+    podman rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
     if podman container exists "$CONTAINER_NAME"; then
         echo "FAIL: $CONTAINER_NAME still present after stop ($how)"
         exit 1
