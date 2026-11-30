@@ -5056,6 +5056,12 @@ fn edit_quote_only_miss_names_the_line_and_applies_nothing() {
     // Ambiguous: two quote-only matches -> no hint.
     std::fs::write(&f, "print('a')\nprint('a')\n").unwrap();
     assert_eq!(edit(&mut ctx, "print(\"a\")", false), NOT_FOUND);
+    // Overlapping places count too: `''` sits twice in `'''` -> no hint.
+    std::fs::write(&f, "x = '''\n").unwrap();
+    assert_eq!(edit(&mut ctx, "\"\"", false), NOT_FOUND);
+    // A multi-byte first character stays on a char boundary: one place.
+    std::fs::write(&f, "s = \u{e9}'x'\n").unwrap();
+    assert_eq!(edit(&mut ctx, "\u{e9}\"x\"", false), hint("line 1"));
     // No match even with quotes folded, and no quote at all: unchanged text.
     std::fs::write(&f, body).unwrap();
     assert_eq!(edit(&mut ctx, "print(\"Goodbye\")", false), NOT_FOUND);

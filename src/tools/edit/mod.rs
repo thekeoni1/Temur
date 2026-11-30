@@ -311,8 +311,8 @@ const NOT_FOUND_MSG: &str = "oldString was not found in the file, even with whit
 
 /// v046 B2: the not-found answer, plus one sentence when oldString differs
 /// from exactly one place in the file only in its quote characters (' for
-/// " or the other way round; the v042 T0 table: 16 of 115 assessable misses,
-/// all a print(...) line). Both texts are compared with every ' and " read
+/// " or the other way round; the v042 T0 table: 16 quote-only misses of 93
+/// assessable (v042 T0, as corrected), all a print(...) line). Both texts are compared with every ' and " read
 /// as one character; both are ASCII, so offsets stay aligned. The edit is
 /// never applied from this match. No such match, or two or more: the text
 /// is NOT_FOUND_MSG, byte for byte.
@@ -331,16 +331,19 @@ fn not_found(content: &str, old: &str) -> ToolError {
 
 /// The byte range of the single place `old` matches once ' and " are read
 /// as the same character, or None (no quote in `old`, no match, or more
-/// than one).
+/// than one). Overlapping places count: after the first hit the search
+/// steps one character, not past the match, so `''` in `'''` is two.
 fn quote_only_match(content: &str, old: &str) -> Option<std::ops::Range<usize>> {
     if old.is_empty() || !old.contains(['\'', '"']) {
         return None;
     }
     let fold = |s: &str| s.replace('\'', "\"");
     let (c, o) = (fold(content), fold(old));
-    let mut hits = c.match_indices(o.as_str());
-    let (start, _) = hits.next()?;
-    if hits.next().is_some() {
+    let start = c.find(o.as_str())?;
+    // One character on (not one byte), so a multi-byte first character
+    // never leaves the slice off a char boundary.
+    let step = c[start..].chars().next().map_or(1, char::len_utf8);
+    if c[start + step..].contains(o.as_str()) {
         return None;
     }
     Some(start..start + o.len())
