@@ -559,6 +559,72 @@ fn bash_output_exit_code_and_timeout() {
     assert!(out.output.contains(dir.path().file_name().unwrap().to_str().unwrap()));
 }
 
+/// v046 K: a stream over the 8 MiB keep is drained to EOF and shown as its
+/// head, one marker line and its tail; the exit-code line follows as
+/// before. Before K, output past 1 GiB panicked on i686 (Phase R); this
+/// stays small (20 MB) so it runs on every gate.
+#[test]
+fn bash_output_over_the_keep_shows_the_marker_and_the_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let cmd = "head -c 20000000 /dev/zero | tr '\\0' x; echo err >&2; exit 3";
+    let out = run(&reg, &mut ctx, "bash", json!({"command": cmd})).unwrap();
+    assert!(out.output.contains("[... 19985000 bytes of output omitted ...]\n"), "{}", &out.output[..200]);
+    assert!(out.output.ends_with("\nerr\n(exit code 3)"), "{}", &out.output[out.output.len() - 200..]);
+    // Under the registry's cap: nothing more is cut, so the marker is seen.
+    assert!(!out.output.contains("(output truncated"));
+}
+
+/// v046 K: a silent command that exits 0 over the keep still says what was
+/// dropped (Phase R: before K the result was cut at 1 GiB without a word).
+#[test]
+fn bash_silent_exit_zero_over_the_keep_shows_the_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let cmd = "head -c 9000000 /dev/zero | tr '\\0' x";
+    let out = run(&reg, &mut ctx, "bash", json!({"command": cmd})).unwrap();
+    let marker = "\n[... 8985000 bytes of output omitted ...]\n";
+    assert_eq!(out.output, format!("{}{marker}{}", "x".repeat(7_500), "x".repeat(7_500)));
+}
+
+/// v046 K: with both streams over the keep and the registry cutting the
+/// result, both marker lines survive the registry's head+tail cut.
+#[test]
+fn bash_both_streams_over_the_keep_keep_both_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = Registry::standard();
+    reg.set_context_window(Some(8_000)); // cap 8000: 2000 chars per side
+    let mut ctx = ctx_in(dir.path());
+    let cmd = "head -c 9000000 /dev/zero | tr '\\0' o; head -c 9000000 /dev/zero | tr '\\0' e >&2; exit 1";
+    let out = run(&reg, &mut ctx, "bash", json!({"command": cmd})).unwrap();
+    assert!(out.output.contains("[... 8996000 bytes of output omitted ...]"), "{}", out.output);
+    assert!(out.output.contains("[... 8996000 bytes of error output omitted ...]"), "{}", out.output);
+    assert!(out.output.ends_with("(exit code 1)"));
+}
+
+/// v046 K: the session key crossing the head cut is dropped with the
+/// middle, not shown in part; the registry's redaction still runs on the
+/// whole kept text after the cut.
+#[test]
+fn bash_cut_does_not_half_show_the_session_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "placeholder-not-a-real-key-1234";
+    let mut reg = Registry::standard();
+    reg.set_redaction_key(Some(key.into()));
+    let mut ctx = ctx_in(dir.path());
+    // Head cut at 7500 chars (cap 30000 / 4); the key starts 10 before it.
+    let cmd = format!(
+        "printf '%7490s' '' | tr ' ' a; printf '{key}'; head -c 9000000 /dev/zero | tr '\\0' b; printf '{key}'"
+    );
+    let out = run(&reg, &mut ctx, "bash", json!({"command": cmd})).unwrap();
+    assert!(!out.output.contains("placeholder"), "{}", &out.output[7_400..7_600]);
+    assert!(out.output.starts_with(&format!("{}\n[... ", "a".repeat(7_490))));
+    // The tail's whole key is kept and redacted by the registry.
+    assert!(out.output.ends_with("b[redacted]"), "{}", &out.output[out.output.len() - 100..]);
+}
+
 /// T31 (H2, operator dogfood 2026-08-14, eval task 6): the model filled the
 /// optional workdir in with "", which reached the spawn verbatim and failed
 /// with "No such file or directory (os error 2)"; it then parroted that

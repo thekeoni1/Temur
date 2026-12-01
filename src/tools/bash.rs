@@ -474,6 +474,199 @@ fn converter_nudge(
     misnamed_document(command, workdir, started)
 }
 
+/// v046 K: what one stream keeps in memory. Each pipe is drained to EOF;
+/// the first `STREAM_HEAD_BYTES` and the last `STREAM_TAIL_BYTES` are kept
+/// and the middle is counted, never held. A stream of at most
+/// `STREAM_HEAD_BYTES + STREAM_TAIL_BYTES` (8 MiB) is kept whole, so its
+/// text is byte-identical to the unbounded capture this replaces. Before
+/// v046 the capture was unbounded: on i686 a Vec<u8> stops at 1 GiB and the
+/// next push panicked (capacity overflow, exit 101).
+const STREAM_HEAD_BYTES: usize = 4 * 1024 * 1024;
+const STREAM_TAIL_BYTES: usize = 4 * 1024 * 1024;
+
+/// One drained stream: its first bytes, its last bytes, and how many it
+/// wrote in all (u64: a stream can pass 4 GiB on a 32-bit target).
+struct Captured {
+    head: Vec<u8>,
+    /// The last bytes, in order (the ring linearized). Empty until the head
+    /// is full.
+    tail: Vec<u8>,
+    total: u64,
+}
+
+/// Read `r` to EOF (or to the first error other than EINTR, as
+/// `read_to_end` did), keeping at most `head_cap` + `tail_cap` bytes.
+/// Draining to EOF means the child never meets a closed pipe on our side.
+fn drain_bounded<R: Read>(mut r: R, head_cap: usize, tail_cap: usize) -> Captured {
+    let mut head: Vec<u8> = Vec::new();
+    let mut ring: Vec<u8> = Vec::new();
+    // Next write index once `ring` is full; the oldest byte is there too.
+    let mut pos: usize = 0;
+    let mut total: u64 = 0;
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let n = match r.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        total += n as u64;
+        let mut data = &chunk[..n];
+        if head.len() < head_cap {
+            let take = (head_cap - head.len()).min(data.len());
+            head.extend_from_slice(&data[..take]);
+            data = &data[take..];
+        }
+        if data.is_empty() || tail_cap == 0 {
+            continue;
+        }
+        if data.len() >= tail_cap {
+            ring.clear();
+            ring.extend_from_slice(&data[data.len() - tail_cap..]);
+            pos = 0;
+            continue;
+        }
+        if ring.len() < tail_cap {
+            let take = (tail_cap - ring.len()).min(data.len());
+            ring.extend_from_slice(&data[..take]);
+            data = &data[take..];
+        }
+        if !data.is_empty() {
+            let first = (tail_cap - pos).min(data.len());
+            ring[pos..pos + first].copy_from_slice(&data[..first]);
+            let rest = &data[first..];
+            ring[..rest.len()].copy_from_slice(rest);
+            pos = (pos + data.len()) % tail_cap;
+        }
+    }
+    if pos != 0 {
+        ring.rotate_left(pos);
+    }
+    Captured { head, tail: ring, total }
+}
+
+/// Length of the UTF-8 character starting at `b[i]`; an invalid or
+/// truncated sequence counts as one byte (one U+FFFD, as lossy decoding
+/// shows it).
+fn utf8_char_len(b: &[u8], i: usize) -> usize {
+    let x = b[i];
+    let n = match x {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => 1,
+    };
+    if i + n <= b.len() && b[i + 1..i + n].iter().all(|c| c & 0xC0 == 0x80) {
+        n
+    } else {
+        1
+    }
+}
+
+/// Byte offset after the first `chars` characters of `b`: a char boundary.
+fn head_cut(b: &[u8], chars: usize) -> usize {
+    let (mut i, mut c) = (0usize, 0usize);
+    while c < chars && i < b.len() {
+        i += utf8_char_len(b, i);
+        c += 1;
+    }
+    i
+}
+
+/// Byte offset where the last `chars` characters of `b` begin: a char
+/// boundary (it steps back over continuation bytes to the lead byte).
+fn tail_cut(b: &[u8], chars: usize) -> usize {
+    let (mut j, mut c) = (b.len(), 0usize);
+    while c < chars && j > 0 {
+        j -= 1;
+        let mut k = 0;
+        while j > 0 && k < 3 && b[j] & 0xC0 == 0x80 {
+            j -= 1;
+            k += 1;
+        }
+        c += 1;
+    }
+    j
+}
+
+/// Move a head cut back to the start of any `key` occurrence that crosses
+/// it, so the head never ends in part of the key.
+fn head_cut_off_key(b: &[u8], mut h: usize, key: &[u8]) -> usize {
+    let k = key.len();
+    if k == 0 {
+        return h;
+    }
+    loop {
+        let lo = (h + 1).saturating_sub(k);
+        match (lo..h).find(|&s| s + k <= b.len() && &b[s..s + k] == key) {
+            Some(s) => h = s,
+            None => return h,
+        }
+    }
+}
+
+/// Move a tail cut forward to the end of any `key` occurrence that crosses
+/// it, so the tail never begins with part of the key.
+fn tail_cut_off_key(b: &[u8], mut t: usize, key: &[u8]) -> usize {
+    let k = key.len();
+    if k == 0 {
+        return t;
+    }
+    loop {
+        let lo = (t + 1).saturating_sub(k);
+        match (lo..t).rev().find(|&s| s + k > t && s + k <= b.len() && &b[s..s + k] == key) {
+            Some(s) => t = s + k,
+            None => return t,
+        }
+    }
+}
+
+/// The text of one stream. At or under the keep (8 MiB) it is exactly
+/// `from_utf8_lossy` of everything the stream wrote, as before v046. Over
+/// it: the first and last `keep_chars` characters of the kept bytes, with
+/// one marker line between them naming the bytes not shown (u64).
+///
+/// Why `keep_chars` and not the whole 4 MiB head and tail: the registry
+/// cuts any result over its cap (`ctx.output_cap` chars) to a head and tail
+/// of half the cap each, so a marker 4 MiB in would itself be cut away and
+/// the model never told. With `keep_chars` = cap / 4 a stream's text is at
+/// most half the cap plus the marker, so the marker survives the
+/// registry's cut even when both streams are over the keep.
+///
+/// Key redaction (T18) is not done here: the registry redacts the whole
+/// result after this returns, which is after the cut. What this does is
+/// keep the cut off the key: a key occurrence that crosses the head cut
+/// moves the cut back to the key's start, and one that crosses the tail cut
+/// moves it forward to the key's end, so a key is either kept whole (and
+/// the registry redacts it) or dropped whole with the middle, never half
+/// shown.
+fn stream_text(c: &Captured, keep_chars: usize, key: Option<&str>, what: &str) -> String {
+    let kept = c.head.len() as u64 + c.tail.len() as u64;
+    if c.total <= kept {
+        if c.tail.is_empty() {
+            return String::from_utf8_lossy(&c.head).into_owned();
+        }
+        let mut all = Vec::with_capacity(c.head.len() + c.tail.len());
+        all.extend_from_slice(&c.head);
+        all.extend_from_slice(&c.tail);
+        return String::from_utf8_lossy(&all).into_owned();
+    }
+    let key = key.map(str::as_bytes).unwrap_or(&[]);
+    let h = head_cut_off_key(&c.head, head_cut(&c.head, keep_chars), key);
+    let t = tail_cut_off_key(&c.tail, tail_cut(&c.tail, keep_chars), key);
+    let shown = h as u64 + (c.tail.len() - t) as u64;
+    let omitted = c.total - shown;
+    let mut out = String::from_utf8_lossy(&c.head[..h]).into_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!("[... {omitted} bytes of {what} omitted ...]\n"));
+    out.push_str(&String::from_utf8_lossy(&c.tail[t..]));
+    out
+}
+
 pub struct BashTool;
 
 impl Tool for BashTool {
@@ -606,17 +799,14 @@ impl Tool for BashTool {
             .map_err(|e| ToolError::failed(format!("failed to spawn shell: {e}")))?;
 
         // Drain pipes on threads so a chatty child can't deadlock the wait.
-        let mut stdout_pipe = child.stdout.take().expect("stdout piped");
-        let mut stderr_pipe = child.stderr.take().expect("stderr piped");
+        // v046 K: each to EOF, keeping a bounded head and tail.
+        let stdout_pipe = child.stdout.take().expect("stdout piped");
+        let stderr_pipe = child.stderr.take().expect("stderr piped");
         let out_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout_pipe.read_to_end(&mut buf);
-            buf
+            drain_bounded(stdout_pipe, STREAM_HEAD_BYTES, STREAM_TAIL_BYTES)
         });
         let err_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr_pipe.read_to_end(&mut buf);
-            buf
+            drain_bounded(stderr_pipe, STREAM_HEAD_BYTES, STREAM_TAIL_BYTES)
         });
 
         // Sliced wait (T6): poll the cancel token every ≤200 ms so an Esc
@@ -648,8 +838,11 @@ impl Tool for BashTool {
             }
         };
 
-        let stdout = String::from_utf8_lossy(&out_thread.join().unwrap_or_default()).into_owned();
-        let stderr = String::from_utf8_lossy(&err_thread.join().unwrap_or_default()).into_owned();
+        let empty = || Captured { head: Vec::new(), tail: Vec::new(), total: 0 };
+        let keep_chars = ctx.output_cap / 4;
+        let key = ctx.redact_key.as_deref();
+        let stdout = stream_text(&out_thread.join().unwrap_or_else(|_| empty()), keep_chars, key, "output");
+        let stderr = stream_text(&err_thread.join().unwrap_or_else(|_| empty()), keep_chars, key, "error output");
 
         let mut output = String::new();
         if !stdout.is_empty() {
@@ -878,5 +1071,162 @@ mod tests {
         let ask = SANDBOX_REFUSAL.find("per-command approval").unwrap();
         let override_pos = SANDBOX_REFUSAL.find("allow_bash_without_key_sandbox").unwrap();
         assert!(ask < override_pos, "the ask must come before the override");
+    }
+
+    /// A reader that yields `total` bytes of a repeating pattern in chunks
+    /// of a varying size, so the ring's wrap and the head's fill are hit at
+    /// many offsets. Generated in memory: no large file in the tree.
+    struct Gen {
+        pattern: Vec<u8>,
+        at: u64,
+        total: u64,
+        step: usize,
+    }
+    impl Read for Gen {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let left = self.total - self.at;
+            if left == 0 {
+                return Ok(0);
+            }
+            self.step = self.step % 70_001 + 977;
+            let n = (buf.len() as u64).min(left).min(self.step as u64) as usize;
+            for b in buf.iter_mut().take(n) {
+                *b = self.pattern[(self.at % self.pattern.len() as u64) as usize];
+                self.at += 1;
+            }
+            Ok(n)
+        }
+    }
+    fn gen(pattern: &[u8], total: u64) -> Gen {
+        Gen { pattern: pattern.to_vec(), at: 0, total, step: 0 }
+    }
+    fn expected(pattern: &[u8], total: u64) -> Vec<u8> {
+        (0..total).map(|i| pattern[(i % pattern.len() as u64) as usize]).collect()
+    }
+
+    /// K: at and under the keep, the text is byte-identical to the old
+    /// `from_utf8_lossy(read_to_end)`; small caps exercise every branch.
+    #[test]
+    fn stream_at_or_under_the_keep_is_byte_identical() {
+        let pat = b"line of output \xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\n";
+        for total in [0u64, 1, 99, 100, 101, 250, 299, 300] {
+            let c = drain_bounded(gen(pat, total), 100, 200);
+            assert_eq!(c.total, total);
+            let old = String::from_utf8_lossy(&expected(pat, total)).into_owned();
+            assert_eq!(stream_text(&c, 10, None, "output"), old, "total {total}");
+        }
+        // The shipped caps: exactly 8 MiB of mixed-width text.
+        let total = (STREAM_HEAD_BYTES + STREAM_TAIL_BYTES) as u64;
+        let c = drain_bounded(gen(pat, total), STREAM_HEAD_BYTES, STREAM_TAIL_BYTES);
+        let old = String::from_utf8_lossy(&expected(pat, total)).into_owned();
+        assert!(stream_text(&c, 7_500, None, "output") == old);
+    }
+
+    /// K: over the keep the head and tail are the stream's true first and
+    /// last bytes (the ring wraps at many offsets), and one marker line
+    /// names the bytes not shown.
+    #[test]
+    fn stream_over_the_keep_keeps_true_head_and_tail_and_names_the_rest() {
+        let pat: Vec<u8> = (0u8..=250).map(|b| b % 26 + b'a').chain(*b"\n").collect();
+        for total in [301u64, 302, 1_000, 77_777, 1_000_003] {
+            let c = drain_bounded(gen(&pat, total), 100, 200);
+            let all = expected(&pat, total);
+            assert_eq!(c.total, total);
+            assert_eq!(c.head, all[..100]);
+            assert_eq!(c.tail, all[all.len() - 200..], "total {total}");
+            let text = stream_text(&c, 40, None, "output");
+            let omitted = total - 80;
+            let marker = format!("[... {omitted} bytes of output omitted ...]\n");
+            assert_eq!(text.matches("omitted ...]").count(), 1);
+            let (head, tail) = text.split_once(&marker).expect("marker line");
+            let head = head.strip_suffix('\n').unwrap_or(head);
+            assert_eq!(head.as_bytes(), &all[..40]);
+            assert_eq!(tail.as_bytes(), &all[all.len() - 40..]);
+        }
+        // The shipped caps, one byte over: head and tail come from the 4 MiB
+        // buffers, the marker counts the rest.
+        let total = (STREAM_HEAD_BYTES + STREAM_TAIL_BYTES) as u64 + 1;
+        let c = drain_bounded(gen(b"x", total), STREAM_HEAD_BYTES, STREAM_TAIL_BYTES);
+        assert_eq!(c.head.len(), STREAM_HEAD_BYTES);
+        assert_eq!(c.tail.len(), STREAM_TAIL_BYTES);
+        let text = stream_text(&c, 7_500, None, "output");
+        assert!(text.contains(&format!("[... {} bytes of output omitted ...]", total - 15_000)));
+        assert_eq!(text.len(), 15_000 + 1 + "[... 8373609 bytes of output omitted ...]\n".len());
+    }
+
+    /// K: the count is u64. 5 GiB passes through the 32-bit usize range;
+    /// a zero-filled reader keeps the test quick.
+    #[test]
+    fn stream_total_counts_past_four_gib() {
+        struct Zeros(u64);
+        impl Read for Zeros {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = (buf.len() as u64).min(self.0) as usize;
+                self.0 -= n as u64;
+                buf[..n].fill(b'0');
+                Ok(n)
+            }
+        }
+        let total: u64 = 5 * 1024 * 1024 * 1024;
+        let c = drain_bounded(Zeros(total), 1024, 1024);
+        assert_eq!(c.total, total);
+        let text = stream_text(&c, 10, None, "output");
+        assert!(text.contains(&format!("[... {} bytes of output omitted ...]", total - 20)));
+    }
+
+    /// K: a cut never splits a character, so no U+FFFD appears that the
+    /// stream did not have, at every alignment of 2-, 3- and 4-byte text.
+    #[test]
+    fn stream_cut_is_on_a_char_boundary() {
+        for ch in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+            for lead in 0..4usize {
+                let mut pat = "a".repeat(lead).into_bytes();
+                pat.extend(ch.repeat(50).as_bytes());
+                for total in [1_001u64, 1_002, 1_003, 4_321] {
+                    let c = drain_bounded(gen(&pat, total), 101, 203);
+                    let text = stream_text(&c, 17, None, "output");
+                    let (h, t) = text.split_once("[...").unwrap();
+                    let t = t.split_once("...]\n").unwrap().1;
+                    assert!(!h.contains('\u{fffd}'), "{ch} lead {lead} total {total}: {h:?}");
+                    // The stream's own last char may be split by `total`;
+                    // only the cut side is ours.
+                    assert!(!t.trim_end_matches('\u{fffd}').contains('\u{fffd}'), "{t:?}");
+                    assert!(t.chars().count() <= 17 && h.trim_end().chars().count() <= 17);
+                }
+            }
+        }
+    }
+
+    /// K: a key that crosses either cut is dropped whole with the middle,
+    /// never half shown; a key wholly inside the head or tail is kept whole
+    /// for the registry's redaction to replace.
+    #[test]
+    fn stream_cut_never_splits_the_key() {
+        let key = "sk-test-0123456789abcdef";
+        let k = key.len();
+        for off in 1..k {
+            // Head cut at 40 chars: the key starts `off` before it.
+            let mut s = "a".repeat(40 - off);
+            s.push_str(key);
+            s.push_str(&"b".repeat(5_000));
+            // Tail cut 40 chars from the end: the key ends `off` after it.
+            s.push_str(key);
+            s.push_str(&"c".repeat(40 - off));
+            let c = drain_bounded(gen(s.as_bytes(), s.len() as u64), 1_000, 1_000);
+            let text = stream_text(&c, 40, Some(key), "output");
+            for frag_len in 3..k {
+                assert!(!text.contains(&key[..frag_len]), "off {off}: prefix in {text:?}");
+                assert!(!text.contains(&key[k - frag_len..]), "off {off}: suffix in {text:?}");
+            }
+            let (h, _) = text.split_once("[...").unwrap();
+            assert_eq!(h, format!("{}\n", "a".repeat(40 - off)));
+            assert!(text.ends_with(&format!("...]\n{}", "c".repeat(40 - off))));
+        }
+        // Wholly inside: kept whole.
+        let mut s = String::from("aa");
+        s.push_str(key);
+        s.push_str(&"b".repeat(5_000));
+        let c = drain_bounded(gen(s.as_bytes(), s.len() as u64), 1_000, 1_000);
+        assert!(stream_text(&c, 40, Some(key), "output").starts_with(&format!("aa{key}")));
     }
 }
