@@ -478,6 +478,8 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 [[package]]
 name = "emend"
 version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aad8fe0f17354df07cd1080127abb636d51a11708db476c139bfa4462bada41a"
 dependencies = [
  "quick-xml 0.42.0",
  "zip",
