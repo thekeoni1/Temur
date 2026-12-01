@@ -16,7 +16,7 @@ use crate::tools::{ToolCtx, ToolError, ToolOutput};
 use std::path::Path;
 
 /// How many changed cells the result names before it only counts.
-const LISTED_CELLS: usize = 20;
+const LISTED_CELLS: u64 = 20;
 
 /// One changed cell: the sheet's index in the view, its 1-based row and
 /// column, and what it becomes.
@@ -49,7 +49,7 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     let view = office::xlsx_edit_view(&target).map_err(|e| cannot_edit(shown, &e.to_string()))?;
     let text = office::render_view(&view);
 
-    let matches = text.matches(&p.old_string).count();
+    let matches = text.matches(&p.old_string).count() as u64;
     if matches == 0 {
         let mut msg = String::from(
             "oldString was not found in the workbook's text as read shows it. Re-read the file and copy the text exactly.",
@@ -64,7 +64,7 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
             "oldString appears {matches} times in the file. Provide more surrounding context to make it unique, or set replaceAll to true."
         )));
     }
-    let applied = applied_sites(&text, &p.old_string, &p.new_string);
+    let applied = applied_sites(&text, &p.old_string, &p.new_string) as u64;
     if applied > 0 {
         return Err(already_applied_error(applied, matches, p.replace_all));
     }
@@ -203,13 +203,13 @@ fn shape_error(shown: &str) -> ToolError {
 fn cell_list(view: &[ViewSheet], cells: &[&Change]) -> String {
     let names: Vec<String> = cells
         .iter()
-        .take(LISTED_CELLS)
+        .take(LISTED_CELLS as usize)
         .map(|c| format!("{}!{}", view[c.sheet].name, a1(c.row, c.col)))
         .collect();
     let mut listed = names.join(", ");
     let total = cells.len() as u64;
-    if total > LISTED_CELLS as u64 {
-        listed.push_str(&format!(" and {} more", total - LISTED_CELLS as u64));
+    if total > LISTED_CELLS {
+        listed.push_str(&format!(" and {} more", total - LISTED_CELLS));
     }
     listed
 }
@@ -220,11 +220,11 @@ fn cell_list(view: &[ViewSheet], cells: &[&Change]) -> String {
 fn skipped_sentence(view: &[ViewSheet], skipped: &[&Change]) -> String {
     let one_sheet = skipped.iter().all(|c| c.sheet == skipped[0].sheet);
     let refs = if one_sheet {
-        let names: Vec<String> = skipped.iter().take(LISTED_CELLS).map(|c| a1(c.row, c.col)).collect();
+        let names: Vec<String> = skipped.iter().take(LISTED_CELLS as usize).map(|c| a1(c.row, c.col)).collect();
         let mut listed = names.join(", ");
         let total = skipped.len() as u64;
-        if total > LISTED_CELLS as u64 {
-            listed.push_str(&format!(" and {} more", total - LISTED_CELLS as u64));
+        if total > LISTED_CELLS {
+            listed.push_str(&format!(" and {} more", total - LISTED_CELLS));
         }
         format!("{listed} on sheet {}", view[skipped[0].sheet].name)
     } else {

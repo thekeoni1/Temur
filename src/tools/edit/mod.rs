@@ -110,7 +110,7 @@ impl Tool for EditTool {
         // not reached here and is unchanged.
         let applied = applied_sites(&content, &p.old_string, &p.new_string);
         if applied > 0 {
-            return Err(already_applied_error(applied, matches, p.replace_all));
+            return Err(already_applied_error(applied as u64, matches as u64, p.replace_all));
         }
         let (new_content, count) = if p.replace_all {
             (content.replace(&p.old_string, &p.new_string), matches)
@@ -133,7 +133,7 @@ impl Tool for EditTool {
 
 /// T63 P2a: the refusal for an edit that looks already applied. Moved out
 /// of `execute` unchanged in v047 so the workbook edit gives the same text.
-fn already_applied_error(applied: usize, matches: usize, replace_all: bool) -> ToolError {
+fn already_applied_error(applied: u64, matches: u64, replace_all: bool) -> ToolError {
     let mut msg = "this edit looks already applied: newString is already present at the match site. Read the file before editing it again."
         .to_string();
     // A mixed replaceAll (some sites done, some not) is refused
