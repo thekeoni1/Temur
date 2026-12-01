@@ -17774,3 +17774,133 @@ The operator's word, "push", was typed in the cut session.
   fitted to the cases it was built from.
 - No dogfood or soak of the published v0.43.0 asset has run yet. ARM
   is verified at build level only.
+
+## v0.44.0 ship record
+
+2026-11-30. **Large command output no longer crashes 32-bit builds,
+shipped at tag `v0.44.0`.** A MINOR release: the milestone T75 alone.
+The range is `0774760..6003e27`, 20 commits: bounded capture in bash
+and read (`8b0fb18`, `0963ea3`, and their follow-ups `06927ac`,
+`eb0a414`), the workdir, edit, converter-hint and read not-found
+changes (`0f3b492`, `06295b7`, `959bd7f`, `a7abdbb`, `d633897`,
+`876e9da`, `2c7576e`), eval and release script fixes (`168f09a`,
+`6304627`, `66d7677`, `05b23cd`, `ac07be4`, `e71f544`, `3147df4`,
+`1a070f5`), and the bump with its release text `6003e27`. Main was
+fast-forwarded to them and they were pushed together with the tag. The
+branch itself was not pushed. 22 files changed, 1154 insertions and
+107 deletions.
+
+- **The cut ran on the desktop.**
+
+The CHANGELOG's v0.44.0 items ship as written in `6003e27`:
+
+- On 32-bit builds a command whose output passed 1 GiB crashed temur;
+  bash now reads each stream to the end, keeps its first and last
+  4 MiB, and over 8 MiB shows the start and the end with one line
+  giving the bytes left out. read holds at most 8,004 bytes of one line.
+  Output up to 8 MiB, and what read shows, are unchanged.
+- A bash `workdir` through a file is refused like a missing one; the
+  bash description asks for a `workdir` inside the project.
+- edit's not-found message names the line that differs only in ' versus
+  "; the converter hint also fires after a failed lookup or install of a
+  known converter; a read that is not found names a project file of the
+  same name.
+- Eval and release script fixes.
+
+### Measurement
+
+Against v0.43.0 on the same day, with the same setup: no regression on
+the core tier. No score improvement is claimed, and no effect of the
+converter hint is claimed.
+
+### Eval
+
+The nine-task eval on the staged i686 asset, Qwen3.5-4B at a window
+of 8192, served with `--reasoning off`, on CPU, one run: **9/9**, in
+39m55s. Of the four ungated tasks 10-13, task 13 passed in 260 s with
+no pre-send fold and no overflow. Task 12 failed in 236 s, without a
+timeout: the model wrote the PDF with `write`, and its text lacked a
+token the task asks for. The converter hint did not fire.
+
+The eval ran on a copy of the staged asset named `temur`, with the
+read-back test binary from the gate build beside it in `deps/`; the
+preflight was dry-run first. `scripts/serve.sh stop` stopped the
+server gracefully before the eval and found it not running after.
+
+### Sizes
+
+| asset | bytes | MB | v0.43.0 | change | under 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,410,284 | 8.41 | 8,399,340 | +10,944 | 1,589,716 |
+| x86_64 | 9,980,360 | 9.98 | 9,971,272 | +9,088 | 19,640 |
+| aarch64 | 8,062,248 | 8.06 | 8,053,416 | +8,832 | 1,937,752 |
+| armv7 | 7,782,328 | 7.78 | 7,773,480 | +8,848 | 2,217,672 |
+
+README:37-38 now reads **8.41 MB** on i686 and **9.98 MB** on x86_64,
+measured on a release build of the bump tree before the commit and
+equal to the gated assets. The x86_64 watch item stands: **19,640
+bytes** under 10,000,000.
+
+### Gates
+
+Logs are in `~/v046-logs/C/` and `~/v046-logs/P/`. The cut report is
+`~/v046-report.md`.
+
+- `scripts/bump_version.sh 0.44.0`, its first use since it was limited
+  to pin lines, changed the four pinning files: Cargo.toml, the temur
+  entry in Cargo.lock, install.sh, and the six README pin lines (five
+  tag pins and the size sentence). Nothing else was touched and nothing
+  was reverted.
+- `release.sh` at `6003e27`, at a clean tree, exited 0. check.sh ran on
+  both paths, with 51 test-result lines summing to 3,213 passed and 0
+  failed. The leak grep was clean, 4/4 artifacts were gated, the
+  metadata drift check matched all 4 profiles, and the installer test
+  passed against a local server, which was stopped after the test.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `8f5f65dc...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push", was typed in the cut session.
+
+- Annotated tag `v0.44.0` points at `6003e27`, tag object
+  `b365d92082f3f8868a35502ecfd5d189b0c3022f`. The message is
+  `temur v0.44.0 - large command output no longer crashes 32-bit builds`.
+- `git push origin main v0.44.0`: main `0774760..6003e27`, plus the new
+  tag. The remote carries 54 tags. CI on `6003e27` was in progress at
+  verification.
+- The release was created with the command `release.sh` printed, whose
+  title, read back from the tag, was printed single-quoted:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.44.0`, release id
+  464214308.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.44.0 section body (1798 bytes). The
+    raw API body is identical.
+- The CHANGELOG and the tag are dated 2026-11-30, and the release was
+  published 2026-12-01T02:50:24Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.44.0`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `8788f14fb47879d5bac09b766e82a18c0c3b28fdc3bded951783fd7f3cd17ab0` |
+| x86_64-unknown-linux-musl | `3e366995f9925a89b540a77518e7b75da137f14a08cbf0183e520c0b96393559` |
+| aarch64-unknown-linux-musl | `edbfa4f25bbbabe67192a08e54cd1ecd876b3feeb9a8d2d7c63570a24067d848` |
+| armv7-unknown-linux-musleabihf | `b80c82b4f876a74828ca1cc66c3c65426c10f127e0de4f4f7d3cc6a1c2248699` |
+| SHA256SUMS (428 bytes) | `8f5f65dc0e85eee3ced33355a7955ee985ea7558296d71de87bb77c33c27240e` |
+
+### What this release does NOT establish
+
+- No score improvement: the measurement shows no regression on the core
+  tier, nothing more. The converter hint's effect is not established.
+- The eval figure is one run on CPU.
+- grep and edit still read a whole file with no size bound; both are
+  queued.
+- No dogfood or soak of the published v0.44.0 asset has run yet. ARM
+  is verified at build level only.
