@@ -559,6 +559,25 @@ fn bash_output_exit_code_and_timeout() {
     assert!(out.output.contains(dir.path().file_name().unwrap().to_str().unwrap()));
 }
 
+/// v046 K: one line of 30 MB is read in bounded memory and shown cut at
+/// 2000 chars with the usual marker (Phase R: a line over 1 GiB panicked
+/// on i686). The file is generated in a temp dir, never in the tree.
+#[test]
+fn read_one_huge_line_is_cut_with_the_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("one-line.txt");
+    let mut body = vec![b'q'; 30_000_000];
+    body.extend(b"\nsecond\n");
+    std::fs::write(&f, &body).unwrap();
+    drop(body);
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let out = run(&reg, &mut ctx, "read", json!({"filePath": f.to_str().unwrap()})).unwrap();
+    let want = format!("1: {}... (line truncated to 2000 chars)\n2: second\n", "q".repeat(2000));
+    assert!(out.output.contains(&want), "{}", &out.output[..100]);
+    assert!(out.output.contains("(End of file - total 2 lines)"));
+}
+
 /// v046 K: a stream over the 8 MiB keep is drained to EOF and shown as its
 /// head, one marker line and its tail; the exit-code line follows as
 /// before. Before K, output past 1 GiB panicked on i686 (Phase R); this

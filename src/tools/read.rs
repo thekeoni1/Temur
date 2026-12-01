@@ -21,6 +21,13 @@ use std::io::{BufRead, Read};
 const DEFAULT_READ_LIMIT: u64 = 2000;
 const MAX_LINE_LENGTH: usize = 2000;
 const MAX_BYTES: u64 = 28 * 1024;
+/// v046 K: the most of one line a read holds in memory. A character is at
+/// most 4 bytes and a lossy-decoded invalid byte becomes one character, so
+/// this many bytes always hold more than [`MAX_LINE_LENGTH`] characters:
+/// a longer line renders exactly as it did when it was read whole (cut at
+/// 2000 chars with the same marker), and only the memory is bounded. Before
+/// K a single line over 1 GiB panicked on i686 (Phase R).
+const MAX_LINE_BYTES: usize = 4 * (MAX_LINE_LENGTH + 1);
 /// F29: what a file read adds around its numbered lines, other than the
 /// path, which is measured per read: the tags, the longest footer with
 /// 20-digit line numbers and offsets, and the T63 P2b marker line. Measured
@@ -152,7 +159,7 @@ impl Tool for ReadTool {
         };
         let source: Box<dyn Iterator<Item = std::io::Result<Vec<u8>>>> = match &document {
             Some(_) => Box::new(doc_lines.into_iter().map(Ok)),
-            None => Box::new(reader.split(b'\n')),
+            None => Box::new(BoundedLines { reader, keep: MAX_LINE_BYTES }),
         };
         for line in source {
             let line = line.map_err(|e| ToolError::failed(e.to_string()))?;
@@ -280,6 +287,44 @@ impl Tool for ReadTool {
             }
         }
         Ok(ToolOutput { title, output })
+    }
+}
+
+/// v046 K: `BufRead::split(b'\n')` with each line's bytes capped at `keep`.
+/// The rest of a longer line is read and dropped up to its newline, so a
+/// one-line file of any size is never held whole. Same items as `split`:
+/// no item for an empty final segment.
+struct BoundedLines<R> {
+    reader: R,
+    keep: usize,
+}
+
+impl<R: BufRead> Iterator for BoundedLines<R> {
+    type Item = std::io::Result<Vec<u8>>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut line = Vec::new();
+        let mut consumed: u64 = 0;
+        loop {
+            let buf = match self.reader.fill_buf() {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Some(Err(e)),
+            };
+            if buf.is_empty() {
+                return (consumed > 0).then_some(Ok(line));
+            }
+            let (piece, used, done) = match buf.iter().position(|&b| b == b'\n') {
+                Some(i) => (&buf[..i], i + 1, true),
+                None => (buf, buf.len(), false),
+            };
+            let room = self.keep.saturating_sub(line.len());
+            line.extend_from_slice(&piece[..piece.len().min(room)]);
+            consumed += used as u64;
+            self.reader.consume(used);
+            if done {
+                return Some(Ok(line));
+            }
+        }
     }
 }
 
@@ -485,5 +530,62 @@ mod tests {
         let tags = "<path></path>\n<type>file</type>\n<content>\n".len() + "</content>".len();
         let measured = (longest + marker + tags) as u64;
         assert!(measured <= READ_OVERHEAD, "measured {measured}");
+    }
+
+    /// K: the bounded splitter yields what `split(b'\n')` yields, cut to
+    /// `keep` bytes per line, for every small buffer size.
+    #[test]
+    fn bounded_lines_match_split_up_to_the_keep() {
+        let inputs: [&[u8]; 8] = [
+            b"",
+            b"\n",
+            b"a",
+            b"a\n",
+            b"a\nb",
+            b"\n\nabc\r\nlonger line here\n",
+            b"0123456789012345\nxy\n0123456789",
+            b"\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\n\xff\xfe",
+        ];
+        for input in inputs {
+            for cap in 1..8 {
+                for keep in [0usize, 1, 3, 5, 100] {
+                    let r = std::io::BufReader::with_capacity(cap, input);
+                    let got: Vec<Vec<u8>> =
+                        BoundedLines { reader: r, keep }.map(Result::unwrap).collect();
+                    let mut whole: Vec<&[u8]> = input.split(|&b| b == b'\n').collect();
+                    // split() yields no item for an empty final segment.
+                    if whole.last().is_some_and(|l| l.is_empty()) {
+                        whole.pop();
+                    }
+                    let want: Vec<Vec<u8>> =
+                        whole.iter().map(|l| l[..l.len().min(keep)].to_vec()).collect();
+                    assert_eq!(got, want, "input {input:?} cap {cap} keep {keep}");
+                }
+            }
+        }
+    }
+
+    /// K: a line longer than the keep renders exactly as the whole line
+    /// does: the same first MAX_LINE_LENGTH chars and the same marker, for
+    /// 1- to 4-byte text and invalid bytes.
+    #[test]
+    fn a_line_cut_at_the_keep_renders_as_the_whole_line() {
+        let render = |b: &[u8]| {
+            let t = String::from_utf8_lossy(b);
+            let t = t.trim_end_matches('\r');
+            assert!(t.chars().count() > MAX_LINE_LENGTH);
+            t.chars().take(MAX_LINE_LENGTH).collect::<String>()
+        };
+        for unit in ["a", "\u{e9}", "\u{20ac}", "\u{1f600}", "\u{1f600}\u{ff}"] {
+            for lead in 0..4 {
+                let mut line = "b".repeat(lead).into_bytes();
+                line.extend(unit.repeat(9_000).as_bytes());
+                line.extend(b"\xf0\x9f");
+                let cut = &line[..MAX_LINE_BYTES];
+                assert_eq!(render(cut), render(&line), "unit {unit:?} lead {lead}");
+            }
+        }
+        let bad = vec![0xffu8; 20_000];
+        assert_eq!(render(&bad[..MAX_LINE_BYTES]), render(&bad));
     }
 }
