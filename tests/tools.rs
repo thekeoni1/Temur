@@ -5437,6 +5437,122 @@ fn xlsx_edit_refusals_are_exact_and_write_nothing() {
     }
 }
 
+/// v047 formula cells (M2 x r1 shape): a newString that changes B3 and the
+/// Total row's shown value writes B3 only; B6's `<c>` stays byte-identical
+/// (formula and cached value), every entry but sheet1 and workbook.xml is
+/// byte-identical, and the result names the skipped cell.
+#[test]
+fn xlsx_edit_leaves_a_changed_formula_cell_and_applies_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let before = raw_entries(&p);
+    let sheet_before = entry_text(&p, "xl/worksheets/sheet1.xml");
+    let mut ctx = ctx_in(dir.path());
+    let out = xlsx_edit(
+        &mut ctx,
+        &p,
+        "Marketing,3800\nTravel,900\nStaff,6000\nTotal,11900",
+        "Marketing,4200\nTravel,900\nStaff,6000\nTotal,12300",
+    )
+    .unwrap();
+    assert_eq!(
+        out.output,
+        format!("Edited {} in place: 1 cell(s) changed (Plan!B3). B6 on sheet Plan holds a formula and was left as it is. Formulas are recalculated when the workbook is next opened in a spreadsheet application; read shows their old values until then.", p.display())
+    );
+    let after = raw_entries(&p);
+    assert_eq!(before.len(), after.len());
+    for ((name, b), (_, a)) in before.iter().zip(&after) {
+        if name != "xl/worksheets/sheet1.xml" && name != "xl/workbook.xml" {
+            assert_eq!(b, a, "{name} changed");
+        }
+    }
+    let (cb, ca) = (sheet_cells(&sheet_before), sheet_cells(&entry_text(&p, "xl/worksheets/sheet1.xml")));
+    assert_eq!(cb.len(), ca.len());
+    let differing: Vec<_> = cb.iter().zip(&ca).filter(|(b, a)| b != a).collect();
+    assert_eq!(differing.len(), 1, "{differing:?}");
+    assert_eq!(differing[0].1, r#"<c r="B3" s="2"><v>4200</v>"#);
+    let b6 = |cells: &[String]| cells.iter().find(|c| c.starts_with(r#"<c r="B6""#)).unwrap().clone();
+    assert_eq!(b6(&ca), b6(&cb));
+    assert_eq!(b6(&ca), r#"<c r="B6" s="2"><f>SUM(B2:B5)</f><v>11900</v>"#);
+}
+
+/// v047 formula cells: several skipped on one sheet are listed with the
+/// sheet named once; on several sheets they are named as `Sheet!A1`.
+#[test]
+fn xlsx_edit_names_several_skipped_formula_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    // Rewrite the fixture with B5 and Notes!A2 as formulas too.
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&p).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut e, &mut s).unwrap();
+        entries.push((e.name().to_string(), s));
+    }
+    drop(z);
+    for (name, xml) in entries.iter_mut() {
+        if name == "xl/worksheets/sheet1.xml" {
+            *xml = xml.replace(r#"<c r="B5" s="2"><v>6000</v></c>"#, r#"<c r="B5" s="2"><f>B2*5</f><v>6000</v></c>"#);
+        }
+        if name == "xl/worksheets/sheet2.xml" {
+            *xml = xml.replace(r#"<c r="A2" t="s"><v>8</v></c>"#, r#"<c r="A2" t="str"><f>"Reviewed"</f><v>Reviewed</v></c>"#);
+        }
+    }
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+    for (name, xml) in &entries {
+        w.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut w, xml.as_bytes()).unwrap();
+    }
+    w.finish().unwrap();
+    let mut ctx = ctx_in(dir.path());
+    let out = xlsx_edit(&mut ctx, &p, "Staff,6000\nTotal,11900", "Staff,6500\nTotal,12400").unwrap_err().to_string();
+    assert!(out.ends_with(&format!("{}: B5 on sheet Plan holds a formula, which edit does not change; read shows its last computed value.", p.display())), "{out}");
+    let out = xlsx_edit(&mut ctx, &p, "Rent,1200\nMarketing,3800\nTravel,900\nStaff,6000\nTotal,11900", "Rent,1300\nMarketing,3800\nTravel,900\nStaff,6500\nTotal,12400").unwrap();
+    assert!(out.output.contains("1 cell(s) changed (Plan!B2). B5, B6 on sheet Plan hold formulas and were left as they are. Formulas"), "{}", out.output);
+    // Formula cells on two sheets beside a changed value: `Sheet!A1` names.
+    let date = read_body(&mut ctx, &p).lines().find(|l| l.starts_with("\"Plan for 2027")).unwrap().rsplit(',').next().unwrap().to_string();
+    let out = xlsx_edit(
+        &mut ctx,
+        &p,
+        &format!("Total,11900\n== Sheet: Notes ==\n\"Plan for 2027, draft\",{date}\nReviewed,false"),
+        &format!("Total,1\n== Sheet: Notes ==\n\"Plan for 2028, draft\",{date}\nChecked,false"),
+    )
+    .unwrap();
+    assert!(out.output.contains("1 cell(s) changed (Notes!A1). Plan!B6, Notes!A2 hold formulas and were left as they are. Formulas"), "{}", out.output);
+    assert!(entry_text(&p, "xl/worksheets/sheet2.xml").contains(r#"<c r="A2" t="str"><f>"Reviewed"</f><v>Reviewed</v></c>"#));
+    // Only formula cells changed: today's refusal for the first, nothing written.
+    let before = std::fs::read(&p).unwrap();
+    let out = xlsx_edit(&mut ctx, &p, "Staff,6000\nTotal,11900", "Staff,1\nTotal,2").unwrap_err().to_string();
+    assert!(out.ends_with(&format!("{}: B5 on sheet Plan holds a formula, which edit does not change; read shows its last computed value.", p.display())), "{out}");
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+}
+
+/// v047 formula cells: a changed formula cell skipped beside a changed
+/// date cell still refuses on the date, and writes nothing.
+#[test]
+fn xlsx_edit_formula_skip_with_a_date_change_refuses_on_the_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let mut ctx = ctx_in(dir.path());
+    let date = read_body(&mut ctx, &p).lines().find(|l| l.starts_with("\"Plan for 2027")).unwrap().rsplit(',').next().unwrap().to_string();
+    let err = xlsx_edit(
+        &mut ctx,
+        &p,
+        &format!("Total,11900\n== Sheet: Notes ==\n\"Plan for 2027, draft\",{date}"),
+        "Total,12300\n== Sheet: Notes ==\n\"Plan for 2027, draft\",2026-01-01",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.ends_with(&format!("{}: B1 on sheet Notes holds a date, which edit does not change.", p.display())), "{err}");
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+}
+
 /// v047: what the typed text becomes: a number only when read would print
 /// it back as typed, text otherwise (inline), a boolean stays a boolean,
 /// an empty value clears the cell, and replaceAll changes every match.

@@ -5,9 +5,10 @@
 //! same exact rules as a text edit, and the new text is parsed back into
 //! cells. Only the cells whose text changed are written, through emend,
 //! which copies every other zip entry byte for byte and keeps a replaced
-//! cell's style. Anything the text cannot say safely (a change of shape, a
-//! formula, a date, a quote that is not CSV) is refused with one sentence
-//! and nothing is written.
+//! cell's style. A changed formula cell is left as it is and named in the
+//! result; the edit is refused only when nothing else changed. Anything
+//! else the text cannot say safely (a change of shape, a date, a quote
+//! that is not CSV) is refused with one sentence and nothing is written.
 
 use super::{applied_sites, already_applied_error, Params};
 use crate::tools::office::{self, ViewKind, ViewSheet};
@@ -102,8 +103,8 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
         }
         parts
     };
-    // Formula cells of every sheet: a changed one is refused, and any one
-    // at all puts the recalculation sentence in the result.
+    // Formula cells of every sheet: a changed one is left as it is, and
+    // any one at all puts the recalculation sentence in the result.
     let mut formulas: Vec<std::collections::HashSet<(u32, u32)>> = Vec::with_capacity(parts.len());
     for part in &parts {
         let mut set = std::collections::HashSet::new();
@@ -116,23 +117,35 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
         }
         formulas.push(set);
     }
+    // A changed formula cell keeps its XML (formula and cached value) and
+    // the other changes are applied; a changed date cell is refused. Only
+    // when every change is to a formula cell is the edit refused.
+    let mut applied: Vec<&Change> = Vec::with_capacity(changes.len());
+    let mut skipped: Vec<&Change> = Vec::new();
     for c in &changes {
         let sheet = &view[c.sheet];
-        let reference = a1(c.row, c.col);
         if formulas[c.sheet].contains(&(c.row, c.col)) {
-            return Err(ToolError::failed(format!(
-                "{shown}: {reference} on sheet {} holds a formula, which edit does not change; read shows its last computed value.",
-                sheet.name
-            )));
+            skipped.push(c);
+            continue;
         }
         if kind_at(sheet, c.row, c.col) == ViewKind::Date {
             return Err(ToolError::failed(format!(
-                "{shown}: {reference} on sheet {} holds a date, which edit does not change.",
+                "{shown}: {} on sheet {} holds a date, which edit does not change.",
+                a1(c.row, c.col),
                 sheet.name
             )));
         }
+        applied.push(c);
     }
-    for c in &changes {
+    if applied.is_empty() {
+        let c = skipped[0];
+        return Err(ToolError::failed(format!(
+            "{shown}: {} on sheet {} holds a formula, which edit does not change; read shows its last computed value.",
+            a1(c.row, c.col),
+            view[c.sheet].name
+        )));
+    }
+    for c in &applied {
         let reference = emend::CellRef { row: c.row, col: c.col };
         let part = &parts[c.sheet];
         match &c.value {
@@ -149,20 +162,16 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
 
     // As a text edit: an applied edit arms write's read-first check.
     ctx.record_read(path);
-    let names: Vec<String> = changes
-        .iter()
-        .take(LISTED_CELLS)
-        .map(|c| format!("{}!{}", view[c.sheet].name, a1(c.row, c.col)))
-        .collect();
-    let mut listed = names.join(", ");
-    if changes.len() > LISTED_CELLS {
-        listed.push_str(&format!(" and {} more", changes.len() - LISTED_CELLS));
-    }
     let mut output = format!(
-        "Edited {} in place: {} cell(s) changed ({listed}).",
+        "Edited {} in place: {} cell(s) changed ({}).",
         path.display(),
-        changes.len()
+        applied.len() as u64,
+        cell_list(&view, &applied)
     );
+    if !skipped.is_empty() {
+        output.push(' ');
+        output.push_str(&skipped_sentence(&view, &skipped));
+    }
     if formulas.iter().any(|f| !f.is_empty()) {
         output.push_str(" Formulas are recalculated when the workbook is next opened in a spreadsheet application; read shows their old values until then.");
     }
@@ -187,6 +196,45 @@ fn shape_error(shown: &str) -> ToolError {
     ToolError::failed(format!(
         "{shown}: edit can change the values of existing rows and columns of a workbook, not add or remove rows, columns or sheets; a value that holds a comma must be in double quotes."
     ))
+}
+
+/// The changed cells as `Sheet!A1`, the first [`LISTED_CELLS`] named and
+/// the rest counted.
+fn cell_list(view: &[ViewSheet], cells: &[&Change]) -> String {
+    let names: Vec<String> = cells
+        .iter()
+        .take(LISTED_CELLS)
+        .map(|c| format!("{}!{}", view[c.sheet].name, a1(c.row, c.col)))
+        .collect();
+    let mut listed = names.join(", ");
+    let total = cells.len() as u64;
+    if total > LISTED_CELLS as u64 {
+        listed.push_str(&format!(" and {} more", total - LISTED_CELLS as u64));
+    }
+    listed
+}
+
+/// The sentence for formula cells the new text changed and edit left as
+/// they are. One sheet: its refs, then the sheet's name; several sheets:
+/// `Sheet!A1` refs as the cell list names them.
+fn skipped_sentence(view: &[ViewSheet], skipped: &[&Change]) -> String {
+    let one_sheet = skipped.iter().all(|c| c.sheet == skipped[0].sheet);
+    let refs = if one_sheet {
+        let names: Vec<String> = skipped.iter().take(LISTED_CELLS).map(|c| a1(c.row, c.col)).collect();
+        let mut listed = names.join(", ");
+        let total = skipped.len() as u64;
+        if total > LISTED_CELLS as u64 {
+            listed.push_str(&format!(" and {} more", total - LISTED_CELLS as u64));
+        }
+        format!("{listed} on sheet {}", view[skipped[0].sheet].name)
+    } else {
+        cell_list(view, skipped)
+    };
+    if skipped.len() == 1 {
+        format!("{refs} holds a formula and was left as it is.")
+    } else {
+        format!("{refs} hold formulas and were left as they are.")
+    }
 }
 
 /// True when every non-empty line of `s` starts with read's `<digits>: `.

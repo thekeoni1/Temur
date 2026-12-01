@@ -7,9 +7,11 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 - edit changes an existing `.xlsx` in place, cell by cell. It applies
   `oldString` -> `newString` to the text read shows and writes only the
   cells whose values changed; the other cells and sheets, styles,
-  column widths, formulas and defined names are kept. It refuses, and
-  writes nothing, a change that adds or removes rows, columns or sheets,
-  a change to a formula or date cell, and text it cannot read as CSV.
+  column widths, formulas and defined names are kept. A formula cell
+  whose value the new text changes is left as it is and named in the
+  result; the other changes are written. It refuses, and writes nothing,
+  a change that adds or removes rows, columns or sheets, a change to
+  formula cells only or to a date cell, and text it cannot read as CSV.
   After a change the workbook flags its formulas for recalculation when
   it is next opened. No `.previous` copy is made. An `.xlsm` is refused
   with its own sentence; `.docx` and `.pdf` are refused as before.

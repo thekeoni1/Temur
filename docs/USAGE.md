@@ -1729,9 +1729,12 @@ other cells and sheets, styles, column widths, formulas and defined
 names. A number typed the way `read` prints numbers (`4200`, `-3.5`)
 is written as a number, anything else as text, `true` or `false` in a
 boolean cell stays a boolean, and an emptied value clears the cell.
+A cell that holds a formula is left as it is when the new text changes
+its value: the other changed cells are written and the result names the
+formula cells left alone; if only formula cells changed, edit refuses.
 edit refuses, and writes nothing, a change that adds or removes rows,
-columns or sheets, a change to a cell that holds a formula or a date,
-and new text it cannot read as CSV. After a change the workbook flags
+columns or sheets, a change to a cell that holds a date, and new text
+it cannot read as CSV. After a change the workbook flags
 its formulas for recalculation when it is next opened; until then
 `read` shows their old values. No `.previous` copy is made. A
 macro-enabled `.xlsm`, a `.docx` and a `.pdf` are not edited in
