@@ -498,8 +498,11 @@ struct Captured {
 /// `read_to_end` did), keeping at most `head_cap` + `tail_cap` bytes.
 /// Draining to EOF means the child never meets a closed pipe on our side.
 fn drain_bounded<R: Read>(mut r: R, head_cap: usize, tail_cap: usize) -> Captured {
-    let mut head: Vec<u8> = Vec::new();
-    let mut ring: Vec<u8> = Vec::new();
+    // Allocated once at their caps: a push never exceeds them, so Vec
+    // growth never reallocates (and never doubles past the cap). The pages
+    // are only touched as bytes arrive.
+    let mut head: Vec<u8> = Vec::with_capacity(head_cap);
+    let mut ring: Vec<u8> = Vec::with_capacity(tail_cap);
     // Next write index once `ring` is full; the oldest byte is there too.
     let mut pos: usize = 0;
     let mut total: u64 = 0;
@@ -577,14 +580,23 @@ fn head_cut(b: &[u8], chars: usize) -> usize {
 
 /// Byte offset where the last `chars` characters of `b` begin: a char
 /// boundary (it steps back over continuation bytes to the lead byte).
+/// The lead byte is taken only if the character it starts ends exactly
+/// where the step began; otherwise the byte is a stray continuation byte
+/// (invalid UTF-8) and counts as one character on its own, so the cut
+/// never lands inside a valid character before it.
 fn tail_cut(b: &[u8], chars: usize) -> usize {
     let (mut j, mut c) = (b.len(), 0usize);
     while c < chars && j > 0 {
         j -= 1;
+        let end = j + 1;
+        let mut lead = j;
         let mut k = 0;
-        while j > 0 && k < 3 && b[j] & 0xC0 == 0x80 {
-            j -= 1;
+        while lead > 0 && k < 3 && b[lead] & 0xC0 == 0x80 {
+            lead -= 1;
             k += 1;
+        }
+        if lead + utf8_char_len(b, lead) == end {
+            j = lead;
         }
         c += 1;
     }
@@ -1195,6 +1207,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// K follow-up (independent check): stray continuation bytes after a
+    /// valid character are single characters; the cut never steps back into
+    /// the valid character before them.
+    #[test]
+    fn tail_cut_does_not_step_into_a_char_before_stray_bytes() {
+        let b = b"\xe2\x82\xac\x80\x80A";
+        assert_eq!(tail_cut(b, 1), 5);
+        assert_eq!(tail_cut(b, 2), 4);
+        assert_eq!(tail_cut(b, 3), 3);
+        assert_eq!(tail_cut(b, 4), 0);
+        assert_eq!(tail_cut("a\u{20ac}".as_bytes(), 1), 1);
+        assert_eq!(tail_cut("\u{1f600}".as_bytes(), 1), 0);
+        // Through stream_text: the tail is always a suffix of the decode of
+        // the whole stream, so the cut adds no U+FFFD of its own.
+        let units: [&[u8]; 6] = [
+            b"\xe2\x82\xac\x80\x80",
+            b"\xf0\x9f\x98\x80\x80",
+            b"\xc3\xa9\xbf\xbf\xbf",
+            b"\xe2\x82\xac\x80\x80\x80",
+            b"x\x80",
+            b"\xf0\x9f\x98\x80\x9f\x98\x80",
+        ];
+        for unit in units {
+            for lead in 0..5usize {
+                let mut pat = b"y".repeat(lead);
+                pat.extend(unit.repeat(1_000));
+                // The ring (1,000 bytes) holds far more than `keep` chars
+                // reach, as 4 MiB does in use (keep <= 7,500 chars), so the
+                // ring's own first bytes are never shown.
+                for keep in 1..30 {
+                    let total = pat.len() as u64;
+                    let c = drain_bounded(gen(&pat, total), 16, 1_000);
+                    let text = stream_text(&c, keep, None, "output");
+                    let tail = text.split_once("...]\n").unwrap().1;
+                    let whole = String::from_utf8_lossy(&pat);
+                    assert!(whole.ends_with(tail), "{unit:?} lead {lead} keep {keep}: {tail:?}");
+                }
+            }
+        }
+    }
+
+    /// K follow-up: the head and the ring never grow past their caps.
+    #[test]
+    fn drain_buffers_stay_at_their_caps() {
+        let c = drain_bounded(gen(b"abc", 10_000_000), 4_096, 8_192);
+        assert_eq!(c.head.capacity(), 4_096);
+        assert_eq!(c.tail.capacity(), 8_192);
     }
 
     /// K: a key that crosses either cut is dropped whole with the middle,
