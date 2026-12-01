@@ -3587,6 +3587,10 @@ fn xlsx_writing_keeps_the_write_tools_own_rules() {
     // write itself: the fresh session, once it has read the file, is that
     // shape. The session that wrote the workbook replaces its own output.
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
+    // v047 write guard: the first write over the existing workbook is
+    // refused once; the next proceeds as before.
+    let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap_err().to_string();
+    assert!(err.ends_with(" is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path."), "{err}");
     let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap();
     assert!(out.output.starts_with("Replaced "), "{}", out.output);
     assert!(out.output.contains("the previous document is at"), "{}", out.output);
@@ -4707,6 +4711,13 @@ fn a_write_over_a_document_keeps_the_previous_one_beside_it() {
         // A read through office::extract arms the write, and the write keeps
         // the old bytes under the .previous name, byte-identical.
         run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
+        // v047 write guard: a workbook's first write is refused once and
+        // moves nothing; a .docx or .pdf is not guarded.
+        if name.ends_with(".xlsx") {
+            assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v2})).is_err());
+            assert!(!prev.exists(), "{name}");
+            assert_eq!(std::fs::read(&p).unwrap(), first, "{name}");
+        }
         let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v2})).unwrap();
         assert_eq!(std::fs::read(&prev).unwrap(), first, "{name}");
         assert!(out.output.starts_with(&format!("Replaced {} (", p.display())), "{}", out.output);
@@ -4761,6 +4772,9 @@ fn a_document_write_that_fails_puts_the_previous_document_back() {
     // is that shape, and is what a user meets after `--continue`.
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
+    // v047 write guard: the first write is refused before anything moves.
+    assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "x,1\n"})).is_err());
+    assert_eq!(std::fs::read(&prev).unwrap(), b"stale");
     let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": too_wide}))
         .unwrap_err()
         .to_string();
@@ -4844,6 +4858,8 @@ fn a_failed_write_over_temurs_own_document_keeps_the_original() {
 
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
+    // v047 write guard: refused once, then the write proceeds.
+    assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).is_err());
     run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap();
     assert_eq!(std::fs::read(&prev).unwrap(), original);
 
@@ -4937,6 +4953,9 @@ fn the_spreadsheet_tool_keeps_the_previous_workbook_beside_it() {
     // write, so it moves aside exactly as it did under T64 P0a.
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": p.to_str().unwrap()})).unwrap();
+    // v047 write guard: the first call is refused once and moves nothing.
+    assert!(run(&reg, &mut fresh, "spreadsheet", book("two")).is_err());
+    assert!(!prev.exists());
     let out = run(&reg, &mut fresh, "spreadsheet", book("two")).unwrap();
     assert_eq!(std::fs::read(&prev).unwrap(), first);
     assert!(out.output.starts_with(&format!("Replaced {} (1 sheet, 0 charts, ", p.display())), "{}", out.output);
@@ -5551,6 +5570,108 @@ fn xlsx_edit_formula_skip_with_a_date_change_refuses_on_the_date() {
     .to_string();
     assert!(err.ends_with(&format!("{}: B1 on sheet Notes holds a date, which edit does not change.", p.display())), "{err}");
     assert_eq!(std::fs::read(&p).unwrap(), original);
+}
+
+/// v047 write guard: the first write to an existing .xlsx is refused with
+/// one exact sentence and changes nothing on disk; the second proceeds as
+/// before and moves the original aside.
+#[test]
+fn write_guard_refuses_the_first_write_over_an_existing_workbook_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let prev = dir.path().join("plan.previous.xlsx");
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    // Read-first still comes first, and its refusal does not use up the guard.
+    let err = run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "a,1\n"})).unwrap_err().to_string();
+    assert!(err.contains("has not been read in this session"), "{err}");
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let err = run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "a,1\n"})).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "plan.xlsx is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path."
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert!(!prev.exists());
+    // The second call, under another spelling of the same path, proceeds.
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": p.to_str().unwrap(), "content": "a,1\n"})).unwrap();
+    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{}", out.output);
+    assert_eq!(std::fs::read(&prev).unwrap(), original);
+    // And after that the path stays unguarded for this session.
+    run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "b,2\n"})).unwrap();
+}
+
+/// v047 write guard: the spreadsheet tool is guarded the same way, and one
+/// refusal covers both tools for that path.
+#[test]
+fn write_guard_covers_the_spreadsheet_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let prev = dir.path().join("plan.previous.xlsx");
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let book = json!({"filePath": "./plan.xlsx", "sheets": [{"name": "Plan", "rows": [["Item", "Budget"]]}], "charts": []});
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let err = run(&reg, &mut ctx, "spreadsheet", book.clone()).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "./plan.xlsx is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path."
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert!(!prev.exists());
+    let out = run(&reg, &mut ctx, "spreadsheet", book).unwrap();
+    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{}", out.output);
+    assert_eq!(std::fs::read(&prev).unwrap(), original);
+
+    // A refusal by spreadsheet lets a later write through, and the reverse.
+    let q = dir.path().join("other.xlsx");
+    plan_xlsx(&q);
+    run(&reg, &mut ctx, "read", json!({"filePath": "other.xlsx"})).unwrap();
+    assert!(run(&reg, &mut ctx, "write", json!({"filePath": "other.xlsx", "content": "a,1\n"})).is_err());
+    run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "other.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []})).unwrap();
+}
+
+/// v047 write guard: a workbook temur created in this session, by write or
+/// by spreadsheet, is rewritten by either tool with no refusal.
+#[test]
+fn write_guard_leaves_a_workbook_this_session_created_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": "new.xlsx", "content": "a,1\n"})).unwrap();
+    assert!(out.output.starts_with("Created "), "{}", out.output);
+    run(&reg, &mut ctx, "write", json!({"filePath": "new.xlsx", "content": "b,2\n"})).unwrap();
+    run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "new.xlsx", "sheets": [{"name": "S", "rows": [["c"]]}], "charts": []})).unwrap();
+    let out = run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "made.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []})).unwrap();
+    assert!(out.output.starts_with("Created "), "{}", out.output);
+    run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "made.xlsx", "sheets": [{"name": "S", "rows": [["b"]]}], "charts": []})).unwrap();
+    run(&reg, &mut ctx, "write", json!({"filePath": "made.xlsx", "content": "c,3\n"})).unwrap();
+    // A fresh session (as after --continue) finds them existing workbooks.
+    let mut fresh = ctx_in(dir.path());
+    run(&reg, &mut fresh, "read", json!({"filePath": "new.xlsx"})).unwrap();
+    let err = run(&reg, &mut fresh, "write", json!({"filePath": "new.xlsx", "content": "d,4\n"})).unwrap_err().to_string();
+    assert!(err.starts_with("new.xlsx is an existing workbook: "), "{err}");
+}
+
+/// v047 write guard: a .docx and a text file are written over as before.
+#[test]
+fn write_guard_leaves_other_files_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    run(&reg, &mut ctx, "write", json!({"filePath": "notes.docx", "content": "# One\n"})).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "one\n").unwrap();
+    let mut fresh = ctx_in(dir.path());
+    for name in ["notes.docx", "notes.txt"] {
+        run(&reg, &mut fresh, "read", json!({"filePath": name})).unwrap();
+        run(&reg, &mut fresh, "write", json!({"filePath": name, "content": "# Two\n"})).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "# Two\n");
+    assert!(dir.path().join("notes.previous.docx").exists());
 }
 
 /// v047: what the typed text becomes: a number only when read would print

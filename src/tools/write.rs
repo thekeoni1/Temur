@@ -84,6 +84,11 @@ impl Tool for WriteTool {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
         let as_document = super::office::writes_as_document(&ext);
+        // v047 write guard: the first write over an existing workbook is
+        // refused once with a pointer to edit; the next one proceeds.
+        if ext == "xlsx" && existed {
+            ctx.xlsx_replace_guard(&path, &p.file_path)?;
+        }
         // T64 P0a (F10, Ruling T64-3), as sharpened by T65 P1 (review
         // finding 1, Ruling T65-4): an existing document moves aside to
         // <stem>.previous.<ext> before it is replaced, UNLESS it is temur's
@@ -141,6 +146,9 @@ impl Tool for WriteTool {
         // A successful write knows the file's content: overwrites of its own
         // output (e.g. iterating on a generated file) need no re-read.
         ctx.record_read(&path);
+        if ext == "xlsx" && !existed {
+            ctx.record_created_workbook(&path);
+        }
         // T65 P1: a document is remembered more precisely than that, by the
         // bytes it was left holding, so the next write over the same path
         // can tell temur's own output from the user's document.

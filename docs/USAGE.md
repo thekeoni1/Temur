@@ -1720,6 +1720,15 @@ session resumed with `--continue` or `--resume` starts without this
 memory, so its first overwrite of a document moves the current file
 aside, replacing the copy.
 
+The first `write` or `spreadsheet` call over an existing `.xlsx` in a
+session is refused once, with nothing written: the result says to use
+`edit` to change cells, or to call the same tool again with the same
+path to replace the whole workbook. That second call proceeds as
+above. A workbook temur created in the same session is not refused,
+and other file types are not affected. Like the copy rule, this
+memory lasts the session, through compaction, and a session resumed
+with `--continue` or `--resume` starts without it.
+
 `edit` changes an existing `.xlsx` in place, cell by cell. It works on
 the text `read` shows (a `== Sheet: <name> ==` line per sheet, then
 the rows as CSV), replaces `oldString` with `newString` there by the
@@ -1757,7 +1766,8 @@ because CSV cannot express them. It takes sheets of values and charts
 over A1 ranges (`line`, `column`, `bar`, `scatter`, `pie`); a range
 outside the rows you passed is an error naming the range. Its own
 instructions tell the model to use `write` for a single sheet of plain
-data.
+data. Over an existing `.xlsx` it is refused once per session, as
+`write` is.
 
 Caps: an input document is at most 32 MiB, and a zip-based format
 (`.xlsx`, `.docx`, `.ods`) at most 64 MiB decompressed, with only the

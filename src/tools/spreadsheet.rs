@@ -151,6 +151,11 @@ impl Tool for SpreadsheetTool {
                 path.display()
             )));
         }
+        // v047 write guard, as in write: the first call over an existing
+        // workbook is refused once with a pointer to edit.
+        if existed {
+            ctx.xlsx_replace_guard(&path, &p.file_path)?;
+        }
 
         let sheets: Vec<SheetSpec> = p
             .sheets
@@ -230,6 +235,9 @@ impl Tool for SpreadsheetTool {
         }
         ctx.record_read(&path);
         ctx.record_document_write(&path);
+        if !existed {
+            ctx.record_created_workbook(&path);
+        }
 
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let sheet_count = sheets.len();

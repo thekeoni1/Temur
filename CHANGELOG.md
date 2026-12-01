@@ -15,6 +15,11 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   After a change the workbook flags its formulas for recalculation when
   it is next opened. No `.previous` copy is made. An `.xlsm` is refused
   with its own sentence; `.docx` and `.pdf` are refused as before.
+- The first write or spreadsheet call over an existing `.xlsx` in a
+  session is refused once, with nothing written, and the result points
+  at edit for changing cells; calling the same tool again with the same
+  path replaces the workbook as before. A workbook created in the same
+  session, and every other file type, are not affected.
 
 ## v0.44.0 - 2026-11-30
 
