@@ -1629,6 +1629,33 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   `\text \mathrm \textbf \textit \mathbf` unwrap to their argument, `~`
   becomes a space; `\frac` and friends stay honest source by design.
 
+### T75: bounded bash and read capture, and tool-result hints (as built, 2026-11-30)
+
+T75 follows v0.43.0 and changes the harness, the tool texts and the
+eval and release scripts. The operator approved it on 2026-11-30. It
+shipped in v0.44.0.
+
+1. **Bounded capture.** On 32-bit builds a command whose output passed
+   1 GiB crashed temur. bash now reads each stream to the end, keeps the
+   first and last 4 MiB, and over 8 MiB shows the two ends with one
+   line giving the bytes left out. read holds at most 8,004 bytes of one
+   line. Output up to 8 MiB, and what read shows, are unchanged.
+2. **workdir.** A `workdir` through a file (ENOTDIR) is refused like a
+   missing one, and the bash description asks for a directory inside the
+   project.
+3. **Hints.** edit's not-found message names the line that differs only
+   in ' versus "; the converter hint also fires after a failed lookup or
+   install of a known converter; a read that is not found names a
+   project file of the same name.
+4. **Scripts.** Exit status per eval task, MUSL_BIN checks,
+   `bump_version.sh` pins only, `serve.sh stop`, release title quoting.
+
+A measurement against v0.43.0 on the same day showed no regression on
+the core tasks.
+
+Queued: grep reads each walked file whole and edit reads its file whole,
+with no size bound; both should refuse or skip a file over a bound.
+
 ### T74: requests that do not fit the context window (as built, 2026-11-30)
 
 T74 follows v0.42.1 and changes the harness only. The operator approved

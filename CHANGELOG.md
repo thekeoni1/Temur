@@ -2,6 +2,37 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.44.0 - 2026-11-30
+
+- A bash command with very large or endless output no longer crashes
+  temur on 32-bit builds; in v0.43.0 and earlier it did once a stream
+  passed 1 GiB. bash now reads each output stream to the end and keeps
+  its first and last 4 MiB. Over 8 MiB, the result shows the start and
+  the end of the stream with one line between them giving the bytes left
+  out, for example `[... 8373609 bytes of output omitted ...]`, followed
+  by the exit-code or timeout line as before. Output up to 8 MiB per
+  stream is shown exactly as before.
+- read holds at most 8,004 bytes of any one line, so a file with a huge
+  single line no longer crashes it. A long line is shown as before: its
+  first 2000 characters and `... (line truncated to 2000 chars)`.
+- bash refuses a `workdir` whose path goes through a file (`f.txt/x`,
+  `f.txt/`) the same way as one that does not exist.
+- When edit's `oldString` is not found but matches one place in the file
+  once ' and " are treated as the same, the not-found message names that
+  line and asks for the file's exact quotes.
+- The bash tool description now asks for a `workdir` inside the project
+  and not "/" or the home directory.
+- The hint that no document converter is installed also appears after a
+  failed lookup or install of a known converter (for example `which
+  pandoc` or a failed `pip install` of one).
+- A read of a path that does not exist names a file of the same name in
+  the project directory when there is one.
+- Eval and release scripts: the eval records temur's exit status for
+  every task and its preflight checks that MUSL_BIN is an ELF named
+  `temur`; `bump_version.sh` rewrites only the README pin lines;
+  `serve.sh stop` stops with a timeout, then forces, and says which it
+  did; `release.sh` prints the release title shell-quoted.
+
 ## v0.43.0 - 2026-11-30
 
 - Before each request is sent, temur now estimates its full size against

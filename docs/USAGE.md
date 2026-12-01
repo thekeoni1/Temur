@@ -1970,6 +1970,20 @@ that many chars, clamped to 4,000..30,000 (derivation: a quarter of
 the window in tokens, at roughly 4 chars per token). No configured
 window keeps the 30,000-char cap. The cap follows `/model` switches.
 
+bash reads each output stream to the end but keeps only its first and
+last 4 MiB, so a command with huge or endless output cannot exhaust
+memory. A stream over 8 MiB is shown as its start and its end, a
+quarter of the cap each, with one line between them giving the bytes
+left out:
+
+```
+[... 8373609 bytes of output omitted ...]
+```
+
+Output up to 8 MiB per stream is shown as before. read holds at most
+8,004 bytes of one line; a longer line is shown as its first 2000
+characters and `... (line truncated to 2000 chars)`, as before.
+
 **write is read-first.** Overwriting an existing file the session has
 not seen fails with:
 
@@ -2181,12 +2195,19 @@ six calls buy only a notice, and why the gap to eighteen is wide.
 An empty or whitespace `workdir` on bash falls back to the working
 directory (a model that filled it with `""` used to get `failed to
 spawn shell: No such file or directory (os error 2)` and parrot that
-text into its next call). A workdir that does not exist is refused
-with a message that names it, before the approval prompt. A workdir of
+text into its next call). A workdir that does not exist, or whose path
+goes through a file (`f.txt/x`, `f.txt/`), is refused with a message
+that names it, before the approval prompt. A workdir of
 "/" or of a directory above the project (`..`, `/home`) runs the
 command in the project directory instead, and the result starts with
 one line saying so; any other directory, such as `/tmp`, runs as
 given.
+
+Not-found answers point at the likely fix. When edit's `oldString`
+matches one place only once ' and " are treated as the same, the
+not-found message names that line and asks for the file's exact
+quotes. A read of a path that does not exist names a file of the same
+name in the project directory, if there is one.
 
 Binary refusals suggest the right tool. `read` refuses binary files
 it cannot parse (PDFs and office documents it reads directly; see
@@ -2196,14 +2217,16 @@ describe it" for an image, since temur cannot see images. Unknown
 binary types keep the general suggestion to inspect with `file`,
 `unzip -l` or `strings`.
 
-A bash command that names a `.pdf` or `.docx` and fails with 127 or
-is a failed `pip` or `apt` install gets one line saying that no
-converter is installed and that `write` produces those formats from
-Markdown; a command that exits 0 after redirecting text into a `.pdf`
-or `.docx` name gets the same line, prefixed with the path and that it
-starts with plain text. The `spreadsheet` tool refuses any path that
-does not end in `.xlsx` with the same pointer, so a workbook is never
-written under a document's name.
+A bash command that names a `.pdf` or `.docx` and fails with 127 or is
+a failed `pip` or `apt` install gets one line saying that no converter
+is installed and that `write` produces those formats from Markdown, as
+does a failed lookup or install of a known converter (`which pandoc`,
+`pip install reportlab`, and the like); a command that exits 0 after
+redirecting text into a `.pdf` or `.docx` name gets the same line,
+prefixed with the path and that it starts with plain text. The
+`spreadsheet` tool refuses any path that does not end in `.xlsx` with
+the same pointer, so a workbook is never written under a document's
+name.
 
 A llama.cpp server can cut a response short after the first tool
 call. Some models (Llama 3.1 and 3.2 among them) write several calls
