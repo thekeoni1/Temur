@@ -16,6 +16,12 @@
 //! bytes (the text delta); the 6 tool-less summary requests did not. B3 was
 //! recorded with X_BYTE_REF_REGEN=1 on the v046 commit itself, not on main.
 //!
+//! Re-recorded a second time, deliberately, for v047 option (iii): one
+//! sentence steering an existing .xlsx to edit, in prompts/write.txt and
+//! prompts/spreadsheet.txt. 40 of 46 requests changed, each by +217 bytes;
+//! the 6 tool-less summary requests did not. Recorded with
+//! X_BYTE_REF_REGEN=1 on the v047 commit itself.
+//!
 //! The original reference was produced on main, never on a later branch:
 //!   git archive 6451532 | tar -x -C <dir>; copy this file into <dir>/tests;
 //!   X_BYTE_REF_REGEN=1 cargo test --test x_byte_identity   (in <dir>)
