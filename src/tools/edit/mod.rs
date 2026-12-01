@@ -7,6 +7,7 @@
 //! still demands exactness — the fallback is a net, not an invitation.
 
 pub mod matchers;
+mod xlsx;
 
 use super::{parse_input, resolve_path, ShownState, Tool, ToolCtx, ToolError, ToolOutput};
 use serde::Deserialize;
@@ -72,6 +73,13 @@ impl Tool for EditTool {
         // is only for a missing path; it used to cover a binary file too,
         // and the model went looking for a file that was right there.
         let meta = std::fs::metadata(&path).map_err(|e| read_error(&path, e))?;
+        // v047: an .xlsx is edited in place, cell by cell (edit/xlsx.rs); an
+        // .xlsm is refused before anything opens it.
+        match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+            Some("xlsx") => return xlsx::edit(ctx, &p, &path),
+            Some("xlsm") => return Err(xlsx::macro_refusal(&p.file_path)),
+            _ => {}
+        }
         let is_document = path
             .extension()
             .and_then(|e| e.to_str())
@@ -102,30 +110,7 @@ impl Tool for EditTool {
         // not reached here and is unchanged.
         let applied = applied_sites(&content, &p.old_string, &p.new_string);
         if applied > 0 {
-            let mut msg = "this edit looks already applied: newString is already present at the match site. Read the file before editing it again."
-                .to_string();
-            // A mixed replaceAll (some sites done, some not) is refused
-            // outright, never partially applied, and says how many are done
-            // so the model reads the file instead of guessing.
-            if p.replace_all {
-                msg.push_str(&format!(
-                    " With replaceAll, {applied} of {matches} match sites already carry newString, so nothing was changed."
-                ));
-                // T65 P3 (review finding 3): a mixed replaceAll is a rename
-                // half done, and the count alone left the model to invent a
-                // way out. The way out is a wider oldString, which the
-                // review measured: "parse(" to "parse_all(" finishes the
-                // rename the bare "parse" could not. Only the message
-                // changes; the guard still refuses and still applies
-                // nothing.
-                if applied < matches {
-                    msg.push_str(&format!(
-                        " To change the other {}, widen oldString with the text around it (for example the character that follows it) so it no longer occurs inside newString.",
-                        matches - applied
-                    ));
-                }
-            }
-            return Err(ToolError::failed(msg));
+            return Err(already_applied_error(applied, matches, p.replace_all));
         }
         let (new_content, count) = if p.replace_all {
             (content.replace(&p.old_string, &p.new_string), matches)
@@ -144,6 +129,35 @@ impl Tool for EditTool {
             output: format!("Edited {} ({count} replacement(s))", path.display()),
         })
     }
+}
+
+/// T63 P2a: the refusal for an edit that looks already applied. Moved out
+/// of `execute` unchanged in v047 so the workbook edit gives the same text.
+fn already_applied_error(applied: usize, matches: usize, replace_all: bool) -> ToolError {
+    let mut msg = "this edit looks already applied: newString is already present at the match site. Read the file before editing it again."
+        .to_string();
+    // A mixed replaceAll (some sites done, some not) is refused
+    // outright, never partially applied, and says how many are done
+    // so the model reads the file instead of guessing.
+    if replace_all {
+        msg.push_str(&format!(
+            " With replaceAll, {applied} of {matches} match sites already carry newString, so nothing was changed."
+        ));
+        // T65 P3 (review finding 3): a mixed replaceAll is a rename
+        // half done, and the count alone left the model to invent a
+        // way out. The way out is a wider oldString, which the
+        // review measured: "parse(" to "parse_all(" finishes the
+        // rename the bare "parse" could not. Only the message
+        // changes; the guard still refuses and still applies
+        // nothing.
+        if applied < matches {
+            msg.push_str(&format!(
+                " To change the other {}, widen oldString with the text around it (for example the character that follows it) so it no longer occurs inside newString.",
+                matches - applied
+            ));
+        }
+    }
+    ToolError::failed(msg)
 }
 
 /// T63 P2a: how many matches of `old` sit where replacing `old` with `new`

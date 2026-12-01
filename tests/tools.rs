@@ -4651,7 +4651,11 @@ fn edit_on_a_document_says_what_temur_can_do_instead() {
     let report = dir.path().join("report.PDF");
     std::fs::copy(office_fixture("synth-plain.pdf"), &report).unwrap();
 
-    for p in [&book, &notes, &report] {
+    // v047: an .xlsx is now edited in place (edit/xlsx.rs), so only the
+    // .docx and the .pdf keep this refusal.
+    let out = run(&reg, &mut ctx, "edit", json!({"filePath": book.to_str().unwrap(), "oldString": "a", "newString": "b"})).unwrap();
+    assert!(out.output.contains("1 cell(s) changed (Sheet1!A1)"), "{}", out.output);
+    for p in [&notes, &report] {
         let before = std::fs::read(p).unwrap();
         let err = run(&reg, &mut ctx, "edit", json!({"filePath": p.to_str().unwrap(), "oldString": "a", "newString": "b"}))
             .unwrap_err()
@@ -5234,4 +5238,254 @@ fn read_not_found_names_the_project_file_of_the_same_name() {
     std::fs::write(dir.path().join("api.key"), "placeholder-not-a-real-key\n").unwrap();
     ctx.guard = temur::tools::KeyGuard::from_paths(vec![dir.path().join("api.key")]);
     assert_eq!(read(&mut ctx, "/nonexistent-v046/api.key"), "File not found: /nonexistent-v046/api.key");
+}
+
+// ------------------------------------------------- v047: .xlsx edit in place
+
+/// The test workbook, written entry by entry from hand XML (no workbook
+/// library, and nothing from emend): a Plan sheet with a bold, filled
+/// header, a column width, a number format on B, B2:B5 values and
+/// B6 =SUM(B2:B5) with its cached value; a Notes sheet with a text that
+/// holds a comma, a date and a boolean; a defined name; a calcChain.
+fn plan_xlsx(path: &std::path::Path) {
+    let entries: [(&str, &str); 9] = [
+        ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/><Override PartName="/xl/calcChain.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"/></Types>"#),
+        ("_rels/.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ("xl/workbook.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Plan" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets><definedNames><definedName name="Budget">Plan!$B$2:$B$5</definedName></definedNames><calcPr calcId="191029"/></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain" Target="calcChain.xml"/></Relationships>"#),
+        ("xl/styles.xml", r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDEBF7"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"##),
+        ("xl/sharedStrings.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="9" uniqueCount="9"><si><t>Item</t></si><si><t>Budget</t></si><si><t>Rent</t></si><si><t>Marketing</t></si><si><t>Travel</t></si><si><t>Staff</t></si><si><t>Total</t></si><si><t>Plan for 2027, draft</t></si><si><t>Reviewed</t></si></sst>"#),
+        ("xl/worksheets/sheet1.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:B6"/><cols><col min="1" max="1" width="18" customWidth="1"/></cols><sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c><c r="B1" s="1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" s="2"><v>1200</v></c></row><row r="3"><c r="A3" t="s"><v>3</v></c><c r="B3" s="2"><v>3800</v></c></row><row r="4"><c r="A4" t="s"><v>4</v></c><c r="B4" s="2"><v>900</v></c></row><row r="5"><c r="A5" t="s"><v>5</v></c><c r="B5" s="2"><v>6000</v></c></row><row r="6"><c r="A6" t="s"><v>6</v></c><c r="B6" s="2"><f>SUM(B2:B5)</f><v>11900</v></c></row></sheetData></worksheet>"#),
+        ("xl/worksheets/sheet2.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>7</v></c><c r="B1" s="3"><v>46000</v></c></row><row r="2"><c r="A2" t="s"><v>8</v></c><c r="B2" t="b"><v>0</v></c></row></sheetData></worksheet>"#),
+        ("xl/calcChain.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><c r="B6" i="1"/></calcChain>"#),
+    ];
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, xml) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, xml.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+/// Every entry of a zip: its name and its raw (still compressed) bytes, in
+/// archive order.
+fn raw_entries(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut e = z.by_index_raw(i).unwrap();
+            let mut b = Vec::new();
+            std::io::Read::read_to_end(&mut e, &mut b).unwrap();
+            (e.name().to_string(), b)
+        })
+        .collect()
+}
+
+fn entry_text(path: &std::path::Path, name: &str) -> String {
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut s).unwrap();
+    s
+}
+
+/// The `<c ...>...</c>` elements of a sheet part, in order.
+fn sheet_cells(xml: &str) -> Vec<String> {
+    xml.split("<c ").skip(1).map(|c| format!("<c {}", c.split("</c>").next().unwrap())).collect()
+}
+
+fn xlsx_edit(ctx: &mut ToolCtx, path: &std::path::Path, old: &str, new: &str) -> Result<ToolOutput, ToolError> {
+    let reg = Registry::standard();
+    run(&reg, ctx, "edit", json!({"filePath": path.to_str().unwrap(), "oldString": old, "newString": new}))
+}
+
+fn read_body(ctx: &mut ToolCtx, path: &std::path::Path) -> String {
+    let reg = Registry::standard();
+    let out = run(&reg, ctx, "read", json!({"filePath": path.to_str().unwrap()})).unwrap().output;
+    let body = out.split("<content>\n").nth(1).unwrap().split("\n(End of file").next().unwrap();
+    body.lines()
+        .map(|l| l.split_once(": ").map(|(_, t)| t).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// v047 (option B): one changed value leaves every other zip entry
+/// byte-identical (raw, still compressed), changes exactly one `<c>` in the
+/// sheet, keeps the formula and the cell's style, and asks for a
+/// recalculation on open in workbook.xml's calcPr and nowhere else.
+#[test]
+fn xlsx_edit_changes_one_cell_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let before = raw_entries(&p);
+    let sheet_before = entry_text(&p, "xl/worksheets/sheet1.xml");
+    let wb_before = entry_text(&p, "xl/workbook.xml");
+    let mut ctx = ctx_in(dir.path());
+    let out = xlsx_edit(&mut ctx, &p, "Marketing,3800", "Marketing,4200").unwrap();
+    assert_eq!(
+        out.output,
+        format!("Edited {} in place: 1 cell(s) changed (Plan!B3). Formulas are recalculated when the workbook is next opened in a spreadsheet application; read shows their old values until then.", p.display())
+    );
+    let after = raw_entries(&p);
+    assert_eq!(
+        before.iter().map(|e| &e.0).collect::<Vec<_>>(),
+        after.iter().map(|e| &e.0).collect::<Vec<_>>(),
+        "the entry list and its order are kept"
+    );
+    for ((name, b), (_, a)) in before.iter().zip(&after) {
+        if name != "xl/worksheets/sheet1.xml" && name != "xl/workbook.xml" {
+            assert_eq!(b, a, "{name} changed");
+        }
+    }
+    let sheet_after = entry_text(&p, "xl/worksheets/sheet1.xml");
+    let (cb, ca) = (sheet_cells(&sheet_before), sheet_cells(&sheet_after));
+    assert_eq!(cb.len(), ca.len());
+    let differing: Vec<_> = cb.iter().zip(&ca).filter(|(b, a)| b != a).collect();
+    assert_eq!(differing.len(), 1, "{differing:?}");
+    assert_eq!(differing[0].1, r#"<c r="B3" s="2"><v>4200</v>"#);
+    assert!(sheet_after.contains("<f>SUM(B2:B5)</f><v>11900</v>"), "{sheet_after}");
+    assert!(sheet_after.contains(r#"<cols><col min="1" max="1" width="18" customWidth="1"/></cols>"#));
+    let wb_after = entry_text(&p, "xl/workbook.xml");
+    assert_eq!(wb_after, wb_before.replace(r#"<calcPr calcId="191029"/>"#, r#"<calcPr calcId="191029" fullCalcOnLoad="1"/>"#));
+    // read shows the new value, and the stale cached sum until recalculation.
+    let body = read_body(&mut ctx, &p);
+    assert!(body.contains("Marketing,4200\n"), "{body}");
+    assert!(body.contains("Total,11900\n"), "{body}");
+}
+
+/// v047: the edit view is read's text byte for byte: an oldString made of
+/// the WHOLE of read's body (line numbers removed) matches exactly once.
+#[test]
+fn xlsx_edit_matches_the_whole_of_reads_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let mut ctx = ctx_in(dir.path());
+    let body = read_body(&mut ctx, &p);
+    let body = body.trim_end_matches('\n');
+    assert!(body.starts_with("== Sheet: Plan ==\nItem,Budget\nRent,1200\n"), "{body}");
+    assert!(body.contains("== Sheet: Notes ==\n\"Plan for 2027, draft\","), "{body}");
+    let out = xlsx_edit(&mut ctx, &p, body, &body.replace("Travel,900", "Travel,950")).unwrap();
+    assert!(out.output.contains("1 cell(s) changed (Plan!B4)"), "{}", out.output);
+    assert!(read_body(&mut ctx, &p).contains("Travel,950\n"));
+}
+
+/// v047: each refusal fires with its exact sentence and writes nothing.
+#[test]
+fn xlsx_edit_refusals_are_exact_and_write_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let mut ctx = ctx_in(dir.path());
+    let shown = p.to_str().unwrap();
+    let date = read_body(&mut ctx, &p).lines().find(|l| l.starts_with("\"Plan for 2027")).unwrap().rsplit(',').next().unwrap().to_string();
+    let cases: Vec<(&str, String, String)> = vec![
+        ("shape", "Marketing,3800".into(), "Marketing,3800\nExtra,1".into()),
+        ("shape", "Marketing,3800".into(), "Marketing,3800,9".into()),
+        ("shape", "== Sheet: Notes ==".into(), "== Sheet: Memo ==".into()),
+        ("formula", "Total,11900".into(), "Total,12000".into()),
+        ("quote", "Marketing,3800".into(), "Marketing,38\"00".into()),
+        ("date", format!(",{date}"), ",2026-01-01".into()),
+        ("prefix", "3: Marketing,3800".into(), "3: Marketing,4200".into()),
+        ("same", "Marketing,3800".into(), "\"Marketing\",3800".into()),
+    ];
+    for (what, old, new) in cases {
+        let err = xlsx_edit(&mut ctx, &p, &old, &new).unwrap_err().to_string();
+        let want = match what {
+            "shape" => format!("{shown}: edit can change the values of existing rows and columns of a workbook, not add or remove rows, columns or sheets; a value that holds a comma must be in double quotes."),
+            "formula" => format!("{shown}: B6 on sheet Plan holds a formula, which edit does not change; read shows its last computed value."),
+            "quote" => format!("{shown}: the new text has a double quote edit cannot read as CSV in sheet Plan; quote a value that holds a comma or a quote, and double any quote inside it."),
+            "date" => format!("{shown}: B1 on sheet Notes holds a date, which edit does not change."),
+            "prefix" => "oldString was not found in the workbook's text as read shows it. Re-read the file and copy the text exactly. oldString carries read's line numbers (\"N: \"); leave them out and copy the row text after them.".to_string(),
+            _ => format!("{shown}: the change leaves every cell's value as it was, so nothing was written."),
+        };
+        assert!(err.ends_with(&want), "{what}: {err}");
+        assert_eq!(std::fs::read(&p).unwrap(), original, "{what} wrote the file");
+    }
+    // Many matches without replaceAll: the text edit's own sentence.
+    let n = read_body(&mut ctx, &p).matches("00").count();
+    assert!(n > 1);
+    let err = xlsx_edit(&mut ctx, &p, "00", "01").unwrap_err().to_string();
+    assert!(err.contains(&format!("oldString appears {n} times in the file. Provide more surrounding context to make it unique, or set replaceAll to true.")), "{err}");
+    // .xlsm: refused before anything opens it.
+    let m = dir.path().join("plan.xlsm");
+    std::fs::copy(&p, &m).unwrap();
+    let err = xlsx_edit(&mut ctx, &m, "Marketing,3800", "Marketing,4200").unwrap_err().to_string();
+    assert!(err.ends_with(&format!("{}: temur cannot edit a macro-enabled workbook in place; read shows its text.", m.to_str().unwrap())), "{err}");
+    // A file that is not a workbook.
+    let bad = dir.path().join("bad.xlsx");
+    std::fs::write(&bad, b"not a zip at all").unwrap();
+    let err = xlsx_edit(&mut ctx, &bad, "a", "b").unwrap_err().to_string();
+    assert!(err.contains(&format!("{}: temur cannot edit this workbook in place (", bad.to_str().unwrap())), "{err}");
+    assert!(err.ends_with("); read shows its text; write replaces the whole workbook with one built from your content."), "{err}");
+    // docx and pdf keep today's refusal.
+    for ext in ["docx", "pdf"] {
+        let d = dir.path().join(format!("x.{ext}"));
+        std::fs::write(&d, b"x").unwrap();
+        let err = xlsx_edit(&mut ctx, &d, "a", "b").unwrap_err().to_string();
+        assert!(err.ends_with(&format!("{}: temur cannot edit documents in place; read shows their text; write replaces the whole document with one built from your content", d.display())), "{err}");
+    }
+}
+
+/// v047: what the typed text becomes: a number only when read would print
+/// it back as typed, text otherwise (inline), a boolean stays a boolean,
+/// an empty value clears the cell, and replaceAll changes every match.
+#[test]
+fn xlsx_edit_cell_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let mut ctx = ctx_in(dir.path());
+    xlsx_edit(&mut ctx, &p, "Rent,1200", "Rent,007").unwrap();
+    xlsx_edit(&mut ctx, &p, "Reviewed,false", "Reviewed,true").unwrap();
+    xlsx_edit(&mut ctx, &p, "Travel,900", "Travel,").unwrap();
+    let sheet = entry_text(&p, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"<c r="B2" s="2" t="inlineStr"><is><t xml:space="preserve">007</t></is></c>"#), "{sheet}");
+    assert!(sheet.contains(r#"<c r="B4" s="2"/>"#) || sheet.contains(r#"<c r="B4" s="2"></c>"#), "{sheet}");
+    let notes = entry_text(&p, "xl/worksheets/sheet2.xml");
+    assert!(notes.contains(r#"<c r="B2" t="b"><v>1</v></c>"#), "{notes}");
+    let body = read_body(&mut ctx, &p);
+    assert!(body.contains("Rent,007\n") && body.contains("Reviewed,true\n") && body.contains("Travel\n"), "{body}");
+    // replaceAll: two rows end in 6000; both change.
+    xlsx_edit(&mut ctx, &p, "Rent,007", "Rent,6000").unwrap();
+    let reg = Registry::standard();
+    let out = run(&reg, &mut ctx, "edit", json!({"filePath": p.to_str().unwrap(), "oldString": ",6000\n", "newString": ",6100\n", "replaceAll": true})).unwrap();
+    assert!(out.output.contains("2 cell(s) changed (Plan!B2, Plan!B5)"), "{}", out.output);
+}
+
+/// v047: a symlinked path is edited through the link, as a text edit's
+/// std::fs::write does (the link stays a link); a file with two hard links
+/// is written through so both names see the change; the mode is kept.
+#[cfg(unix)]
+#[test]
+fn xlsx_edit_through_links_keeps_links_and_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let link = dir.path().join("link.xlsx");
+    std::os::unix::fs::symlink(&p, &link).unwrap();
+    let mut ctx = ctx_in(dir.path());
+    xlsx_edit(&mut ctx, &link, "Marketing,3800", "Marketing,4200").unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(read_body(&mut ctx, &p).contains("Marketing,4200\n"));
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
+    let hard = dir.path().join("hard.xlsx");
+    std::fs::hard_link(&p, &hard).unwrap();
+    xlsx_edit(&mut ctx, &p, "Staff,6000", "Staff,6100").unwrap();
+    assert!(read_body(&mut ctx, &hard).contains("Staff,6100\n"));
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains("temur-edit")).collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }

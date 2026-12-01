@@ -1,0 +1,477 @@
+//! v047: edit on an .xlsx, in place, through emend's core.
+//!
+//! The workbook is rendered exactly as read shows it
+//! ([`office::xlsx_edit_view`]), oldString is replaced in that text by the
+//! same exact rules as a text edit, and the new text is parsed back into
+//! cells. Only the cells whose text changed are written, through emend,
+//! which copies every other zip entry byte for byte and keeps a replaced
+//! cell's style. Anything the text cannot say safely (a change of shape, a
+//! formula, a date, a quote that is not CSV) is refused with one sentence
+//! and nothing is written.
+
+use super::{applied_sites, already_applied_error, Params};
+use crate::tools::office::{self, ViewKind, ViewSheet};
+use crate::tools::{ToolCtx, ToolError, ToolOutput};
+use std::path::Path;
+
+/// How many changed cells the result names before it only counts.
+const LISTED_CELLS: usize = 20;
+
+/// One changed cell: the sheet's index in the view, its 1-based row and
+/// column, and what it becomes.
+struct Change {
+    sheet: usize,
+    row: u32,
+    col: u32,
+    value: NewValue,
+}
+
+enum NewValue {
+    Clear,
+    Number(f64),
+    Boolean(bool),
+    Text(String),
+}
+
+enum ParseError {
+    Shape,
+    Quote(String),
+}
+
+pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOutput, ToolError> {
+    let shown = p.file_path.as_str();
+    // Text edit writes through a symlink (std::fs::write follows it), so a
+    // workbook edit does too: the link's target is what changes, and the
+    // link stays a link. The target is guard-checked like the path itself.
+    let target = std::fs::canonicalize(path).map_err(|e| ToolError::failed(e.to_string()))?;
+    ctx.guard.check(&target)?;
+    let view = office::xlsx_edit_view(&target).map_err(|e| cannot_edit(shown, &e.to_string()))?;
+    let text = office::render_view(&view);
+
+    let matches = text.matches(&p.old_string).count();
+    if matches == 0 {
+        let mut msg = String::from(
+            "oldString was not found in the workbook's text as read shows it. Re-read the file and copy the text exactly.",
+        );
+        if carries_line_numbers(&p.old_string) {
+            msg.push_str(" oldString carries read's line numbers (\"N: \"); leave them out and copy the row text after them.");
+        }
+        return Err(ToolError::failed(msg));
+    }
+    if matches > 1 && !p.replace_all {
+        return Err(ToolError::failed(format!(
+            "oldString appears {matches} times in the file. Provide more surrounding context to make it unique, or set replaceAll to true."
+        )));
+    }
+    let applied = applied_sites(&text, &p.old_string, &p.new_string);
+    if applied > 0 {
+        return Err(already_applied_error(applied, matches, p.replace_all));
+    }
+    let new_text = if p.replace_all {
+        text.replace(&p.old_string, &p.new_string)
+    } else {
+        text.replacen(&p.old_string, &p.new_string, 1)
+    };
+
+    let parsed = match parse_view(&new_text) {
+        Ok(v) => v,
+        Err(ParseError::Shape) => return Err(shape_error(shown)),
+        Err(ParseError::Quote(sheet)) => {
+            return Err(ToolError::failed(format!(
+                "{shown}: the new text has a double quote edit cannot read as CSV in sheet {sheet}; quote a value that holds a comma or a quote, and double any quote inside it."
+            )))
+        }
+    };
+    let changes = diff(&view, &parsed).map_err(|()| shape_error(shown))?;
+    if changes.is_empty() {
+        return Err(ToolError::failed(format!(
+            "{shown}: the change leaves every cell's value as it was, so nothing was written."
+        )));
+    }
+
+    let file = std::fs::File::open(&target).map_err(|e| cannot_edit(shown, &e.to_string()))?;
+    let mut book = emend::package::Package::open(file).map_err(|e| cannot_edit(shown, &e.to_string()))?;
+    let parts: Vec<Vec<u8>> = {
+        let wb = book.workbook().map_err(|e| cannot_edit(shown, &e.to_string()))?;
+        let mut parts = Vec::with_capacity(view.len());
+        for s in &view {
+            match wb.sheet(&s.name) {
+                Some(sh) => parts.push(sh.part.clone()),
+                None => return Err(cannot_edit(shown, &format!("sheet {} was not found", s.name))),
+            }
+        }
+        parts
+    };
+    // Formula cells of every sheet: a changed one is refused, and any one
+    // at all puts the recalculation sentence in the result.
+    let mut formulas: Vec<std::collections::HashSet<(u32, u32)>> = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let mut set = std::collections::HashSet::new();
+        let mut cells = book.cells(part).map_err(|e| cannot_edit(shown, &e.to_string()))?;
+        while let Some(c) = cells.next() {
+            let c = c.map_err(|e| cannot_edit(shown, &e.to_string()))?;
+            if c.formula.is_some() {
+                set.insert((c.reference.row, c.reference.col));
+            }
+        }
+        formulas.push(set);
+    }
+    for c in &changes {
+        let sheet = &view[c.sheet];
+        let reference = a1(c.row, c.col);
+        if formulas[c.sheet].contains(&(c.row, c.col)) {
+            return Err(ToolError::failed(format!(
+                "{shown}: {reference} on sheet {} holds a formula, which edit does not change; read shows its last computed value.",
+                sheet.name
+            )));
+        }
+        if kind_at(sheet, c.row, c.col) == ViewKind::Date {
+            return Err(ToolError::failed(format!(
+                "{shown}: {reference} on sheet {} holds a date, which edit does not change.",
+                sheet.name
+            )));
+        }
+    }
+    for c in &changes {
+        let reference = emend::CellRef { row: c.row, col: c.col };
+        let part = &parts[c.sheet];
+        match &c.value {
+            NewValue::Clear => book.clear_cell(part, reference),
+            NewValue::Number(f) => book.set_cell(part, reference, emend::Value::Number(*f)),
+            NewValue::Boolean(b) => book.set_cell(part, reference, emend::Value::Boolean(*b)),
+            NewValue::Text(t) => book.set_cell(part, reference, emend::Value::Text(t.clone())),
+        }
+    }
+    // A value edit does not ask for a recalculation by itself, and emend
+    // cannot know which formulas read the changed cells.
+    book.recalculate_on_open();
+    write_in_place(book, &target).map_err(|e| cannot_edit(shown, &e))?;
+
+    // As a text edit: an applied edit arms write's read-first check.
+    ctx.record_read(path);
+    let names: Vec<String> = changes
+        .iter()
+        .take(LISTED_CELLS)
+        .map(|c| format!("{}!{}", view[c.sheet].name, a1(c.row, c.col)))
+        .collect();
+    let mut listed = names.join(", ");
+    if changes.len() > LISTED_CELLS {
+        listed.push_str(&format!(" and {} more", changes.len() - LISTED_CELLS));
+    }
+    let mut output = format!(
+        "Edited {} in place: {} cell(s) changed ({listed}).",
+        path.display(),
+        changes.len()
+    );
+    if formulas.iter().any(|f| !f.is_empty()) {
+        output.push_str(" Formulas are recalculated when the workbook is next opened in a spreadsheet application; read shows their old values until then.");
+    }
+    Ok(ToolOutput { title: p.file_path.clone(), output })
+}
+
+/// The refusal for .xlsm (the caller routes it here before anything opens).
+pub(super) fn macro_refusal(shown: &str) -> ToolError {
+    ToolError::failed(format!(
+        "{shown}: temur cannot edit a macro-enabled workbook in place; read shows its text."
+    ))
+}
+
+fn cannot_edit(shown: &str, reason: &str) -> ToolError {
+    let reason = reason.trim().trim_end_matches('.');
+    ToolError::failed(format!(
+        "{shown}: temur cannot edit this workbook in place ({reason}); read shows its text; write replaces the whole workbook with one built from your content."
+    ))
+}
+
+fn shape_error(shown: &str) -> ToolError {
+    ToolError::failed(format!(
+        "{shown}: edit can change the values of existing rows and columns of a workbook, not add or remove rows, columns or sheets; a value that holds a comma must be in double quotes."
+    ))
+}
+
+/// True when every non-empty line of `s` starts with read's `<digits>: `.
+fn carries_line_numbers(s: &str) -> bool {
+    let mut any = false;
+    for line in s.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || !line[digits..].starts_with(": ") {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// An A1 reference from 1-based row and column.
+fn a1(row: u32, col: u32) -> String {
+    let mut letters = Vec::new();
+    let mut c = col;
+    while c > 0 {
+        let rem = (c - 1) % 26;
+        letters.push(b'A' + rem as u8);
+        c = (c - 1) / 26;
+    }
+    letters.reverse();
+    format!("{}{row}", String::from_utf8(letters).unwrap_or_default())
+}
+
+fn kind_at(sheet: &ViewSheet, row: u32, col: u32) -> ViewKind {
+    let r = (row - 1).wrapping_sub(sheet.origin) as usize;
+    let j = (col - 1).wrapping_sub(sheet.min_col) as usize;
+    sheet
+        .rows
+        .get(r)
+        .and_then(|fields| fields.get(j))
+        .map(|f| f.1)
+        .unwrap_or(ViewKind::Plain)
+}
+
+/// The edited text back into sheets of records: `== Sheet: X ==` lines
+/// outside a quoted field start a sheet; every other line is a CSV record,
+/// the inverse of read's quoting (a quoted field may span lines, `""` is a
+/// quote inside one). Text before the first sheet line is a change of
+/// shape. A quote that is not CSV is refused rather than guessed at.
+fn parse_view(text: &str) -> Result<Vec<(String, Vec<Vec<String>>)>, ParseError> {
+    let mut sheets: Vec<(String, Vec<Vec<String>>)> = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let line_end = rest.find('\n').unwrap_or(rest.len());
+        let line = &rest[..line_end];
+        if let Some(name) = line.strip_prefix("== Sheet: ").and_then(|l| l.strip_suffix(" ==")) {
+            sheets.push((name.to_string(), Vec::new()));
+            rest = rest.get(line_end + 1..).unwrap_or("");
+            continue;
+        }
+        let Some(current) = sheets.last_mut() else {
+            return Err(ParseError::Shape);
+        };
+        let (record, used) = parse_record(rest).map_err(|()| ParseError::Quote(current.0.clone()))?;
+        current.1.push(record);
+        rest = &rest[used..];
+    }
+    Ok(sheets)
+}
+
+/// One CSV record from the start of `s`: its fields, with trailing empty
+/// fields dropped as read drops them, and the bytes it used including its
+/// line feed.
+fn parse_record(s: &str) -> Result<(Vec<String>, usize), ()> {
+    let bytes = s.as_bytes();
+    let mut fields = Vec::new();
+    let mut i = 0usize;
+    loop {
+        let mut field = String::new();
+        if bytes.get(i) == Some(&b'"') {
+            i += 1;
+            let mut start = i;
+            loop {
+                match bytes.get(i) {
+                    None => return Err(()),
+                    Some(b'"') if bytes.get(i + 1) == Some(&b'"') => {
+                        field.push_str(&s[start..i + 1]);
+                        i += 2;
+                        start = i;
+                    }
+                    Some(b'"') => {
+                        field.push_str(&s[start..i]);
+                        i += 1;
+                        break;
+                    }
+                    Some(_) => i += 1,
+                }
+            }
+            match bytes.get(i) {
+                None | Some(b',') | Some(b'\n') => {}
+                Some(_) => return Err(()),
+            }
+        } else {
+            let start = i;
+            while let Some(&b) = bytes.get(i) {
+                if b == b',' || b == b'\n' {
+                    break;
+                }
+                if b == b'"' {
+                    return Err(());
+                }
+                i += 1;
+            }
+            field.push_str(&s[start..i]);
+        }
+        fields.push(field);
+        match bytes.get(i) {
+            Some(b',') => i += 1,
+            Some(b'\n') => {
+                i += 1;
+                break;
+            }
+            _ => break,
+        }
+    }
+    while fields.last().is_some_and(|f| f.is_empty()) {
+        fields.pop();
+    }
+    Ok((fields, i))
+}
+
+/// The changed cells, or `Err` for a change of shape: other sheet names
+/// or order, another number of records, or a value in a column no row of
+/// the sheet had.
+fn diff(view: &[ViewSheet], parsed: &[(String, Vec<Vec<String>>)]) -> Result<Vec<Change>, ()> {
+    if view.len() != parsed.len() {
+        return Err(());
+    }
+    let mut changes = Vec::new();
+    for (si, (old, (name, records))) in view.iter().zip(parsed).enumerate() {
+        if &old.name != name || old.rows.len() != records.len() {
+            return Err(());
+        }
+        let width = old.rows.iter().map(Vec::len).max().unwrap_or(0);
+        for (r, (old_row, new_row)) in old.rows.iter().zip(records).enumerate() {
+            for j in 0..old_row.len().max(new_row.len()) {
+                let before = old_row.get(j).map(|f| f.0.as_str()).unwrap_or("");
+                let after = new_row.get(j).map(String::as_str).unwrap_or("");
+                if before == after {
+                    continue;
+                }
+                if j >= width {
+                    return Err(());
+                }
+                let kind = old_row.get(j).map(|f| f.1).unwrap_or(ViewKind::Plain);
+                changes.push(Change {
+                    sheet: si,
+                    row: old.origin + r as u32 + 1,
+                    col: old.min_col + j as u32 + 1,
+                    value: new_value(after, kind),
+                });
+            }
+        }
+    }
+    Ok(changes)
+}
+
+/// What a changed field becomes: empty clears the cell; `true`/`false` in
+/// a boolean cell stays a boolean; a number that read would print back
+/// exactly as typed is a number; anything else is text.
+fn new_value(text: &str, kind: ViewKind) -> NewValue {
+    if text.is_empty() {
+        return NewValue::Clear;
+    }
+    if kind == ViewKind::Bool && (text == "true" || text == "false") {
+        return NewValue::Boolean(text == "true");
+    }
+    if let Ok(f) = text.parse::<f64>() {
+        if f.is_finite() && office::number_text(f) == text {
+            return NewValue::Number(f);
+        }
+    }
+    NewValue::Text(text.to_string())
+}
+
+/// Writes the edited workbook over `target`: into a temporary file in the
+/// same directory with the original's permissions, then renamed over it,
+/// so a failed write leaves the original as it was. A file with more than
+/// one hard link is written through instead (truncated and rewritten from
+/// the temporary), as a text edit's `std::fs::write` does, so every name
+/// sees the change.
+fn write_in_place<R: std::io::Read + std::io::Seek>(
+    book: emend::package::Package<R>,
+    target: &Path,
+) -> Result<(), String> {
+    use std::io::Write;
+    let meta = std::fs::metadata(target).map_err(|e| e.to_string())?;
+    let dir = target.parent().ok_or("the file has no directory")?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.temur-edit-{}.tmp", std::process::id()));
+    let result = (|| -> Result<(), String> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let mut out = std::io::BufWriter::new(file);
+        book.write_to(&mut out).map_err(|e| e.to_string())?;
+        let file = out.into_inner().map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::set_permissions(&tmp, meta.permissions()).map_err(|e| e.to_string())?;
+        if hard_links(&meta) > 1 {
+            let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(target)
+                .map_err(|e| e.to_string())?;
+            f.write_all(&bytes).map_err(|e| e.to_string())?;
+            f.sync_all().map_err(|e| e.to_string())?;
+            std::fs::remove_file(&tmp).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::rename(&tmp, target).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[cfg(unix)]
+fn hard_links(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink()
+}
+
+#[cfg(not(unix))]
+fn hard_links(_meta: &std::fs::Metadata) -> u64 {
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_parse_as_read_quotes_them() {
+        let (f, n) = parse_record("a,\"b,c\",\"say \"\"hi\"\"\"\nnext").unwrap();
+        assert_eq!(f, vec!["a", "b,c", "say \"hi\""]);
+        assert_eq!(n, 21);
+        let (f, _) = parse_record("\"two\nlines\",x\n").unwrap();
+        assert_eq!(f, vec!["two\nlines", "x"]);
+        let (f, n) = parse_record("\n").unwrap();
+        assert!(f.is_empty());
+        assert_eq!(n, 1);
+        let (f, _) = parse_record("a,,\n").unwrap();
+        assert_eq!(f, vec!["a"]);
+        assert!(parse_record("a\"b\n").is_err());
+        assert!(parse_record("\"open\n").is_err());
+        assert!(parse_record("\"x\"y\n").is_err());
+    }
+
+    #[test]
+    fn a1_and_line_numbers() {
+        assert_eq!(a1(1, 1), "A1");
+        assert_eq!(a1(5, 2), "B5");
+        assert_eq!(a1(9, 26), "Z9");
+        assert_eq!(a1(3, 27), "AA3");
+        assert_eq!(a1(3, 703), "AAA3");
+        assert!(carries_line_numbers("3: Marketing,3800\n4: Sales,5000"));
+        assert!(!carries_line_numbers("Marketing,3800"));
+        assert!(!carries_line_numbers("3: a\nb"));
+    }
+
+    #[test]
+    fn new_values_keep_what_was_typed() {
+        assert!(matches!(new_value("4200", ViewKind::Plain), NewValue::Number(f) if f == 4200.0));
+        assert!(matches!(new_value("-3.5", ViewKind::Plain), NewValue::Number(f) if f == -3.5));
+        assert!(matches!(new_value("007", ViewKind::Plain), NewValue::Text(_)));
+        assert!(matches!(new_value("1e3", ViewKind::Plain), NewValue::Text(_)));
+        assert!(matches!(new_value("4,200", ViewKind::Plain), NewValue::Text(_)));
+        assert!(matches!(new_value("NaN", ViewKind::Plain), NewValue::Text(_)));
+        assert!(matches!(new_value("true", ViewKind::Bool), NewValue::Boolean(true)));
+        assert!(matches!(new_value("true", ViewKind::Plain), NewValue::Text(_)));
+        assert!(matches!(new_value("", ViewKind::Plain), NewValue::Clear));
+    }
+}

@@ -44,14 +44,15 @@ dependency is added.
 
 ## Census
 
-As of 2026-09-08, at T54 (rides v0.34.0): **177 crates**, all permissive.
+As of 2026-11-30, at T76 (branch v047): **179 crates**, all permissive.
+T54 (2026-09-08, v0.34.0) counted 177; T76 adds two (see the T76 note).
 
 ### By licence expression
 
 | licence expression | crates |
 |---|---|
-| MIT OR Apache-2.0 | 103 |
-| MIT | 29 |
+| MIT OR Apache-2.0 | 104 |
+| MIT | 30 |
 | MIT/Apache-2.0 | 8 |
 | Apache-2.0 OR MIT | 7 |
 | Unlicense OR MIT | 6 |
@@ -129,6 +130,7 @@ As of 2026-09-08, at T54 (rides v0.34.0): **177 crates**, all permissive.
 | `digest` | 0.10.7 | MIT OR Apache-2.0 |
 | `ecb` | 0.1.2 | MIT |
 | `either` | 1.16.0 | MIT OR Apache-2.0 |
+| `emend` | 0.1.2 | MIT OR Apache-2.0 |
 | `encoding_rs` | 0.8.40 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
 | `env_filter` | 2.0.0 | MIT OR Apache-2.0 |
 | `env_logger` | 0.11.11 | MIT OR Apache-2.0 |
@@ -185,6 +187,7 @@ As of 2026-09-08, at T54 (rides v0.34.0): **177 crates**, all permissive.
 | `proc-macro2` | 1.0.106 | MIT OR Apache-2.0 |
 | `pulldown-cmark` | 0.13.4 | MIT |
 | `quick-xml` | 0.41.0 | MIT |
+| `quick-xml` | 0.42.0 | MIT |
 | `quote` | 1.0.46 | MIT OR Apache-2.0 |
 | `rand` | 0.10.2 | MIT OR Apache-2.0 |
 | `rand_core` | 0.10.1 | MIT OR Apache-2.0 |
@@ -274,3 +277,15 @@ additions and their licences:
 The other 60 are transitive. Nothing in the addition is a `*-sys` crate,
 nothing compiles C, and both i686 targets build; that was the P0 spike's
 first GO criterion and it held through P3.
+
+## T76 note
+
+T76 (in-place edits of an .xlsx) adds one direct dependency and one
+transitive crate, both permissive:
+
+| crate | version | licence | what it carries |
+|---|---|---|---|
+| `emend` | 0.1.2 | MIT OR Apache-2.0 | read-modify-write of an .xlsx, core only (no features) |
+| `quick-xml` | 0.42.0 | MIT | emend's XML layer; a second copy beside calamine's 0.41.0 |
+
+emend's other dependency, `zip` 8.6.0, is the copy temur already links.

@@ -185,7 +185,7 @@ dependencies = [
  "encoding_rs",
  "fast-float2",
  "log",
- "quick-xml",
+ "quick-xml 0.41.0",
  "serde",
  "zip",
 ]
@@ -474,6 +474,14 @@ name = "either"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
+
+[[package]]
+name = "emend"
+version = "0.1.2"
+dependencies = [
+ "quick-xml 0.42.0",
+ "zip",
+]
 
 [[package]]
 name = "encoding_rs"
@@ -1061,6 +1069,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1475,6 +1492,7 @@ name = "temur"
 version = "0.44.0"
 dependencies = [
  "calamine",
+ "emend",
  "env_logger",
  "globset",
  "ignore",
@@ -1484,7 +1502,7 @@ dependencies = [
  "lopdf",
  "pdf-extract",
  "pulldown-cmark",
- "quick-xml",
+ "quick-xml 0.41.0",
  "ratatui",
  "regex",
  "rust_xlsxwriter",

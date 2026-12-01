@@ -2,6 +2,18 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- edit changes an existing `.xlsx` in place, cell by cell. It applies
+  `oldString` -> `newString` to the text read shows and writes only the
+  cells whose values changed; the other cells and sheets, styles,
+  column widths, formulas and defined names are kept. It refuses, and
+  writes nothing, a change that adds or removes rows, columns or sheets,
+  a change to a formula or date cell, and text it cannot read as CSV.
+  After a change the workbook flags its formulas for recalculation when
+  it is next opened. No `.previous` copy is made. An `.xlsm` is refused
+  with its own sentence; `.docx` and `.pdf` are refused as before.
+
 ## v0.44.0 - 2026-11-30
 
 - A bash command with very large or endless output no longer crashes

@@ -407,6 +407,161 @@ fn stream_sheets<RS: std::io::Read + std::io::Seek>(
     Ok((out, complete))
 }
 
+/// v047: what kind of value a cell of the edit view holds, as far as an
+/// in-place edit cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewKind {
+    Plain,
+    Bool,
+    Date,
+}
+
+/// v047: one sheet of an .xlsx as read renders it, with where each field
+/// sits. `rows[r][j]` is the cell at 0-based row `origin + r`, column
+/// `min_col + j`, as calamine numbers them; trailing empty fields are
+/// dropped, exactly as [`stream_sheets`] drops them.
+pub(crate) struct ViewSheet {
+    pub name: String,
+    pub origin: u32,
+    pub min_col: u32,
+    pub rows: Vec<Vec<(String, ViewKind)>>,
+}
+
+/// v047: the most text an in-place edit renders, in bytes (u64).
+pub(crate) const MAX_EDIT_VIEW_BYTES: u64 = MAX_UNZIPPED_BYTES;
+
+/// v047: the whole of an .xlsx as read shows it, kept as cells so an edit
+/// of that text can be mapped back to cell references.
+///
+/// The rules are [`stream_sheets`]' own, copied rather than shared so that
+/// read's path is not touched: a sheet's origin is its first non-empty
+/// cell's row, fields sit at `col - min_col`, empty rows between cells are
+/// kept, trailing empty fields are dropped, and the text of a cell is
+/// [`cell_text`]'s. [`render_view`] turns the result back into read's
+/// text, and a test holds the two byte-equal. Unlike read there is no
+/// window: the whole workbook is laid out, bounded by read's input and
+/// part caps, [`MAX_SHEET_CELLS`] per sheet and [`MAX_EDIT_VIEW_BYTES`] of
+/// rendered text.
+pub(crate) fn xlsx_edit_view(path: &Path) -> Result<Vec<ViewSheet>, ToolError> {
+    use calamine::{open_workbook_auto, Data, DataType, Reader, Sheets};
+    let meta = std::fs::metadata(path).map_err(|e| ToolError::failed(e.to_string()))?;
+    if meta.len() > MAX_INPUT_BYTES {
+        return Err(ToolError::failed(format!(
+            "it is over the {} MiB limit for documents temur reads",
+            MAX_INPUT_BYTES / (1024 * 1024)
+        )));
+    }
+    workbook_parts_within_cap(path)?;
+    let mut wb = open_workbook_auto(path).map_err(|e| spreadsheet_error(&e.to_string()))?;
+    let Sheets::Xlsx(x) = &mut wb else {
+        return Err(ToolError::failed("it is not an .xlsx workbook"));
+    };
+    let mut sheets = Vec::new();
+    let mut bytes: u64 = 0;
+    for name in x.sheet_names().to_vec() {
+        let mut reader = x
+            .worksheet_cells_reader(&name)
+            .map_err(|e| spreadsheet_error(&e.to_string()))?;
+        let mut cells: Vec<(u32, u32, Data)> = Vec::new();
+        let mut origin: Option<u32> = None;
+        let mut min_col = u32::MAX;
+        let mut last_rel: u64 = 0;
+        loop {
+            let cell = match reader.next_cell() {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(e) => return Err(spreadsheet_error(&e.to_string())),
+            };
+            if cell.get_value().is_empty() {
+                continue;
+            }
+            let (row, col) = cell.get_position();
+            let first = *origin.get_or_insert(row);
+            let rel = u64::from(row.saturating_sub(first));
+            if cells.len() as u64 >= MAX_SHEET_CELLS {
+                return Err(ToolError::failed(format!(
+                    "sheet {name} has more than {MAX_SHEET_CELLS} cells"
+                )));
+            }
+            min_col = min_col.min(col);
+            last_rel = last_rel.max(rel);
+            cells.push((row, col, Data::from(cell.get_value().clone())));
+        }
+        drop(reader);
+        bytes += name.len() as u64 + 16;
+        let mut rows = Vec::new();
+        if let Some(first) = origin {
+            cells.sort_unstable_by_key(|&(r, c, _)| (r, c));
+            let mut i = 0usize;
+            for rel in 0..=last_rel {
+                let row = first + rel as u32;
+                while i < cells.len() && cells[i].0 < row {
+                    i += 1;
+                }
+                let mut fields: Vec<(String, ViewKind)> = Vec::new();
+                while i < cells.len() && cells[i].0 == row {
+                    let at = (cells[i].1 - min_col) as usize;
+                    if fields.len() <= at {
+                        fields.resize(at + 1, (String::new(), ViewKind::Plain));
+                    }
+                    let kind = match &cells[i].2 {
+                        Data::Bool(_) => ViewKind::Bool,
+                        Data::DateTime(_) | Data::DateTimeIso(_) | Data::DurationIso(_) => {
+                            ViewKind::Date
+                        }
+                        _ => ViewKind::Plain,
+                    };
+                    let text = cell_text(&cells[i].2);
+                    bytes += text.len() as u64 + 3;
+                    fields[at] = (text, kind);
+                    i += 1;
+                }
+                while fields.last().map(|c| c.0.is_empty()).unwrap_or(false) {
+                    fields.pop();
+                }
+                bytes += 1;
+                if bytes > MAX_EDIT_VIEW_BYTES {
+                    return Err(ToolError::failed(format!(
+                        "its text is over the {} MiB limit for an in-place edit",
+                        MAX_EDIT_VIEW_BYTES / (1024 * 1024)
+                    )));
+                }
+                rows.push(fields);
+            }
+        }
+        sheets.push(ViewSheet {
+            name,
+            origin: origin.unwrap_or(0),
+            min_col: if min_col == u32::MAX { 0 } else { min_col },
+            rows,
+        });
+    }
+    if sheets.is_empty() {
+        return Err(ToolError::failed("it has no sheets temur can read"));
+    }
+    Ok(sheets)
+}
+
+/// v047: the edit view as read's text, byte for byte.
+pub(crate) fn render_view(sheets: &[ViewSheet]) -> String {
+    let mut out = String::new();
+    for s in sheets {
+        out.push_str(&format!("== Sheet: {} ==\n", s.name));
+        for row in &s.rows {
+            let texts: Vec<String> = row.iter().map(|(t, _)| t.clone()).collect();
+            out.push_str(&csv_row(&texts));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// v047: how read prints a number cell, so an edit can tell "4200" (a
+/// number that prints back as typed) from "007" or "1e3" (text).
+pub(crate) fn number_text(f: f64) -> String {
+    cell_text(&calamine::Data::Float(f))
+}
+
 /// The arms with no streaming reader: laid out by calamine, then rendered up
 /// to the window so a million-row sheet does not build a megabyte of text
 /// for a 28 KB answer.

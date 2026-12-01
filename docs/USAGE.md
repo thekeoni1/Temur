@@ -1720,6 +1720,23 @@ session resumed with `--continue` or `--resume` starts without this
 memory, so its first overwrite of a document moves the current file
 aside, replacing the copy.
 
+`edit` changes an existing `.xlsx` in place, cell by cell. It works on
+the text `read` shows (a `== Sheet: <name> ==` line per sheet, then
+the rows as CSV), replaces `oldString` with `newString` there by the
+same exact rules as a text file, and writes only the cells whose
+values changed. Everything else in the workbook is kept as it was: the
+other cells and sheets, styles, column widths, formulas and defined
+names. A number typed the way `read` prints numbers (`4200`, `-3.5`)
+is written as a number, anything else as text, `true` or `false` in a
+boolean cell stays a boolean, and an emptied value clears the cell.
+edit refuses, and writes nothing, a change that adds or removes rows,
+columns or sheets, a change to a cell that holds a formula or a date,
+and new text it cannot read as CSV. After a change the workbook flags
+its formulas for recalculation when it is next opened; until then
+`read` shows their old values. No `.previous` copy is made. A
+macro-enabled `.xlsm`, a `.docx` and a `.pdf` are not edited in
+place; `write` replaces them whole.
+
 Math written as LaTeX into a `.docx` or a `.pdf` is rendered the way the
 screen renders a reply.
 The delimiters are `$...$`, `$$...$$`, `\(...\)` and `\[...\]`, read
@@ -1973,8 +1990,8 @@ window keeps the 30,000-char cap. The cap follows `/model` switches.
 bash reads each output stream to the end but keeps only its first and
 last 4 MiB, so a command with huge or endless output cannot exhaust
 memory. A stream over 8 MiB is shown as its start and its end, a
-quarter of the cap each, with one line between them giving the bytes
-left out:
+quarter of the tool-output cap each, with one line between them giving
+the bytes left out:
 
 ```
 [... 8373609 bytes of output omitted ...]
