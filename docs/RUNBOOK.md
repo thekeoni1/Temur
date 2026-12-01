@@ -17904,3 +17904,142 @@ The operator's word, "push", was typed in the cut session.
   queued.
 - No dogfood or soak of the published v0.44.0 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.0 ship record
+
+2026-12-01. **edit changes an .xlsx in place, shipped at tag
+`v0.45.0`.** A MINOR release: the milestone T76 alone. The range is
+`3516a4f..11b6ad2`, 8 commits: the in-place edit (`00b4c84`), the
+write and spreadsheet descriptions (`74d7930`), formula cells left as
+they are (`dbe1ca1`), the first write or spreadsheet call over an
+existing .xlsx refused once (`7bd5f30`), the merge of main into the
+branch (`1dc63c8`), emend from crates.io (`bfdfbe4`), u64 counts in the
+.xlsx edit (`7fbec5a`), and the bump with its release text `11b6ad2`.
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch itself was not pushed. 23 files changed, 1462
+insertions and 87 deletions.
+
+- **The cut ran on the desktop.**
+- **New dependency:** the `emend` crate 0.1.2 (MIT OR Apache-2.0), from
+  crates.io, pinned `=0.1.2` with default features off. The downloaded
+  .crate's sha256 matched the registry's checksum
+  (`aad8fe0f17354df07cd1080127abb636d51a11708db476c139bfa4462bada41a`),
+  and its src, template and Cargo.toml matched the reviewed export
+  (`diff -r`, rc 0).
+
+The CHANGELOG's v0.45.0 items ship as written in `11b6ad2`:
+
+- edit changes an existing `.xlsx` in place, cell by cell, and writes
+  only the cells whose values changed; the rest of the workbook is
+  kept. A changed formula cell is left as it is and named in the
+  result. Shape changes, formula-only changes, date cells and text that
+  does not read as CSV are refused with nothing written; an `.xlsm` is
+  refused with its own sentence.
+- The first write or spreadsheet call over an existing `.xlsx` in a
+  session is refused once and points at edit; calling again replaces
+  the workbook as before.
+- The write and spreadsheet descriptions say an existing `.xlsx` is
+  changed with edit.
+- New dependency: `emend` 0.1.2.
+
+### Measurement
+
+Against v0.44.0 on the same day, with the same setup: no regression on
+the core tier. No score improvement is claimed.
+
+### Eval
+
+The nine-task eval on the staged i686 asset, Qwen3.5-4B at a window
+of 8192, served with `--reasoning off`, on CPU, one run: **9/9**, in
+48m08s. Of the four ungated tasks 10-13, tasks 11 and 12 passed; task
+10 failed (the model read the PDF but did not cite it), and task 13
+hit its 1200 s timeout.
+
+The eval ran on a copy of the staged asset named `temur`, with the
+read-back test binary from the gate build beside it in `deps/`; the
+preflight was dry-run first. `scripts/serve.sh stop` stopped the
+server gracefully before the eval and found it not running after.
+
+### Sizes
+
+| asset | bytes | MB | v0.44.0 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,965,740 | 8.97 | 8,410,284 | +555,456 | 1,034,260 under |
+| x86_64 | 10,576,424 | 10.58 | 9,980,360 | +596,064 | 576,424 over |
+| aarch64 | 8,567,688 | 8.57 | 8,062,248 | +505,440 | 1,432,312 under |
+| armv7 | 8,310,008 | 8.31 | 7,782,328 | +527,680 | 1,689,992 under |
+
+The README now gives exact sizes: 8,965,740 bytes on i686 and
+10,576,424 bytes on x86_64, measured on a release build of the bump
+tree and equal to the gated assets. The "under 10 MB on 32-bit" line
+stands, since i686 is under 10,000,000. The x86_64 asset is now over
+10 MB, and nothing in the README says otherwise. docs/OFFLINE.md says
+~9 MB.
+
+### Gates
+
+Logs are in `~/v047-logs/C/` and `~/v047-logs/P/`. The cut report is
+`~/v047-report.md`.
+
+- `scripts/bump_version.sh 0.45.0` changed the four pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and the six
+  README pin lines. Nothing was reverted.
+- `release.sh` at `11b6ad2`, at a clean tree, exited 0. check.sh ran on
+  both paths, with 51 test-result lines summing to 3,252 passed and 0
+  failed. The leak grep was clean, 4/4 artifacts were gated, the
+  metadata drift check matched all 4 profiles, and the installer test
+  passed against a local server, which was stopped after the test.
+- The final `release.sh` at the tag exited 0, again 3,252 passed and 0
+  failed. Its `SHA256SUMS` is byte-identical to the gate's (sha256
+  `0dea95b5...`).
+- clippy and rustfmt are not installed on this toolchain and were not
+  run; neither script runs them.
+
+### Tag, publication and live verification
+
+The operator's word, "push", was typed in the cut session.
+
+- Annotated tag `v0.45.0` points at `11b6ad2`, tag object
+  `b7433b99ebd4cbb8c2d5c9dd46c46e6f98a4c9c2`. The message is
+  `temur v0.45.0 - edit changes .xlsx cells in place`.
+- `git push origin main v0.45.0`: main `3516a4f..11b6ad2`, plus the new
+  tag. The remote carries 55 tags. CI on `11b6ad2` was in progress at
+  verification.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.0`, release id
+  465429933.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.0 section body (1374 bytes).
+- The CHANGELOG and the tag are dated 2026-12-01, and the release was
+  published 2026-12-01T21:01:20Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.0`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `5319090a140269c643db7abdf2ad382471335c43726bdef0333cd13a6b00ba6f` |
+| x86_64-unknown-linux-musl | `68c108728a381ca154de50f9b9ff37cf2e9b532f4083666b456154048c09a173` |
+| aarch64-unknown-linux-musl | `d0e5583ed8c33fabbc0498016a01456ccba02463185b0e3ba099272a12fce194` |
+| armv7-unknown-linux-musleabihf | `29565848b7da14829646697a2674d8fb627a890e121ec4435b879cf0fd0ee871` |
+| SHA256SUMS (428 bytes) | `0dea95b5525daa0ce027ea252f680d3f6258fb8bf452fe470158bbdf2c89df34` |
+
+### What this release does NOT establish
+
+- No score improvement: the measurement shows no regression on the core
+  tier, nothing more.
+- The eval figure is one run on CPU.
+- Five findings from the review are queued (ROADMAP T76): a boolean
+  cell given "1", the USAGE .xlsm sentence, the temp-file cleanup, the
+  non-atomic write through a hard link, and the edit view bound on
+  32-bit.
+- grep and edit still read a whole file with no size bound; both stay
+  queued.
+- No dogfood or soak of the published v0.45.0 asset has run yet. ARM
+  is verified at build level only.
