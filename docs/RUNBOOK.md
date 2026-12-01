@@ -17919,13 +17919,12 @@ Main was fast-forwarded to them and they were pushed together with the
 tag. The branch itself was not pushed. 23 files changed, 1462
 insertions and 87 deletions.
 
-- **The cut ran on the desktop.**
 - **New dependency:** the `emend` crate 0.1.2 (MIT OR Apache-2.0), from
   crates.io, pinned `=0.1.2` with default features off. The downloaded
   .crate's sha256 matched the registry's checksum
   (`aad8fe0f17354df07cd1080127abb636d51a11708db476c139bfa4462bada41a`),
-  and its src, template and Cargo.toml matched the reviewed export
-  (`diff -r`, rc 0).
+  and its src and template directories (`diff -r`) and its
+  Cargo.toml.orig (`diff`) matched the reviewed export, rc 0 each.
 
 The CHANGELOG's v0.45.0 items ship as written in `11b6ad2`:
 
@@ -17949,11 +17948,8 @@ the core tier. No score improvement is claimed.
 
 ### Eval
 
-The nine-task eval on the staged i686 asset, Qwen3.5-4B at a window
-of 8192, served with `--reasoning off`, on CPU, one run: **9/9**, in
-48m08s. Of the four ungated tasks 10-13, tasks 11 and 12 passed; task
-10 failed (the model read the PDF but did not cite it), and task 13
-hit its 1200 s timeout.
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 48m08s.
 
 The eval ran on a copy of the staged asset named `temur`, with the
 read-back test binary from the gate build beside it in `deps/`; the
