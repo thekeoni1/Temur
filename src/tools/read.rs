@@ -23,10 +23,13 @@ const MAX_LINE_LENGTH: usize = 2000;
 const MAX_BYTES: u64 = 28 * 1024;
 /// v046 K: the most of one line a read holds in memory. A character is at
 /// most 4 bytes and a lossy-decoded invalid byte becomes one character, so
-/// this many bytes always hold more than [`MAX_LINE_LENGTH`] characters:
-/// a longer line renders exactly as it did when it was read whole (cut at
-/// 2000 chars with the same marker), and only the memory is bounded. Before
-/// K a single line over 1 GiB panicked on i686 (Phase R).
+/// this many bytes always hold more than [`MAX_LINE_LENGTH`] characters.
+/// A line longer than this is always shown cut at 2000 chars with the same
+/// marker, and only the memory is bounded. Its trailing `\r` is not trimmed
+/// (the kept bytes do not end the line): the one difference from reading
+/// it whole is a line whose bytes past the first 2000 chars are all `\r`,
+/// which now shows the marker where it showed none. Before K a single line
+/// over 1 GiB panicked on i686 (Phase R).
 const MAX_LINE_BYTES: usize = 4 * (MAX_LINE_LENGTH + 1);
 /// F29: what a file read adds around its numbered lines, other than the
 /// path, which is measured per read: the tags, the longest footer with
@@ -157,12 +160,12 @@ impl Tool for ReadTool {
             Some(text) => text.split('\n').map(|l| l.as_bytes().to_vec()).collect(),
             None => Vec::new(),
         };
-        let source: Box<dyn Iterator<Item = std::io::Result<Vec<u8>>>> = match &document {
-            Some(_) => Box::new(doc_lines.into_iter().map(Ok)),
+        let source: Box<dyn Iterator<Item = std::io::Result<(Vec<u8>, bool)>>> = match &document {
+            Some(_) => Box::new(doc_lines.into_iter().map(|l| Ok((l, false)))),
             None => Box::new(BoundedLines { reader, keep: MAX_LINE_BYTES }),
         };
         for line in source {
-            let line = line.map_err(|e| ToolError::failed(e.to_string()))?;
+            let (line, line_was_cut) = line.map_err(|e| ToolError::failed(e.to_string()))?;
             lines += 1;
             if lines < offset {
                 continue;
@@ -172,9 +175,12 @@ impl Tool for ReadTool {
                 continue;
             }
             let text = String::from_utf8_lossy(&line);
-            let text = text.trim_end_matches('\r');
+            // A line cut at MAX_LINE_BYTES does not end in its kept bytes,
+            // so a `\r` there is not its line ending: no trim, and it is
+            // always shown truncated (it holds over MAX_LINE_LENGTH chars).
+            let text = if line_was_cut { &text[..] } else { text.trim_end_matches('\r') };
             let lineno = offset + raw.len() as u64;
-            let cut_here = text.chars().count() > MAX_LINE_LENGTH;
+            let cut_here = line_was_cut || text.chars().count() > MAX_LINE_LENGTH;
             let line_out = if cut_here {
                 let cut: String = text.chars().take(MAX_LINE_LENGTH).collect();
                 format!("{cut}... (line truncated to {MAX_LINE_LENGTH} chars)")
@@ -293,17 +299,20 @@ impl Tool for ReadTool {
 /// v046 K: `BufRead::split(b'\n')` with each line's bytes capped at `keep`.
 /// The rest of a longer line is read and dropped up to its newline, so a
 /// one-line file of any size is never held whole. Same items as `split`:
-/// no item for an empty final segment.
+/// no item for an empty final segment. Each item also says whether the
+/// line was longer than `keep` (cut).
 struct BoundedLines<R> {
     reader: R,
     keep: usize,
 }
 
 impl<R: BufRead> Iterator for BoundedLines<R> {
-    type Item = std::io::Result<Vec<u8>>;
+    type Item = std::io::Result<(Vec<u8>, bool)>;
     fn next(&mut self) -> Option<Self::Item> {
         let mut line = Vec::new();
         let mut consumed: u64 = 0;
+        // The line's length without its newline, u64 (a line can pass 4 GiB).
+        let mut length: u64 = 0;
         loop {
             let buf = match self.reader.fill_buf() {
                 Ok(b) => b,
@@ -311,7 +320,7 @@ impl<R: BufRead> Iterator for BoundedLines<R> {
                 Err(e) => return Some(Err(e)),
             };
             if buf.is_empty() {
-                return (consumed > 0).then_some(Ok(line));
+                return (consumed > 0).then(|| Ok((line, length > self.keep as u64)));
             }
             let (piece, used, done) = match buf.iter().position(|&b| b == b'\n') {
                 Some(i) => (&buf[..i], i + 1, true),
@@ -320,9 +329,10 @@ impl<R: BufRead> Iterator for BoundedLines<R> {
             let room = self.keep.saturating_sub(line.len());
             line.extend_from_slice(&piece[..piece.len().min(room)]);
             consumed += used as u64;
+            length += piece.len() as u64;
             self.reader.consume(used);
             if done {
-                return Some(Ok(line));
+                return Some(Ok((line, length > self.keep as u64)));
             }
         }
     }
@@ -550,15 +560,17 @@ mod tests {
             for cap in 1..8 {
                 for keep in [0usize, 1, 3, 5, 100] {
                     let r = std::io::BufReader::with_capacity(cap, input);
-                    let got: Vec<Vec<u8>> =
+                    let got: Vec<(Vec<u8>, bool)> =
                         BoundedLines { reader: r, keep }.map(Result::unwrap).collect();
                     let mut whole: Vec<&[u8]> = input.split(|&b| b == b'\n').collect();
                     // split() yields no item for an empty final segment.
                     if whole.last().is_some_and(|l| l.is_empty()) {
                         whole.pop();
                     }
-                    let want: Vec<Vec<u8>> =
-                        whole.iter().map(|l| l[..l.len().min(keep)].to_vec()).collect();
+                    let want: Vec<(Vec<u8>, bool)> = whole
+                        .iter()
+                        .map(|l| (l[..l.len().min(keep)].to_vec(), l.len() > keep))
+                        .collect();
                     assert_eq!(got, want, "input {input:?} cap {cap} keep {keep}");
                 }
             }

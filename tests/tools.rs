@@ -578,6 +578,33 @@ fn read_one_huge_line_is_cut_with_the_marker() {
     assert!(out.output.contains("(End of file - total 2 lines)"));
 }
 
+/// v046 K follow-up (independent check): a line cut at the 8,004-byte
+/// keep whose kept bytes end in `\r` is still shown truncated, with the
+/// marker, and is not recorded as shown whole.
+#[test]
+fn read_line_cut_at_a_run_of_cr_keeps_the_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("cr.txt");
+    for crs in 1..=4usize {
+        // 2000 four-byte chars = 8000 bytes, then CRs across the 8,004 cut.
+        let mut body = "\u{1f600}".repeat(2000).into_bytes();
+        body.extend(b"\r".repeat(crs));
+        body.extend(b"more text past the cut\nsecond\n");
+        std::fs::write(&f, &body).unwrap();
+        let meta = std::fs::metadata(&f).unwrap();
+        let reg = Registry::standard();
+        let mut ctx = ctx_in(dir.path());
+        let out = run(&reg, &mut ctx, "read", json!({"filePath": f.to_str().unwrap()})).unwrap();
+        let want = format!("1: {}... (line truncated to 2000 chars)\n2: second\n", "\u{1f600}".repeat(2000));
+        assert!(out.output.contains(&want), "crs {crs}: {}", &out.output[..80]);
+        assert_eq!(
+            ctx.shown_state(&f, 1, 1, meta.len(), meta.modified().ok()),
+            ShownState::Withheld { line: 1 },
+            "crs {crs}"
+        );
+    }
+}
+
 /// v046 K: a stream over the 8 MiB keep is drained to EOF and shown as its
 /// head, one marker line and its tail; the exit-code line follows as
 /// before. Before K, output past 1 GiB panicked on i686 (Phase R); this
