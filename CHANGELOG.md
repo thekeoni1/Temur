@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.45.0 - 2026-12-01
 
 - edit changes an existing `.xlsx` in place, cell by cell. It applies
   `oldString` -> `newString` to the text read shows and writes only the
@@ -20,6 +20,10 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   at edit for changing cells; calling the same tool again with the same
   path replaces the workbook as before. A workbook created in the same
   session, and every other file type, are not affected.
+- The write and spreadsheet tool descriptions say that an existing
+  `.xlsx` is changed with edit and that they replace the whole workbook.
+- New dependency: the `emend` crate 0.1.2 (MIT OR Apache-2.0), which
+  edit uses to rewrite the changed cells of a workbook.
 
 ## v0.44.0 - 2026-11-30
 

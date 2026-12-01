@@ -1629,6 +1629,43 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   `\text \mathrm \textbf \textit \mathbf` unwrap to their argument, `~`
   becomes a space; `\frac` and friends stay honest source by design.
 
+### T76: edit changes an .xlsx in place (as built, 2026-12-01)
+
+T76 follows v0.44.0 and changes the harness and the tool texts. The
+operator approved it on 2026-11-30 and 2026-12-01. It shipped in
+v0.45.0.
+
+1. **In-place edit.** edit on an existing .xlsx applies oldString ->
+   newString to the text read shows and writes only the cells whose
+   values changed, through the emend crate (0.1.2, from crates.io).
+   Everything else in the workbook (styles, formulas, other sheets,
+   names) is kept, and the workbook is marked to recalculate when it is
+   next opened.
+2. **Formula cells and refusals.** A changed formula cell is left as it
+   is and named in the result; the rest of the edit is applied. An edit
+   that changes only formula cells, a date, the shape, or an .xlsm is
+   refused with a plain reason.
+3. **Steering.** The write and spreadsheet descriptions say an existing
+   .xlsx is changed with edit. The first write or spreadsheet call over
+   an existing .xlsx is refused once, pointing to edit; calling again
+   replaces the workbook as before.
+
+A measurement against v0.44.0 on the same day showed no regression on
+the core tasks.
+
+Queued:
+- a boolean cell given "1" becomes a number, not text;
+- USAGE says write replaces an .xlsm whole; write stores the raw text
+  under that name, so the sentence should name only .docx and .pdf;
+- the temp-file cleanup can remove a file of the temp file's name that
+  it did not create;
+- the write through a hard link truncates the target before writing and
+  is not atomic;
+- the edit view bound counts rendered text, not memory, so a crafted
+  workbook can use many times the bound on 32-bit.
+
+The grep and edit size bounds queued under T75 still stand.
+
 ### T75: bounded bash and read capture, and tool-result hints (as built, 2026-11-30)
 
 T75 follows v0.43.0 and changes the harness, the tool texts and the
