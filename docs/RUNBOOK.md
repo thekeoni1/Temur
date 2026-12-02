@@ -18039,3 +18039,127 @@ The operator's word, "push", was typed in the cut session.
   queued.
 - No dogfood or soak of the published v0.45.0 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.1 ship record
+
+2026-12-02. **Safer in-place .xlsx edits, shipped at tag `v0.45.1`.** A
+PATCH release: the five follow-ups to v0.45.0 queued under ROADMAP T76,
+and their tests. The range is `4731fee..913481a`, 3 commits: the edit
+fixes and tests (`b27f808`), the docs (`42cc962`), and the bump with its
+release text `913481a`. Main was fast-forwarded to them and they were
+pushed together with the tag. The branch itself was not pushed. 10
+files changed, 764 insertions and 117 deletions.
+
+- **No dependency change:** `emend` stays pinned `=0.1.2`.
+
+The CHANGELOG's v0.45.1 items ship as written in `913481a`:
+
+- edit on an `.xlsx`: a boolean cell given anything but `true` or
+  `false` now becomes text; before, a number such as `1` became a
+  number.
+- edit may now refuse a very large workbook that it accepted before,
+  with "it is over the 64 MiB memory limit for an in-place edit". The
+  limit counts the memory the edit's own view of the workbook needs,
+  not only its text, so a crafted workbook is refused before that view
+  is built. read and write are unchanged.
+- edit keeps the owner and group of a workbook owned by another user
+  or group by rewriting it in place, and now refuses such a workbook if
+  the user cannot write to it, as a text edit does; before, it replaced
+  the file and took ownership of it.
+- edit never removes a temporary file it did not create, makes its
+  temporary file readable by its owner only, and, if rewriting a
+  hard-linked or other-owner workbook fails partway, keeps the complete
+  edited workbook and names its path in the error.
+- USAGE no longer says write replaces an `.xlsm` whole; write stores
+  plain text under that name.
+
+### Measurement
+
+None. This release had no GPU measurement, and no score claim is made.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 53m18s.
+
+The eval ran on a copy of the staged asset named `temur`, with the
+read-back test binary from the gate build beside it in `deps/`; the
+preflight was dry-run first. `scripts/serve.sh stop` stopped the
+server gracefully after the eval.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.0 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,972,876 | 8.97 | 8,965,740 | +7,136 | 1,027,124 under |
+| x86_64 | 10,585,288 | 10.59 | 10,576,424 | +8,864 | 585,288 over |
+| aarch64 | 8,574,048 | 8.57 | 8,567,688 | +6,360 | 1,425,952 under |
+| armv7 | 8,317,656 | 8.32 | 8,310,008 | +7,648 | 1,682,344 under |
+
+The README gives exact sizes: 8,972,876 bytes on i686 and 10,585,288
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands.
+
+### Gates
+
+Logs are in `~/v048-logs/C/` and `~/v048-logs/P/`. The report is
+`~/v048-report.md`.
+
+- `scripts/bump_version.sh 0.45.1` changed the four pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and the six
+  README pin lines. Nothing was reverted.
+- `release.sh` at `913481a`, at a clean tree and in a pty, exited 0.
+  check.sh ran on both paths, with 51 test-result lines summing to
+  3,274 passed and 0 failed. The leak grep was clean and 4/4 artifacts
+  were gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The final `release.sh` at the tag exited 0, again 3,274 passed and 0
+  failed. Its `SHA256SUMS` is byte-identical to the gate's (sha256
+  `115d8282...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push", was typed in the cut session.
+
+- Annotated tag `v0.45.1` points at `913481a`, tag object
+  `144c09f9e9aab2a546fa7bbe8927c9aeefa21dc8`. The message is
+  `temur v0.45.1 - safer in-place .xlsx edits`.
+- `git push origin main v0.45.1`: main `4731fee..913481a`, plus the new
+  tag. The remote carries 56 tags. CI on `913481a` was in progress at
+  verification.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.1`, release id
+  466311964.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.1 section body (1069 bytes).
+- The CHANGELOG is dated 2026-12-01, the tag 2026-12-02, and the
+  release was published 2026-12-02T13:00:11Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.1`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `ad42f17c785ad7ab1c2ed8151503a1e57551f06b6320da34a98a707e22fab74c` |
+| x86_64-unknown-linux-musl | `778da5b9d96f8084037f9d1155b574f8b1a6e94846c9f286850f41d4516dc559` |
+| aarch64-unknown-linux-musl | `a71964031d03d03ed1019d2e9c50b5542bc1127d9f96c13a6983036febcc7c5b` |
+| armv7-unknown-linux-musleabihf | `72d3d1dfd0a19c073a532d437d0261b591ae3ebbdfdb98041f81c26e22e4ce52` |
+| SHA256SUMS (428 bytes) | `115d828232f99ceb9ea5cb23bae3580076e06601896892262ae426ba5a704b6d` |
+
+### What this release does NOT establish
+
+- No score claim: no measurement ran for this release.
+- The eval figure is one run on CPU.
+- The five T76 follow-ups are fixed. Still queued (ROADMAP T76): text
+  edit truncates the file before it writes.
+- grep and edit still read a whole file with no size bound; both stay
+  queued.
+- No dogfood or soak of the published v0.45.1 asset has run yet. ARM
+  is verified at build level only.
