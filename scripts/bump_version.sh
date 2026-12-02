@@ -48,6 +48,12 @@ LEFT=$(grep -cE "$PIN_RE" README.md || true)
 if grep -q "v$OLD_RE" README.md; then
     echo "left as is (not pin lines; records keep their version):"
     grep -n "v$OLD_RE" README.md | sed 's/^/  README.md:/'
+    # A reworded size sentence is not caught by PIN_RE: warn about any
+    # line still naming v$OLD beside the size sentence's words. Warning
+    # only; the line is not rewritten and the exit status is unchanged.
+    grep -nE "v$OLD_RE" README.md | grep -E 'binaries|bytes on' | cut -d: -f1 | while read -r n; do
+        echo "WARNING: README.md:$n names v$OLD beside size wording but is not a pin line; if it is the size sentence, update it by hand" >&2
+    done
 fi
 
 git --no-pager diff --stat
