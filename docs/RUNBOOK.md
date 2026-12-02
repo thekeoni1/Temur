@@ -18163,3 +18163,147 @@ The operator's word, "push", was typed in the cut session.
   queued.
 - No dogfood or soak of the published v0.45.1 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.2 ship record
+
+2026-12-02. **Safe writes and size bounds, shipped at tag `v0.45.2`.** A
+PATCH release: the text-write and size-bound items queued under ROADMAP
+T76, T75 and T64, and their tests. The range is `349fe8c..845952a`, 5
+commits: the edit, write, grep and .xls changes with their tests
+(`0f331e7`), the test-message and compact-prompt tests (`2d2a355`), the
+bump script warning (`9d142a2`), the docs (`c6a8f69`), and the bump with
+its release text `845952a`. Main was fast-forwarded to them and they
+were pushed together with the tag. The branch itself was not pushed. 17
+files changed, 1265 insertions and 286 deletions.
+
+- **No dependency change:** `emend` stays pinned `=0.1.2`; Cargo.lock
+  changed only temur's own version.
+
+The CHANGELOG's v0.45.2 items ship as written in `845952a`:
+
+- edit and write no longer truncate a text file when a write fails.
+  The new content goes to a temporary file beside the target and is
+  renamed over it, so a failed write leaves the file as it was, and the
+  error says the file is unchanged.
+- A file with more than one hard link, another owner or group, or
+  extended attributes or ACLs, and a writable file in a directory the
+  user cannot write to, are rewritten in place from a complete temporary
+  copy instead (kept in the system temp directory for an unwritable
+  directory). Known limit: that rewrite is not atomic. If it fails twice
+  the file may be incomplete; the error names where the complete new
+  content was kept, and the old content is not kept.
+- edit and write refuse a file the user cannot write, even in a
+  directory the user can write to. edit on an `.xlsx` did not: it
+  replaced a read-only workbook.
+- edit on an `.xlsx` now works in a directory the user cannot write to,
+  and keeps the workbook's extended attributes and ACLs.
+- write refuses a symlink whose target does not exist, for every file
+  type, instead of creating the target. A new file whose write fails is
+  removed again.
+- edit refuses a text file over 4 MiB, and an edit whose result would be
+  over 4 MiB, before reading or building it.
+- grep skips text files over 32 MiB without reading them and says how
+  many it skipped.
+- read and grep refuse an `.xls` over 8 MiB. Known limit: this bounds
+  an ordinary file only; a small `.xls` whose cells sit far apart can
+  still demand a large layout in memory.
+- Known limit: a FIFO or a device is still written directly by edit and
+  write, as before, with no temporary copy.
+- Known limit: a replaced file gets the SELinux label (`security.*`
+  attributes) a new file in its directory gets; those labels are not
+  compared or copied.
+
+### Measurement
+
+None. This release had no GPU measurement, and no score claim is made.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 50m42s.
+
+The eval ran on a copy of the staged asset named `temur`, with the
+read-back test binary from the gate build beside it in `deps/`; the
+preflight was dry-run first. `scripts/serve.sh stop` stopped the
+server gracefully after the eval.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.1 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,993,068 | 8.99 | 8,972,876 | +20,192 | 1,006,932 under |
+| x86_64 | 10,604,072 | 10.60 | 10,585,288 | +18,784 | 604,072 over |
+| aarch64 | 8,588,672 | 8.59 | 8,574,048 | +14,624 | 1,411,328 under |
+| armv7 | 8,334,440 | 8.33 | 8,317,656 | +16,784 | 1,665,560 under |
+
+The README gives exact sizes: 8,993,068 bytes on i686 and 10,604,072
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 6,932 bytes under 9,000,000; ROADMAP
+T76 asks for a size plan before the next milestone.
+
+### Gates
+
+Logs are in `~/v050-logs/C/` and `~/v050-logs/P/`. The report is
+`~/v050-report.md`.
+
+- `scripts/bump_version.sh 0.45.2` changed the four pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and the six
+  README pin lines. Nothing was reverted.
+- `release.sh` at `845952a`, in a pty, exited 0.
+  check.sh ran on both paths, with 51 test-result lines summing to
+  3,319 passed and 0 failed. The leak grep was clean and 4/4 artifacts
+  were gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The final `release.sh` at the tag exited 0, again 3,319 passed and 0
+  failed. Its `SHA256SUMS` is byte-identical to the gate's (sha256
+  `51ce5370...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push", was typed in the cut session.
+
+- Annotated tag `v0.45.2` points at `845952a`, tag object
+  `8291f55a255669739c55319f4d411fa95c0253b2`. The message is
+  `temur v0.45.2 - safe writes and size bounds`.
+- `git push origin main v0.45.2`: main `349fe8c..845952a`, plus the new
+  tag. The remote carries 57 tags. CI on `845952a` was in progress at
+  verification.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.2`, release id
+  466872477.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.2 section body (1832 bytes).
+- The CHANGELOG is dated 2026-12-02, the tag 2026-12-02, and the
+  release was published 2026-12-02T20:48:13Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.2`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `57a05e7dd01b54f4e5c63dd03862d1303f1221db834349fc2c6249e724aac31d` |
+| x86_64-unknown-linux-musl | `95b54aaafb02d2c8fb7f8191f44b04d0e56cc2c0decd7c9e53990256eb68886e` |
+| aarch64-unknown-linux-musl | `092965c7abe4945627da652ea82383fe4d3eff850023b126725104e8688b133e` |
+| armv7-unknown-linux-musleabihf | `c1b0c446d1f256ca28d4b23ce4457578804e428d3c51b8b54956e8781b54922c` |
+| SHA256SUMS (428 bytes) | `51ce5370e44aa98a5b240324adb086f459a7ad9bacb718b1694b9beb19957d43` |
+
+### What this release does NOT establish
+
+- No score claim: no measurement ran for this release.
+- The eval figure is one run on CPU.
+- Text writes are atomic only where the file is replaced by rename. A
+  hard-linked, other-owner, extended-attribute or ACL file, and a file
+  in a directory the user cannot write to, are rewritten in place; that
+  rewrite is not atomic and can leave the file incomplete if it fails
+  twice. A FIFO or device is written directly.
+- The 8 MiB `.xls` bound does not bound the layout a small `.xls` can
+  demand; a pre-scan stays queued (ROADMAP T76).
+- No dogfood or soak of the published v0.45.2 asset has run yet. ARM
+  is verified at build level only.
