@@ -5445,8 +5445,12 @@ fn xlsx_edit_refusals_are_exact_and_write_nothing() {
     let bad = dir.path().join("bad.xlsx");
     std::fs::write(&bad, b"not a zip at all").unwrap();
     let err = xlsx_edit(&mut ctx, &bad, "a", "b").unwrap_err().to_string();
-    assert!(err.contains(&format!("{}: temur cannot edit this workbook in place (", bad.to_str().unwrap())), "{err}");
-    assert!(err.ends_with("); read shows its text; write replaces the whole workbook with one built from your content."), "{err}");
+    // v048: the whole message. The reason is spreadsheet_error's own
+    // sentence (office.rs), whatever calamine or zip reported.
+    assert_eq!(
+        err,
+        format!("{}: temur cannot edit this workbook in place (temur could not read this workbook: it is malformed or not a spreadsheet); read shows its text; write replaces the whole workbook with one built from your content.", bad.to_str().unwrap())
+    );
     // docx and pdf keep today's refusal.
     for ext in ["docx", "pdf"] {
         let d = dir.path().join(format!("x.{ext}"));
@@ -5725,4 +5729,143 @@ fn xlsx_edit_through_links_keeps_links_and_mode() {
     assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
     let leftovers: Vec<_> = std::fs::read_dir(dir.path()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains("temur-edit")).collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+// ------------------------------------------------- v048: xlsx edit follow-ups
+
+/// A one-sheet workbook named Sheet1 whose `<sheetData>` is `rows` (inline
+/// strings and numbers only; no styles or shared strings).
+fn one_sheet_xlsx(path: &std::path::Path, rows: &str) {
+    let sheet = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#);
+    let entries: [(&str, &str); 5] = [
+        ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#),
+        ("_rels/.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ("xl/workbook.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ("xl/worksheets/sheet1.xml", &sheet),
+    ];
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, xml) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, xml.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+fn inline(r: &str, t: &str) -> String {
+    format!(r#"<c r="{r}" t="inlineStr"><is><t>{t}</t></is></c>"#)
+}
+
+/// v048: a boolean cell given anything but true or false becomes text,
+/// never a number.
+#[test]
+fn xlsx_edit_a_boolean_cell_takes_only_true_or_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let before = sheet_cells(&entry_text(&p, "xl/worksheets/sheet2.xml"));
+    let mut ctx = ctx_in(dir.path());
+    let out = xlsx_edit(&mut ctx, &p, "Reviewed,false", "Reviewed,1").unwrap();
+    assert!(out.output.contains("1 cell(s) changed (Notes!B2)"), "{}", out.output);
+    let after = sheet_cells(&entry_text(&p, "xl/worksheets/sheet2.xml"));
+    assert_eq!(before.len(), after.len());
+    let b2 = after.iter().find(|c| c.starts_with(r#"<c r="B2""#)).unwrap();
+    assert_eq!(b2, r#"<c r="B2" t="inlineStr"><is><t xml:space="preserve">1</t></is>"#);
+    assert!(read_body(&mut ctx, &p).contains("Reviewed,1\n"));
+}
+
+/// v048: a sheet whose first cell is C4 (row and column offsets both
+/// non-zero) maps the text back to the right cells, and its view is
+/// read's text.
+#[test]
+fn xlsx_edit_a_sheet_that_starts_at_c4() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("offset.xlsx");
+    let rows = format!(
+        r#"<row r="4">{}{}</row><row r="5">{}<c r="D5"><v>1200</v></c></row><row r="7">{}<c r="E7"><v>9</v></c></row>"#,
+        inline("C4", "Item"),
+        inline("D4", "Cost"),
+        inline("C5", "Rent"),
+        inline("C7", "Staff")
+    );
+    one_sheet_xlsx(&p, &rows);
+    let mut ctx = ctx_in(dir.path());
+    let body = read_body(&mut ctx, &p);
+    assert_eq!(body.trim_end_matches('\n'), "== Sheet: Sheet1 ==\nItem,Cost\nRent,1200\n\nStaff,,9");
+    let before = sheet_cells(&entry_text(&p, "xl/worksheets/sheet1.xml"));
+    // The whole read body as oldString matches exactly once (view == read).
+    let whole = body.trim_end_matches('\n');
+    let out = xlsx_edit(&mut ctx, &p, whole, &whole.replace("Rent,1200", "Rent,1300")).unwrap();
+    assert!(out.output.contains("1 cell(s) changed (Sheet1!D5)"), "{}", out.output);
+    let out = xlsx_edit(&mut ctx, &p, "Staff,,9", "Staff,,10").unwrap();
+    assert!(out.output.contains("1 cell(s) changed (Sheet1!E7)"), "{}", out.output);
+    let after = sheet_cells(&entry_text(&p, "xl/worksheets/sheet1.xml"));
+    assert_eq!(before.len(), after.len());
+    for (b, a) in before.iter().zip(&after) {
+        if b.starts_with(r#"<c r="D5""#) {
+            assert_eq!(a, r#"<c r="D5"><v>1300</v>"#);
+        } else if b.starts_with(r#"<c r="E7""#) {
+            assert_eq!(a, r#"<c r="E7"><v>10</v>"#);
+        } else {
+            assert_eq!(a, b);
+        }
+    }
+}
+
+/// v048: a workbook whose view would need more than the 64 MiB memory
+/// estimate is refused before it is laid out (300 rows of A and XFD: 300 x
+/// 16,384 empty slots x 16 bytes = 75 MiB counted, a few KB of XML), and
+/// nothing is written. read still shows it.
+#[test]
+fn xlsx_edit_refuses_a_workbook_over_the_memory_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("wide.xlsx");
+    let rows: String = (1..=300u32).map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>1</v></c><c r="XFD{r}"><v>2</v></c></row>"#)).collect();
+    one_sheet_xlsx(&p, &rows);
+    let original = std::fs::read(&p).unwrap();
+    let mut ctx = ctx_in(dir.path());
+    let err = xlsx_edit(&mut ctx, &p, "1,", "3,").unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!("{}: temur cannot edit this workbook in place (it is over the 64 MiB memory limit for an in-place edit); read shows its text; write replaces the whole workbook with one built from your content.", p.display())
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    let reg = Registry::standard();
+    assert!(run(&reg, &mut ctx, "read", json!({"filePath": p.to_str().unwrap(), "limit": 2})).is_ok());
+}
+
+/// v048: a temporary file of the name an edit would use is skipped and
+/// left as it was; when all 16 names are taken the edit is refused, writes
+/// nothing and removes none of them.
+#[test]
+fn xlsx_edit_never_removes_a_temp_file_it_did_not_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let pid = std::process::id();
+    let name = |n: u32| dir.path().join(format!(".plan.xlsx.temur-edit-{pid}-{n}.tmp"));
+    std::fs::write(name(0), b"not ours").unwrap();
+    let mut ctx = ctx_in(dir.path());
+    xlsx_edit(&mut ctx, &p, "Marketing,3800", "Marketing,4200").unwrap();
+    assert!(read_body(&mut ctx, &p).contains("Marketing,4200\n"));
+    assert_eq!(std::fs::read(name(0)).unwrap(), b"not ours");
+    assert!(!name(1).exists());
+    for n in 1..16 {
+        std::fs::write(name(n), b"not ours").unwrap();
+    }
+    let original = std::fs::read(&p).unwrap();
+    let err = xlsx_edit(&mut ctx, &p, "Marketing,4200", "Marketing,4300").unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!("{}: temur cannot edit this workbook in place (could not create a temporary file beside it: .plan.xlsx.temur-edit-{pid}-15.tmp already exists); read shows its text; write replaces the whole workbook with one built from your content.", p.display())
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    for n in 0..16 {
+        assert_eq!(std::fs::read(name(n)).unwrap(), b"not ours", "{n}");
+    }
 }

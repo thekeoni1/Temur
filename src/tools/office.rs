@@ -427,8 +427,84 @@ pub(crate) struct ViewSheet {
     pub rows: Vec<Vec<(String, ViewKind)>>,
 }
 
-/// v047: the most text an in-place edit renders, in bytes (u64).
-pub(crate) const MAX_EDIT_VIEW_BYTES: u64 = MAX_UNZIPPED_BYTES;
+/// v048: the most memory an in-place edit's view may need, as counted by
+/// [`EditBudget`] (u64). Replaces v047's count of rendered text, which it
+/// covers: every item below is counted at no less than what it renders.
+pub(crate) const MAX_EDIT_VIEW_MEMORY: u64 = 64 * 1024 * 1024;
+
+/// v048: fixed costs, the i686 sizes (measured: a collected
+/// `(u32, u32, calamine::Data)` is 24 bytes, a `Vec` or `String` header 12,
+/// a `(String, ViewKind)` field 16), so a workbook is accepted or refused
+/// the same on every target. x86_64 really uses up to twice as much, in a
+/// 64-bit address space.
+pub(crate) const COST_CELL: u64 = 24;
+pub(crate) const COST_HEADER: u64 = 12;
+pub(crate) const COST_SLOT: u64 = 16;
+/// A heap allocation's overhead, a conservative stand-in for the
+/// allocator's own.
+pub(crate) const COST_ALLOC: u64 = 16;
+/// The longest text [`cell_text`] prints for a cell that holds no string:
+/// an f64 by Display is at most 326 bytes (the smallest subnormal), an i64
+/// 20, a date, bool or error a few dozen.
+const MAX_SCALAR_TEXT: u64 = 400;
+
+/// v048: a running count of an in-place edit's memory against
+/// [`MAX_EDIT_VIEW_MEMORY`]. Every `take` is called BEFORE the allocation
+/// it pays for, so an over-limit workbook is refused before it allocates.
+pub(crate) struct EditBudget {
+    used: u64,
+    limit: u64,
+}
+
+impl EditBudget {
+    pub(crate) fn new() -> Self {
+        Self::with_limit(MAX_EDIT_VIEW_MEMORY)
+    }
+
+    pub(crate) fn with_limit(limit: u64) -> Self {
+        EditBudget { used: 0, limit }
+    }
+
+    /// True when `cost` more would still be within the limit; takes nothing.
+    pub(crate) fn room(&self, cost: u64) -> bool {
+        self.used.saturating_add(cost) <= self.limit
+    }
+
+    /// Adds `cost`; false once the total is over the limit.
+    pub(crate) fn take(&mut self, cost: u64) -> bool {
+        self.used = self.used.saturating_add(cost);
+        self.used <= self.limit
+    }
+}
+
+/// v048: the reason an over-limit view is refused with.
+pub(crate) fn over_edit_memory() -> ToolError {
+    ToolError::failed(format!(
+        "it is over the {} MiB memory limit for an in-place edit",
+        MAX_EDIT_VIEW_MEMORY / (1024 * 1024)
+    ))
+}
+
+/// v048: the heap bytes a streamed cell's value holds as a string (0 for
+/// the others), known before the value is cloned.
+fn ref_heap_len(v: &calamine::DataRef<'_>) -> u64 {
+    use calamine::DataRef;
+    match v {
+        DataRef::String(s) | DataRef::DateTimeIso(s) | DataRef::DurationIso(s) => s.len() as u64,
+        DataRef::SharedString(s) => s.len() as u64,
+        _ => 0,
+    }
+}
+
+/// v048: the same for a collected value, known before [`cell_text`] copies
+/// it.
+fn data_heap_len(v: &calamine::Data) -> u64 {
+    use calamine::Data;
+    match v {
+        Data::String(s) | Data::DateTimeIso(s) | Data::DurationIso(s) => s.len() as u64,
+        _ => 0,
+    }
+}
 
 /// v047: the whole of an .xlsx as read shows it, kept as cells so an edit
 /// of that text can be mapped back to cell references.
@@ -440,8 +516,10 @@ pub(crate) const MAX_EDIT_VIEW_BYTES: u64 = MAX_UNZIPPED_BYTES;
 /// [`cell_text`]'s. [`render_view`] turns the result back into read's
 /// text, and a test holds the two byte-equal. Unlike read there is no
 /// window: the whole workbook is laid out, bounded by read's input and
-/// part caps, [`MAX_SHEET_CELLS`] per sheet and [`MAX_EDIT_VIEW_BYTES`] of
-/// rendered text.
+/// part caps, [`MAX_SHEET_CELLS`] per sheet and the memory count of
+/// [`EditBudget`]: each collected cell, each row, each field slot (the
+/// empty ones between cells too) and each field's text, counted
+/// cumulatively and before it is allocated.
 pub(crate) fn xlsx_edit_view(path: &Path) -> Result<Vec<ViewSheet>, ToolError> {
     use calamine::{open_workbook_auto, Data, DataType, Reader, Sheets};
     let meta = std::fs::metadata(path).map_err(|e| ToolError::failed(e.to_string()))?;
@@ -457,8 +535,11 @@ pub(crate) fn xlsx_edit_view(path: &Path) -> Result<Vec<ViewSheet>, ToolError> {
         return Err(ToolError::failed("it is not an .xlsx workbook"));
     };
     let mut sheets = Vec::new();
-    let mut bytes: u64 = 0;
+    let mut budget = EditBudget::new();
     for name in x.sheet_names().to_vec() {
+        if !budget.take(name.len() as u64 + 16) {
+            return Err(over_edit_memory());
+        }
         let mut reader = x
             .worksheet_cells_reader(&name)
             .map_err(|e| spreadsheet_error(&e.to_string()))?;
@@ -483,12 +564,17 @@ pub(crate) fn xlsx_edit_view(path: &Path) -> Result<Vec<ViewSheet>, ToolError> {
                     "sheet {name} has more than {MAX_SHEET_CELLS} cells"
                 )));
             }
+            // Before the clone: a shared string is copied out per cell.
+            let heap = ref_heap_len(cell.get_value());
+            let cost = COST_CELL + if heap > 0 { heap + COST_ALLOC } else { 0 };
+            if !budget.take(cost) {
+                return Err(over_edit_memory());
+            }
             min_col = min_col.min(col);
             last_rel = last_rel.max(rel);
             cells.push((row, col, Data::from(cell.get_value().clone())));
         }
         drop(reader);
-        bytes += name.len() as u64 + 16;
         let mut rows = Vec::new();
         if let Some(first) = origin {
             cells.sort_unstable_by_key(|&(r, c, _)| (r, c));
@@ -498,12 +584,23 @@ pub(crate) fn xlsx_edit_view(path: &Path) -> Result<Vec<ViewSheet>, ToolError> {
                 while i < cells.len() && cells[i].0 < row {
                     i += 1;
                 }
+                // Before the row is pushed.
+                if !budget.take(COST_HEADER) {
+                    return Err(over_edit_memory());
+                }
                 let mut fields: Vec<(String, ViewKind)> = Vec::new();
                 while i < cells.len() && cells[i].0 == row {
-                    let at = (cells[i].1 - min_col) as usize;
-                    if fields.len() <= at {
-                        fields.resize(at + 1, (String::new(), ViewKind::Plain));
+                    let at = u64::from(cells[i].1 - min_col);
+                    let have = fields.len() as u64;
+                    if have <= at {
+                        // Before the resize: every slot it adds, gaps too.
+                        let first = if have == 0 { COST_ALLOC } else { 0 };
+                        if !budget.take((at + 1 - have) * COST_SLOT + first) {
+                            return Err(over_edit_memory());
+                        }
+                        fields.resize(at as usize + 1, (String::new(), ViewKind::Plain));
                     }
+                    let at = at as usize;
                     let kind = match &cells[i].2 {
                         Data::Bool(_) => ViewKind::Bool,
                         Data::DateTime(_) | Data::DateTimeIso(_) | Data::DurationIso(_) => {
@@ -511,20 +608,25 @@ pub(crate) fn xlsx_edit_view(path: &Path) -> Result<Vec<ViewSheet>, ToolError> {
                         }
                         _ => ViewKind::Plain,
                     };
+                    // Before cell_text: a string is counted at its length;
+                    // any other value needs room for the longest text it
+                    // can print, and is counted at its real length after.
+                    let heap = data_heap_len(&cells[i].2);
+                    if heap > 0 && !budget.take(heap + COST_ALLOC) {
+                        return Err(over_edit_memory());
+                    }
+                    if heap == 0 && !budget.room(MAX_SCALAR_TEXT + COST_ALLOC) {
+                        return Err(over_edit_memory());
+                    }
                     let text = cell_text(&cells[i].2);
-                    bytes += text.len() as u64 + 3;
+                    if heap == 0 && !text.is_empty() && !budget.take(text.len() as u64 + COST_ALLOC) {
+                        return Err(over_edit_memory());
+                    }
                     fields[at] = (text, kind);
                     i += 1;
                 }
                 while fields.last().map(|c| c.0.is_empty()).unwrap_or(false) {
                     fields.pop();
-                }
-                bytes += 1;
-                if bytes > MAX_EDIT_VIEW_BYTES {
-                    return Err(ToolError::failed(format!(
-                        "its text is over the {} MiB limit for an in-place edit",
-                        MAX_EDIT_VIEW_BYTES / (1024 * 1024)
-                    )));
                 }
                 rows.push(fields);
             }
@@ -1947,4 +2049,75 @@ pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolErro
     doc.save(path)
         .map_err(|e| ToolError::failed(format!("temur could not write this PDF: {e}")))?;
     Ok(replaced)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// v048: the edit view renders read's text byte for byte, for every
+    /// .xlsx under tests/fixtures/office (listed, so a new fixture is
+    /// covered without editing this test). A workbook read refuses, the
+    /// edit view refuses too.
+    #[test]
+    fn edit_view_equals_read_for_every_fixture_workbook() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/office");
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".xlsx"))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["declared-huge.xlsx", "far-corner.xlsx", "oversized-part.xlsx", "sample-timesheet.xlsx"]
+        );
+        for name in &names {
+            let p = dir.join(name);
+            match (spreadsheet(&p, 0, u64::MAX), xlsx_edit_view(&p)) {
+                (Ok((text, complete)), Ok(view)) => {
+                    assert!(complete, "{name}");
+                    assert_eq!(render_view(&view), text, "{name}");
+                }
+                (Err(_), Err(_)) => assert_eq!(name, "oversized-part.xlsx"),
+                (r, v) => panic!("{name}: read ok {}, view ok {}", r.is_ok(), v.is_ok()),
+            }
+        }
+    }
+
+    #[test]
+    fn edit_budget_refuses_past_its_limit() {
+        let mut b = EditBudget::with_limit(100);
+        assert!(b.room(100) && !b.room(101));
+        assert!(b.take(60));
+        assert!(b.room(40) && !b.room(41));
+        assert!(b.take(40));
+        assert!(!b.take(1));
+        assert!(!EditBudget::new().take(MAX_EDIT_VIEW_MEMORY + 1));
+        assert_eq!(
+            over_edit_memory().to_string(),
+            "it is over the 64 MiB memory limit for an in-place edit"
+        );
+    }
+
+    /// v048: the fixed costs are no smaller than the real sizes on a 32-bit
+    /// target, the one they stand for.
+    #[test]
+    fn scalar_text_is_within_its_bound() {
+        use calamine::Data;
+        for d in [Data::Float(5e-324), Data::Float(-f64::MAX), Data::Float(-1.234_567_890_123_456_7e-300), Data::Int(i64::MIN)] {
+            assert!(cell_text(&d).len() as u64 <= MAX_SCALAR_TEXT, "{d:?}");
+        }
+    }
+
+    #[cfg(target_pointer_width = "32")]
+    #[test]
+    fn edit_costs_cover_the_i686_sizes() {
+        use std::mem::size_of;
+        assert!(size_of::<(u32, u32, calamine::Data)>() as u64 <= COST_CELL);
+        assert!(size_of::<Vec<(String, ViewKind)>>() as u64 <= COST_HEADER);
+        assert!(size_of::<String>() as u64 <= COST_HEADER);
+        assert!(size_of::<(String, ViewKind)>() as u64 <= COST_SLOT);
+    }
 }

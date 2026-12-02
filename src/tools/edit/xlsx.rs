@@ -13,10 +13,13 @@
 use super::{applied_sites, already_applied_error, Params};
 use crate::tools::office::{self, ViewKind, ViewSheet};
 use crate::tools::{ToolCtx, ToolError, ToolOutput};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How many changed cells the result names before it only counts.
 const LISTED_CELLS: u64 = 20;
+
+/// How many temporary-file names an edit tries before it refuses.
+const TEMP_TRIES: u32 = 16;
 
 /// One changed cell: the sheet's index in the view, its 1-based row and
 /// column, and what it becomes.
@@ -34,9 +37,18 @@ enum NewValue {
     Text(String),
 }
 
+#[derive(Debug)]
 enum ParseError {
     Shape,
     Quote(String),
+    Memory,
+}
+
+/// Why writing the edited workbook failed: before the target was touched,
+/// or after it was truncated, with the complete edited copy kept.
+enum WriteError {
+    Untouched(String),
+    Incomplete { error: String, temp: PathBuf },
 }
 
 pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOutput, ToolError> {
@@ -68,15 +80,22 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     if applied > 0 {
         return Err(already_applied_error(applied, matches, p.replace_all));
     }
+    // Before the new text is built: its length, without building it.
+    let uses = if p.replace_all { matches } else { 1 };
+    let new_len = edited_len(text.len() as u64, uses, p.old_string.len() as u64, p.new_string.len() as u64);
+    if new_len > office::MAX_EDIT_VIEW_MEMORY {
+        return Err(cannot_edit(shown, &edited_text_over()));
+    }
     let new_text = if p.replace_all {
         text.replace(&p.old_string, &p.new_string)
     } else {
         text.replacen(&p.old_string, &p.new_string, 1)
     };
 
-    let parsed = match parse_view(&new_text) {
+    let parsed = match parse_view(&new_text, &mut office::EditBudget::new()) {
         Ok(v) => v,
         Err(ParseError::Shape) => return Err(shape_error(shown)),
+        Err(ParseError::Memory) => return Err(cannot_edit(shown, &edited_text_over())),
         Err(ParseError::Quote(sheet)) => {
             return Err(ToolError::failed(format!(
                 "{shown}: the new text has a double quote edit cannot read as CSV in sheet {sheet}; quote a value that holds a comma or a quote, and double any quote inside it."
@@ -158,7 +177,10 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     // A value edit does not ask for a recalculation by itself, and emend
     // cannot know which formulas read the changed cells.
     book.recalculate_on_open();
-    write_in_place(book, &target).map_err(|e| cannot_edit(shown, &e))?;
+    write_in_place(book, &target).map_err(|e| match e {
+        WriteError::Untouched(reason) => cannot_edit(shown, &reason),
+        WriteError::Incomplete { error, temp } => incomplete(shown, &error, &temp),
+    })?;
 
     // As a text edit: an applied edit arms write's read-first check.
     ctx.record_read(path);
@@ -189,6 +211,31 @@ fn cannot_edit(shown: &str, reason: &str) -> ToolError {
     let reason = reason.trim().trim_end_matches('.');
     ToolError::failed(format!(
         "{shown}: temur cannot edit this workbook in place ({reason}); read shows its text; write replaces the whole workbook with one built from your content."
+    ))
+}
+
+/// The edited text's length: `uses` non-overlapping occurrences of an
+/// `old`-byte string inside `text` bytes replaced by `new` bytes. The
+/// subtraction cannot underflow (the occurrences lie inside the text); the
+/// addition saturates.
+fn edited_len(text: u64, uses: u64, old: u64, new: u64) -> u64 {
+    text.saturating_sub(uses.saturating_mul(old)).saturating_add(uses.saturating_mul(new))
+}
+
+fn edited_text_over() -> String {
+    format!(
+        "the edited text is over the {} MiB memory limit for an in-place edit",
+        office::MAX_EDIT_VIEW_MEMORY / (1024 * 1024)
+    )
+}
+
+/// The target was truncated and not rewritten in full, twice: not the
+/// cannot-edit text, since read may no longer show the workbook.
+fn incomplete(shown: &str, error: &str, temp: &Path) -> ToolError {
+    ToolError::failed(format!(
+        "{shown}: writing the edited workbook failed ({}), so {shown} may be incomplete; the edited workbook is kept at {}.",
+        error.trim().trim_end_matches('.'),
+        temp.display()
     ))
 }
 
@@ -282,13 +329,20 @@ fn kind_at(sheet: &ViewSheet, row: u32, col: u32) -> ViewKind {
 /// the inverse of read's quoting (a quoted field may span lines, `""` is a
 /// quote inside one). Text before the first sheet line is a change of
 /// shape. A quote that is not CSV is refused rather than guessed at.
-fn parse_view(text: &str) -> Result<Vec<(String, Vec<Vec<String>>)>, ParseError> {
+///
+/// Everything is counted against `budget` before it is built: a sheet
+/// name plus 16, 12 per record and per field, 16 for a record's first
+/// field, and a non-empty field's text (its span) plus 16.
+fn parse_view(text: &str, budget: &mut office::EditBudget) -> Result<Vec<(String, Vec<Vec<String>>)>, ParseError> {
     let mut sheets: Vec<(String, Vec<Vec<String>>)> = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
         let line_end = rest.find('\n').unwrap_or(rest.len());
         let line = &rest[..line_end];
         if let Some(name) = line.strip_prefix("== Sheet: ").and_then(|l| l.strip_suffix(" ==")) {
+            if !budget.take(name.len() as u64 + 16) {
+                return Err(ParseError::Memory);
+            }
             sheets.push((name.to_string(), Vec::new()));
             rest = rest.get(line_end + 1..).unwrap_or("");
             continue;
@@ -296,7 +350,14 @@ fn parse_view(text: &str) -> Result<Vec<(String, Vec<Vec<String>>)>, ParseError>
         let Some(current) = sheets.last_mut() else {
             return Err(ParseError::Shape);
         };
-        let (record, used) = parse_record(rest).map_err(|()| ParseError::Quote(current.0.clone()))?;
+        let (record, used) = match parse_record(rest, budget) {
+            Ok(v) => v,
+            Err(RecordError::Quote) => return Err(ParseError::Quote(current.0.clone())),
+            Err(RecordError::Memory) => return Err(ParseError::Memory),
+        };
+        if !budget.take(office::COST_HEADER) {
+            return Err(ParseError::Memory);
+        }
         current.1.push(record);
         rest = &rest[used..];
     }
@@ -305,36 +366,33 @@ fn parse_view(text: &str) -> Result<Vec<(String, Vec<Vec<String>>)>, ParseError>
 
 /// One CSV record from the start of `s`: its fields, with trailing empty
 /// fields dropped as read drops them, and the bytes it used including its
-/// line feed.
-fn parse_record(s: &str) -> Result<(Vec<String>, usize), ()> {
+/// line feed. Each field is counted against `budget` before it is pushed.
+fn parse_record(s: &str, budget: &mut office::EditBudget) -> Result<(Vec<String>, usize), RecordError> {
     let bytes = s.as_bytes();
     let mut fields = Vec::new();
     let mut i = 0usize;
     loop {
-        let mut field = String::new();
-        if bytes.get(i) == Some(&b'"') {
+        // The field's span is found first and counted (an upper bound on
+        // its text) before the field is built.
+        let quoted = bytes.get(i) == Some(&b'"');
+        let span = if quoted {
             i += 1;
-            let mut start = i;
+            let start = i;
             loop {
                 match bytes.get(i) {
-                    None => return Err(()),
-                    Some(b'"') if bytes.get(i + 1) == Some(&b'"') => {
-                        field.push_str(&s[start..i + 1]);
-                        i += 2;
-                        start = i;
-                    }
-                    Some(b'"') => {
-                        field.push_str(&s[start..i]);
-                        i += 1;
-                        break;
-                    }
+                    None => return Err(RecordError::Quote),
+                    Some(b'"') if bytes.get(i + 1) == Some(&b'"') => i += 2,
+                    Some(b'"') => break,
                     Some(_) => i += 1,
                 }
             }
+            let span = &s[start..i];
+            i += 1;
             match bytes.get(i) {
                 None | Some(b',') | Some(b'\n') => {}
-                Some(_) => return Err(()),
+                Some(_) => return Err(RecordError::Quote),
             }
+            span
         } else {
             let start = i;
             while let Some(&b) = bytes.get(i) {
@@ -342,12 +400,18 @@ fn parse_record(s: &str) -> Result<(Vec<String>, usize), ()> {
                     break;
                 }
                 if b == b'"' {
-                    return Err(());
+                    return Err(RecordError::Quote);
                 }
                 i += 1;
             }
-            field.push_str(&s[start..i]);
+            &s[start..i]
+        };
+        let first = if fields.is_empty() { office::COST_ALLOC } else { 0 };
+        let text = if span.is_empty() { 0 } else { span.len() as u64 + office::COST_ALLOC };
+        if !budget.take(office::COST_HEADER + first + text) {
+            return Err(RecordError::Memory);
         }
+        let field = if quoted { span.replace("\"\"", "\"") } else { span.to_string() };
         fields.push(field);
         match bytes.get(i) {
             Some(b',') => i += 1,
@@ -362,6 +426,12 @@ fn parse_record(s: &str) -> Result<(Vec<String>, usize), ()> {
         fields.pop();
     }
     Ok((fields, i))
+}
+
+#[derive(Debug)]
+enum RecordError {
+    Quote,
+    Memory,
 }
 
 /// The changed cells, or `Err` for a change of shape: other sheet names
@@ -400,15 +470,20 @@ fn diff(view: &[ViewSheet], parsed: &[(String, Vec<Vec<String>>)]) -> Result<Vec
     Ok(changes)
 }
 
-/// What a changed field becomes: empty clears the cell; `true`/`false` in
-/// a boolean cell stays a boolean; a number that read would print back
-/// exactly as typed is a number; anything else is text.
+/// What a changed field becomes: empty clears the cell; in a boolean
+/// cell `true`/`false` stays a boolean and anything else is text; a number
+/// that read would print back exactly as typed is a number; anything else
+/// is text.
 fn new_value(text: &str, kind: ViewKind) -> NewValue {
     if text.is_empty() {
         return NewValue::Clear;
     }
-    if kind == ViewKind::Bool && (text == "true" || text == "false") {
-        return NewValue::Boolean(text == "true");
+    if kind == ViewKind::Bool {
+        return match text {
+            "true" => NewValue::Boolean(true),
+            "false" => NewValue::Boolean(false),
+            _ => NewValue::Text(text.to_string()),
+        };
     }
     if let Ok(f) = text.parse::<f64>() {
         if f.is_finite() && office::number_text(f) == text {
@@ -419,51 +494,148 @@ fn new_value(text: &str, kind: ViewKind) -> NewValue {
 }
 
 /// Writes the edited workbook over `target`: into a temporary file in the
-/// same directory with the original's permissions, then renamed over it,
-/// so a failed write leaves the original as it was. A file with more than
-/// one hard link is written through instead (truncated and rewritten from
-/// the temporary), as a text edit's `std::fs::write` does, so every name
-/// sees the change.
+/// same directory, created by this call with mode 0600, then given the
+/// original's permissions and renamed over it, so a failed write leaves the
+/// original as it was. A file with more than one hard link, or whose owner
+/// or group differs from what a new file here gets, is written through
+/// instead (rewritten in place from the temporary, as a text edit's
+/// `std::fs::write` does), so every name sees the change and the owner is
+/// kept. Only a temporary file this call created is ever removed.
 fn write_in_place<R: std::io::Read + std::io::Seek>(
     book: emend::package::Package<R>,
     target: &Path,
-) -> Result<(), String> {
-    use std::io::Write;
-    let meta = std::fs::metadata(target).map_err(|e| e.to_string())?;
-    let dir = target.parent().ok_or("the file has no directory")?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.temur-edit-{}.tmp", std::process::id()));
-    let result = (|| -> Result<(), String> {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| e.to_string())?;
-        let mut out = std::io::BufWriter::new(file);
-        book.write_to(&mut out).map_err(|e| e.to_string())?;
-        let file = out.into_inner().map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        std::fs::set_permissions(&tmp, meta.permissions()).map_err(|e| e.to_string())?;
-        if hard_links(&meta) > 1 {
-            let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(target)
-                .map_err(|e| e.to_string())?;
-            f.write_all(&bytes).map_err(|e| e.to_string())?;
-            f.sync_all().map_err(|e| e.to_string())?;
-            std::fs::remove_file(&tmp).map_err(|e| e.to_string())?;
-        } else {
-            std::fs::rename(&tmp, target).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    })();
-    if result.is_err() {
+) -> Result<(), WriteError> {
+    let meta = std::fs::metadata(target).map_err(|e| WriteError::Untouched(e.to_string()))?;
+    let dir = target.parent().ok_or_else(|| WriteError::Untouched("the file has no directory".into()))?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let (tmp, file) = create_temp(dir, &name).map_err(WriteError::Untouched)?;
+    let result = place(book, file, &tmp, target, &meta);
+    if let Err(WriteError::Untouched(_)) = result {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// A new temporary file beside the workbook, never one that was there:
+/// `.{name}.temur-edit-{pid}-{n}.tmp` for n below [`TEMP_TRIES`], the next
+/// n on AlreadyExists, mode 0600 on unix.
+fn create_temp(dir: &Path, name: &str) -> Result<(PathBuf, std::fs::File), String> {
+    let pid = std::process::id();
+    let mut last = String::new();
+    for n in 0..TEMP_TRIES {
+        last = format!(".{name}.temur-edit-{pid}-{n}.tmp");
+        let tmp = dir.join(&last);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&tmp) {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("could not create a temporary file beside it: {last} already exists"))
+}
+
+/// The temporary filled, then renamed over the target or written through.
+fn place<R: std::io::Read + std::io::Seek>(
+    book: emend::package::Package<R>,
+    file: std::fs::File,
+    tmp: &Path,
+    target: &Path,
+    meta: &std::fs::Metadata,
+) -> Result<(), WriteError> {
+    let untouched = |e: std::io::Error| WriteError::Untouched(e.to_string());
+    let mut out = std::io::BufWriter::new(file);
+    book.write_to(&mut out).map_err(|e| WriteError::Untouched(e.to_string()))?;
+    let file = out.into_inner().map_err(|e| WriteError::Untouched(e.to_string()))?;
+    file.sync_all().map_err(untouched)?;
+    let tmp_meta = file.metadata().map_err(untouched)?;
+    drop(file);
+    if needs_write_through(hard_links(meta), owner(meta), owner(&tmp_meta)) {
+        let mut source = std::fs::File::open(tmp).map_err(untouched)?;
+        let mut open = || std::fs::OpenOptions::new().write(true).truncate(true).open(target);
+        let finish = |f: &mut std::fs::File| f.sync_all();
+        return match write_through(&mut source, tmp_meta.len(), &mut open, &finish) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(tmp);
+                Ok(())
+            }
+            Err(Through::NotOpened(e)) => Err(WriteError::Untouched(e)),
+            Err(Through::Failed(error)) => Err(WriteError::Incomplete { error, temp: tmp.to_path_buf() }),
+        };
+    }
+    std::fs::set_permissions(tmp, meta.permissions()).map_err(untouched)?;
+    std::fs::rename(tmp, target).map_err(untouched)
+}
+
+/// A rename gives the file a new inode with the editing user's owner and
+/// group; writing through keeps the inode. So a file with more than one
+/// hard link, or with another owner or group than a new file here gets,
+/// is written through.
+fn needs_write_through(links: u64, target_ids: (u32, u32), new_ids: (u32, u32)) -> bool {
+    links > 1 || target_ids != new_ids
+}
+
+#[derive(Debug)]
+enum Through {
+    /// The target could not be opened; nothing was truncated.
+    NotOpened(String),
+    /// Opened (so truncated) and not written in full, twice.
+    Failed(String),
+}
+
+/// Copies `len` bytes of `source` into the target `open` truncates and
+/// opens, then `finish`es it. A failure after the open is retried once from
+/// the start of `source` (the restore); the caller keeps `source` until
+/// this returns Ok.
+fn write_through<S, W>(
+    source: &mut S,
+    len: u64,
+    open: &mut dyn FnMut() -> std::io::Result<W>,
+    finish: &dyn Fn(&mut W) -> std::io::Result<()>,
+) -> Result<(), Through>
+where
+    S: std::io::Read + std::io::Seek,
+    W: std::io::Write,
+{
+    let mut last = String::new();
+    for attempt in 0..2u32 {
+        let mut w = match open() {
+            Ok(w) => w,
+            Err(e) if attempt == 0 => return Err(Through::NotOpened(e.to_string())),
+            Err(e) => return Err(Through::Failed(e.to_string())),
+        };
+        let pass = (|| -> std::io::Result<()> {
+            source.seek(std::io::SeekFrom::Start(0))?;
+            let copied = std::io::copy(source, &mut w)?;
+            if copied != len {
+                return Err(std::io::Error::other(format!("wrote {copied} of {len} bytes")));
+            }
+            w.flush()?;
+            finish(&mut w)
+        })();
+        match pass {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(Through::Failed(last))
+}
+
+#[cfg(unix)]
+fn owner(meta: &std::fs::Metadata) -> (u32, u32) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.uid(), meta.gid())
+}
+
+#[cfg(not(unix))]
+fn owner(_meta: &std::fs::Metadata) -> (u32, u32) {
+    (0, 0)
 }
 
 #[cfg(unix)]
@@ -483,19 +655,20 @@ mod tests {
 
     #[test]
     fn records_parse_as_read_quotes_them() {
-        let (f, n) = parse_record("a,\"b,c\",\"say \"\"hi\"\"\"\nnext").unwrap();
+        let b = &mut office::EditBudget::new();
+        let (f, n) = parse_record("a,\"b,c\",\"say \"\"hi\"\"\"\nnext", b).unwrap();
         assert_eq!(f, vec!["a", "b,c", "say \"hi\""]);
         assert_eq!(n, 21);
-        let (f, _) = parse_record("\"two\nlines\",x\n").unwrap();
+        let (f, _) = parse_record("\"two\nlines\",x\n", b).unwrap();
         assert_eq!(f, vec!["two\nlines", "x"]);
-        let (f, n) = parse_record("\n").unwrap();
+        let (f, n) = parse_record("\n", b).unwrap();
         assert!(f.is_empty());
         assert_eq!(n, 1);
-        let (f, _) = parse_record("a,,\n").unwrap();
+        let (f, _) = parse_record("a,,\n", b).unwrap();
         assert_eq!(f, vec!["a"]);
-        assert!(parse_record("a\"b\n").is_err());
-        assert!(parse_record("\"open\n").is_err());
-        assert!(parse_record("\"x\"y\n").is_err());
+        assert!(parse_record("a\"b\n", b).is_err());
+        assert!(parse_record("\"open\n", b).is_err());
+        assert!(parse_record("\"x\"y\n", b).is_err());
     }
 
     #[test]
@@ -521,5 +694,137 @@ mod tests {
         assert!(matches!(new_value("true", ViewKind::Bool), NewValue::Boolean(true)));
         assert!(matches!(new_value("true", ViewKind::Plain), NewValue::Text(_)));
         assert!(matches!(new_value("", ViewKind::Plain), NewValue::Clear));
+        // v048: a boolean cell takes only true or false; the rest is text.
+        assert!(matches!(new_value("false", ViewKind::Bool), NewValue::Boolean(false)));
+        assert!(matches!(new_value("1", ViewKind::Bool), NewValue::Text(t) if t == "1"));
+        assert!(matches!(new_value("0", ViewKind::Bool), NewValue::Text(t) if t == "0"));
+        assert!(matches!(new_value("TRUE", ViewKind::Bool), NewValue::Text(t) if t == "TRUE"));
+        assert!(matches!(new_value("", ViewKind::Bool), NewValue::Clear));
+        assert!(matches!(new_value("1", ViewKind::Plain), NewValue::Number(f) if f == 1.0));
+    }
+
+    /// v048: the edited length without building the text, both ways.
+    #[test]
+    fn edited_length_never_underflows() {
+        assert_eq!(edited_len(100, 1, 10, 4), 94);
+        assert_eq!(edited_len(100, 3, 10, 30), 160);
+        assert_eq!(edited_len(100, 10, 10, 0), 0);
+        assert_eq!(edited_len(10, u64::MAX, 1, 2), u64::MAX);
+        assert!(edited_len(64 * 1024 * 1024, 1_000_000, 1, 100) > office::MAX_EDIT_VIEW_MEMORY);
+    }
+
+    /// v048: the parse budget stops before a field or record is kept.
+    #[test]
+    fn parse_view_stops_at_its_budget() {
+        let text = "== Sheet: S ==\na,b\nc,d\n";
+        assert!(parse_view(text, &mut office::EditBudget::new()).is_ok());
+        // Sheet name 1 + 16, then 2 records x (2 fields x 12 + alloc 16 +
+        // texts 2 x 17 + header 12) = 17 + 172 = 189.
+        assert!(parse_view(text, &mut office::EditBudget::with_limit(189)).is_ok());
+        assert!(matches!(parse_view(text, &mut office::EditBudget::with_limit(188)), Err(ParseError::Memory)));
+        // A quoted field is counted by its span before it is built.
+        let quoted = "== Sheet: S ==\n\"a\"\"b\"\n";
+        let sheets = parse_view(quoted, &mut office::EditBudget::new()).unwrap();
+        assert_eq!(sheets[0].1, vec![vec!["a\"b".to_string()]]);
+        // 17 + (12 + 16 + 4 + 16 + 12) = 77.
+        assert!(parse_view(quoted, &mut office::EditBudget::with_limit(77)).is_ok());
+        assert!(parse_view(quoted, &mut office::EditBudget::with_limit(76)).is_err());
+        assert!(matches!(parse_view(text, &mut office::EditBudget::with_limit(10)), Err(ParseError::Memory)));
+    }
+
+    #[test]
+    fn the_incomplete_sentence_is_exact() {
+        assert_eq!(
+            incomplete("book.xlsx", "disk full.", Path::new("/w/.book.xlsx.temur-edit-7-0.tmp")).to_string(),
+            "book.xlsx: writing the edited workbook failed (disk full), so book.xlsx may be incomplete; the edited workbook is kept at /w/.book.xlsx.temur-edit-7-0.tmp."
+        );
+    }
+
+    #[test]
+    fn write_through_is_for_links_and_other_owners() {
+        assert!(!needs_write_through(1, (1000, 1000), (1000, 1000)));
+        assert!(needs_write_through(2, (1000, 1000), (1000, 1000)));
+        assert!(needs_write_through(1, (0, 1000), (1000, 1000)));
+        assert!(needs_write_through(1, (1000, 50), (1000, 1000)));
+    }
+
+    /// A writer that fails after a few bytes on chosen passes.
+    struct Flaky<'a> {
+        out: &'a std::cell::RefCell<Vec<u8>>,
+        fail: bool,
+    }
+
+    impl std::io::Write for Flaky<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail && !self.out.borrow().is_empty() {
+                return Err(std::io::Error::other("disk full"));
+            }
+            let n = if self.fail { buf.len().min(3) } else { buf.len() };
+            self.out.borrow_mut().extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// v048: the write-through restores once from the kept copy, and says
+    /// when it could not; an open failure touched nothing.
+    #[test]
+    fn write_through_restores_once_then_reports() {
+        let data = b"the edited workbook".to_vec();
+        let len = data.len() as u64;
+        let out = std::cell::RefCell::new(Vec::new());
+        let finish = |_: &mut Flaky| Ok(());
+        // Fails on the first pass (truncated, 3 bytes), succeeds on the second.
+        let mut pass = 0u32;
+        let mut open = || {
+            pass += 1;
+            out.borrow_mut().clear();
+            Ok(Flaky { out: &out, fail: pass == 1 })
+        };
+        let mut src = std::io::Cursor::new(data.clone());
+        assert!(write_through(&mut src, len, &mut open, &finish).is_ok());
+        assert_eq!(*out.borrow(), data);
+        // Fails both passes.
+        let mut open = || {
+            out.borrow_mut().clear();
+            Ok(Flaky { out: &out, fail: true })
+        };
+        let mut src = std::io::Cursor::new(data.clone());
+        assert!(matches!(write_through(&mut src, len, &mut open, &finish), Err(Through::Failed(e)) if e == "disk full"));
+        // The target cannot be opened: nothing truncated.
+        let mut open = || -> std::io::Result<Flaky> { Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)) };
+        let mut src = std::io::Cursor::new(data.clone());
+        assert!(matches!(write_through(&mut src, len, &mut open, &finish), Err(Through::NotOpened(_))));
+        // A short source is a failure, not a success.
+        let mut open = || {
+            out.borrow_mut().clear();
+            Ok(Flaky { out: &out, fail: false })
+        };
+        let mut src = std::io::Cursor::new(data.clone());
+        assert!(matches!(write_through(&mut src, len + 1, &mut open, &finish), Err(Through::Failed(e)) if e.starts_with("wrote 19 of 20 bytes")));
+    }
+
+    /// v048: a temporary file is created 0600 (no group or other bits under
+    /// any umask), a name that exists is skipped and left alone, and 16
+    /// taken names refuse.
+    #[cfg(unix)]
+    #[test]
+    fn temp_files_are_new_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let (p, _f) = create_temp(dir.path(), "a.xlsx").unwrap();
+        assert_eq!(p, dir.path().join(format!(".a.xlsx.temur-edit-{pid}-0.tmp")));
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o077, 0);
+        let (q, _g) = create_temp(dir.path(), "a.xlsx").unwrap();
+        assert_eq!(q, dir.path().join(format!(".a.xlsx.temur-edit-{pid}-1.tmp")));
+        for n in 2..TEMP_TRIES {
+            std::fs::write(dir.path().join(format!(".a.xlsx.temur-edit-{pid}-{n}.tmp")), b"theirs").unwrap();
+        }
+        let err = create_temp(dir.path(), "a.xlsx").unwrap_err();
+        assert_eq!(err, format!("could not create a temporary file beside it: .a.xlsx.temur-edit-{pid}-15.tmp already exists"));
+        assert_eq!(std::fs::read(dir.path().join(format!(".a.xlsx.temur-edit-{pid}-15.tmp"))).unwrap(), b"theirs");
     }
 }
