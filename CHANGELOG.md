@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.45.2 - 2026-12-02
 
 - edit and write no longer truncate a text file when a write fails.
   The new content goes to a temporary file beside the target and is

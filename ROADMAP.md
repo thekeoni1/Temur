@@ -1657,11 +1657,18 @@ The five findings first queued here (a boolean cell given "1", the
 USAGE .xlsm sentence, the temp-file cleanup, the hard-link write, and
 the edit view's memory bound) were fixed in v0.45.1.
 
-Queued:
-- a text edit's write truncates the file before writing, so a failed
-  write can leave it truncated.
+The text-edit truncation finding queued here, and the grep and edit
+size bounds queued under T75, were fixed in v0.45.2: edit and write
+replace a text file through a temporary copy and a rename, edit refuses
+a text file over 4 MiB, and grep skips a text file over 32 MiB.
 
-The grep and edit size bounds queued under T75 still stand.
+Queued:
+- .xls: v0.45.2 refuses an .xls over 8 MiB, which bounds an ordinary
+  file only. A pre-scan of the workbook's records for its cell span,
+  before calamine lays it out, would bound a small .xls whose cells sit
+  far apart.
+- Binary size: the i686 build is within 7 KB of 9,000,000 bytes. The next
+  milestone needs a size plan; a change that crosses 9,000,000 is a STOP.
 
 ### T75: bounded bash and read capture, and tool-result hints (as built, 2026-11-30)
 
@@ -1689,6 +1696,7 @@ the core tasks.
 
 Queued: grep reads each walked file whole and edit reads its file whole,
 with no size bound; both should refuse or skip a file over a bound.
+Fixed in v0.45.2.
 
 ### T74: requests that do not fit the context window (as built, 2026-11-30)
 
@@ -2926,7 +2934,8 @@ written.
   and left uncorrected.
 - P0a: a write over a DANGLING symlink finds no existing document
   (`path.exists()` is false), so nothing moves aside and the write follows
-  the link. Untested.
+  the link. Untested. Fixed in v0.45.2: write refuses a dangling symlink,
+  for every file type.
 - F7 (doctor passes a model whose parallel-call format llama.cpp's
   parser rejects) and F13 (llama.cpp's template date string; send
   `chat_template_kwargs.date_string` only to a local llama.cpp) are T65.
@@ -3171,7 +3180,9 @@ empty, so grep had no document to touch on any arm.
   low-memory 32-bit one that allocation can fail, and a failed allocation
   aborts rather than unwinding. Measuring it needs a crafted BIFF
   fixture, and the answer cannot change the design, since there is no
-  streaming reader to move to.
+  streaming reader to move to. v0.45.2 refuses an .xls over 8 MiB; that
+  bounds an ordinary file, not one whose cells sit far apart, so this
+  stays open (queued under T76).
 - **The 4B reads `write.txt`'s `.pdf` sentence and concludes the
   opposite.** Measurement 1's task 12 run 2 said in its own words that
   the write tool "only supports specific formats like `.md`, `.docx`, or
