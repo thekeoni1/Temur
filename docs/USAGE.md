@@ -120,7 +120,9 @@ seconds, whichever comes first, the search returns what it found so far
 followed by one line saying it stopped and to narrow the path or
 pattern. The limits apply to the WALK. A search that completes is
 unaffected, and the existing caps on how many results are shown are
-unchanged. Both bounds exist because a working directory on a mounted
+unchanged. `grep` also skips, without reading it, any text file over
+32 MiB, and ends its result with a line counting the files it skipped
+and pointing at bash. Both bounds exist because a working directory on a mounted
 Windows drive can be hundreds of thousands of entries deep and minutes
 slow. A `glob` pattern that is a comma-separated list of names, such as
 `alpha.txt,beta.txt`, is read as alternatives, and the output ends with
@@ -1747,12 +1749,12 @@ columns or sheets, a change to a cell that holds a date, and new text
 it cannot read as CSV. After a change the workbook flags
 its formulas for recalculation when it is next opened; until then
 `read` shows their old values. No `.previous` copy is made. The
-edited workbook is written to a new file beside it and renamed over
-it. A workbook owned by another user or group, or with more than one
-hard link, is rewritten in place instead, so its owner and links are
-kept; one the user cannot write is refused, as a text edit would be.
-If that rewrite fails partway, the error names where the complete
-edited workbook was kept. edit also refuses a workbook too large to lay
+edited workbook is written the way a text edit is written (see "A failed
+edit or write leaves the file as it was" below): to a new file beside it,
+renamed over it, or rewritten in place for a workbook with more than one
+hard link, another owner or group, or extended attributes or ACLs, or in
+a directory the user cannot write to. A workbook the user cannot write
+is refused. edit also refuses a workbook too large to lay
 out within its 64 MiB memory limit for an in-place edit; `read` and
 `write` still take it. A macro-enabled `.xlsm`, a `.docx` and a `.pdf`
 are not edited in place; `write` replaces a `.docx` or a `.pdf` whole.
@@ -1779,7 +1781,10 @@ data. Over an existing `.xlsx` it is refused once per session, as
 
 Caps: an input document is at most 32 MiB, and a zip-based format
 (`.xlsx`, `.docx`, `.ods`) at most 64 MiB decompressed, with only the
-entries needed opened. Both refusals name the cap. The limits are
+entries needed opened. An old binary `.xls` is at most 8 MiB, because
+it is laid out whole in memory; that bounds an ordinary file, but a
+small `.xls` whose cells sit far apart can still demand a large layout.
+Each refusal names the cap. The limits are
 fixed because temur is a 32-bit binary and the address space sets
 them.
 
@@ -2079,6 +2084,25 @@ Overwrote /work/beta.txt (8 bytes, replaced 30 bytes of prior content)
 Always, with no smallness threshold, and never for a new or previously
 empty file. It is a fact in the result the model has to read past.
 `write` still replaces exactly what it is told to.
+
+A failed edit or write leaves the file as it was, except in the cases
+named below. `edit` and `write` write the new
+content to a temporary file beside the target (readable by its owner
+only), flush it to disk, give it the target's permissions and rename it
+over the target, so a failed write leaves the file as it was and the
+error says so. A symlink is followed: its target changes and the link
+stays a link. A file that a rename would change in another way, one with
+more than one hard link, another owner or group, or extended attributes
+or ACLs, is rewritten in place from that complete temporary copy
+instead, and so is a writable file in a directory the user cannot write
+to, with its temporary copy in the system temp directory. That in-place
+rewrite is not atomic: if it fails twice, the file may be incomplete,
+and the error names where the complete new content was kept; the old
+content is not kept. A file the user cannot write is refused. `write`
+refuses a symlink whose target does not exist, and a new file is
+removed again if its write fails. A FIFO or a device is written
+directly, as before. `edit` refuses a text file over 4 MiB, or an edit
+whose result would be over 4 MiB, and points at bash.
 
 Prose tool calls are recovered. When a model writes its tool call
 as plain text instead of using the tool interface, and that text is

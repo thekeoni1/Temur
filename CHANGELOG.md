@@ -2,6 +2,40 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- edit and write no longer truncate a text file when a write fails.
+  The new content goes to a temporary file beside the target and is
+  renamed over it, so a failed write leaves the file as it was, and the
+  error says the file is unchanged.
+- A file with more than one hard link, another owner or group, or
+  extended attributes or ACLs, and a writable file in a directory the
+  user cannot write to, are rewritten in place from a complete temporary
+  copy instead (kept in the system temp directory for an unwritable
+  directory). Known limit: that rewrite is not atomic. If it fails twice
+  the file may be incomplete; the error names where the complete new
+  content was kept, and the old content is not kept.
+- edit and write refuse a file the user cannot write, even in a
+  directory the user can write to. edit on an `.xlsx` did not: it
+  replaced a read-only workbook.
+- edit on an `.xlsx` now works in a directory the user cannot write to,
+  and keeps the workbook's extended attributes and ACLs.
+- write refuses a symlink whose target does not exist, for every file
+  type, instead of creating the target. A new file whose write fails is
+  removed again.
+- edit refuses a text file over 4 MiB, and an edit whose result would be
+  over 4 MiB, before reading or building it.
+- grep skips text files over 32 MiB without reading them and says how
+  many it skipped.
+- read and grep refuse an `.xls` over 8 MiB. Known limit: this bounds
+  an ordinary file only; a small `.xls` whose cells sit far apart can
+  still demand a large layout in memory.
+- Known limit: a FIFO or a device is still written directly by edit and
+  write, as before, with no temporary copy.
+- Known limit: a replaced file gets the SELinux label (`security.*`
+  attributes) a new file in its directory gets; those labels are not
+  compared or copied.
+
 ## v0.45.1 - 2026-12-01
 
 - edit on an `.xlsx`: a boolean cell given anything but `true` or
