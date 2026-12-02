@@ -464,7 +464,7 @@ fn an_index_that_would_not_fit_falls_back_to_full() {
     let mut ctx = ToolCtx::new(a.path().to_path_buf());
     ctx.output_cap = 2_000; // under the intro alone
     let out = tool.execute(json!({"name": "demo"}), &mut ctx).unwrap();
-    assert!(out.output.starts_with("<skill_content"), "{}", &out.output[..80]);
+    assert!(out.output.starts_with("<skill_content"), "{}", out.output.chars().take(80).collect::<String>());
 }
 
 #[test]
@@ -531,4 +531,50 @@ fn the_compact_profile_serves_the_compact_skill_prompt() {
     // guessing what <skill_index> is when it sees one.
     assert!(desc(&compact).contains("<skill_index>"), "{}", desc(&compact));
     assert!(desc(&compact).contains("section"), "{}", desc(&compact));
+}
+
+/// v050 (5d): the other three compact prompt texts, byte for byte, in the
+/// shape of the skill test above. Each compact registry serves its compact
+/// file, the full registry its full file, and the two differ.
+fn assert_compact_prompt(tool: &str, full_text: &str, compact_text: &str) {
+    use temur::tools::{PromptProfile, Registry};
+    let full = Registry::standard();
+    let compact = Registry::standard().with_profile(PromptProfile::Compact);
+    let desc = |r: &Registry| {
+        r.definitions()
+            .into_iter()
+            .find(|d| d.name == tool)
+            .unwrap_or_else(|| panic!("{tool} tool registered"))
+            .description
+    };
+    assert_eq!(desc(&full), full_text, "{tool} full");
+    assert_eq!(desc(&compact), compact_text, "{tool} compact");
+    assert_ne!(desc(&full), desc(&compact), "{tool}");
+}
+
+#[test]
+fn the_compact_profile_serves_the_compact_bash_prompt() {
+    assert_compact_prompt(
+        "bash",
+        include_str!("../src/tools/prompts/bash.txt"),
+        include_str!("../src/tools/prompts/compact/bash.txt"),
+    );
+}
+
+#[test]
+fn the_compact_profile_serves_the_compact_edit_prompt() {
+    assert_compact_prompt(
+        "edit",
+        include_str!("../src/tools/prompts/edit.txt"),
+        include_str!("../src/tools/prompts/compact/edit.txt"),
+    );
+}
+
+#[test]
+fn the_compact_profile_serves_the_compact_todowrite_prompt() {
+    assert_compact_prompt(
+        "todowrite",
+        include_str!("../src/tools/prompts/todowrite.txt"),
+        include_str!("../src/tools/prompts/compact/todowrite.txt"),
+    );
 }
