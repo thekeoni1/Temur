@@ -1653,16 +1653,13 @@ v0.45.0.
 A measurement against v0.44.0 on the same day showed no regression on
 the core tasks.
 
+The five findings first queued here (a boolean cell given "1", the
+USAGE .xlsm sentence, the temp-file cleanup, the hard-link write, and
+the edit view's memory bound) were fixed in v0.45.1.
+
 Queued:
-- a boolean cell given "1" becomes a number, not text;
-- USAGE says write replaces an .xlsm whole; write stores the raw text
-  under that name, so the sentence should name only .docx and .pdf;
-- the temp-file cleanup can remove a file of the temp file's name that
-  it did not create;
-- the write through a hard link truncates the target before writing and
-  is not atomic;
-- the edit view bound counts rendered text, not memory, so a crafted
-  workbook can use many times the bound on 32-bit.
+- a text edit's write truncates the file before writing, so a failed
+  write can leave it truncated.
 
 The grep and edit size bounds queued under T75 still stand.
 

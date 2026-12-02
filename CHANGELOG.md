@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.45.1 - 2026-12-01
 
 - edit on an `.xlsx`: a boolean cell given anything but `true` or
   `false` now becomes text; before, a number such as `1` became a
