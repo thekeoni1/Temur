@@ -1737,7 +1737,8 @@ values changed. Everything else in the workbook is kept as it was: the
 other cells and sheets, styles, column widths, formulas and defined
 names. A number typed the way `read` prints numbers (`4200`, `-3.5`)
 is written as a number, anything else as text, `true` or `false` in a
-boolean cell stays a boolean, and an emptied value clears the cell.
+boolean cell stays a boolean and any other value typed there is written
+as text, and an emptied value clears the cell.
 A cell that holds a formula is left as it is when the new text changes
 its value: the other changed cells are written and the result names the
 formula cells left alone; if only formula cells changed, edit refuses.
@@ -1745,9 +1746,16 @@ edit refuses, and writes nothing, a change that adds or removes rows,
 columns or sheets, a change to a cell that holds a date, and new text
 it cannot read as CSV. After a change the workbook flags
 its formulas for recalculation when it is next opened; until then
-`read` shows their old values. No `.previous` copy is made. A
-macro-enabled `.xlsm`, a `.docx` and a `.pdf` are not edited in
-place; `write` replaces them whole.
+`read` shows their old values. No `.previous` copy is made. The
+edited workbook is written to a new file beside it and renamed over
+it. A workbook owned by another user or group, or with more than one
+hard link, is rewritten in place instead, so its owner and links are
+kept; one the user cannot write is refused, as a text edit would be.
+If that rewrite fails partway, the error names where the complete
+edited workbook was kept. edit also refuses a workbook too large to lay
+out within its 64 MiB memory limit for an in-place edit; `read` and
+`write` still take it. A macro-enabled `.xlsm`, a `.docx` and a `.pdf`
+are not edited in place; `write` replaces a `.docx` or a `.pdf` whole.
 
 Math written as LaTeX into a `.docx` or a `.pdf` is rendered the way the
 screen renders a reply.

@@ -2,6 +2,27 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- edit on an `.xlsx`: a boolean cell given anything but `true` or
+  `false` now becomes text; before, a number such as `1` became a
+  number.
+- edit may now refuse a very large workbook that it accepted before,
+  with "it is over the 64 MiB memory limit for an in-place edit". The
+  limit counts the memory the edit's own view of the workbook needs, not
+  only its text, so a crafted workbook is refused before that view is
+  built. read and write are unchanged.
+- edit keeps the owner and group of a workbook owned by another user
+  or group by rewriting it in place, and now refuses such a workbook if
+  the user cannot write to it, as a text edit does; before, it replaced
+  the file and took ownership of it.
+- edit never removes a temporary file it did not create, makes its
+  temporary file readable by its owner only, and, if rewriting a
+  hard-linked or other-owner workbook fails partway, keeps the complete
+  edited workbook and names its path in the error.
+- USAGE no longer says write replaces an `.xlsm` whole; write stores
+  plain text under that name.
+
 ## v0.45.0 - 2026-12-01
 
 - edit changes an existing `.xlsx` in place, cell by cell. It applies
