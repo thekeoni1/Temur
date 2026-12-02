@@ -596,7 +596,7 @@ fn read_line_cut_at_a_run_of_cr_keeps_the_marker() {
         let mut ctx = ctx_in(dir.path());
         let out = run(&reg, &mut ctx, "read", json!({"filePath": f.to_str().unwrap()})).unwrap();
         let want = format!("1: {}... (line truncated to 2000 chars)\n2: second\n", "\u{1f600}".repeat(2000));
-        assert!(out.output.contains(&want), "crs {crs}: {}", &out.output[..80]);
+        assert!(out.output.contains(&want), "crs {crs}: {}", out.output.chars().take(80).collect::<String>());
         assert_eq!(
             ctx.shown_state(&f, 1, 1, meta.len(), meta.modified().ok()),
             ShownState::Withheld { line: 1 },
@@ -5868,4 +5868,292 @@ fn xlsx_edit_never_removes_a_temp_file_it_did_not_create() {
     for n in 0..16 {
         assert_eq!(std::fs::read(name(n)).unwrap(), b"not ours", "{n}");
     }
+}
+
+// ------------------------------------------- v050: safe writes and size bounds
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[cfg(unix)]
+fn inode(p: &std::path::Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).unwrap().ino()
+}
+
+fn edit_json(p: &std::path::Path, old: &str, new: &str) -> serde_json::Value {
+    json!({"filePath": p.to_str().unwrap(), "oldString": old, "newString": new})
+}
+
+fn no_temps(dir: &std::path::Path) {
+    let left: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".temur-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Row A: a text edit and a write over a file with two hard links keep the
+/// inode, so both names show the change.
+#[cfg(unix)]
+#[test]
+fn text_edit_and_write_go_through_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "one\ntwo\n").unwrap();
+    std::fs::hard_link(&a, &b).unwrap();
+    let ino = inode(&a);
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    run(&reg, &mut ctx, "edit", edit_json(&a, "two", "TWO")).unwrap();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "one\nTWO\n");
+    assert_eq!(inode(&a), ino);
+    run(&reg, &mut ctx, "write", json!({"filePath": a.to_str().unwrap(), "content": "three\n"})).unwrap();
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "three\n");
+    assert_eq!(inode(&a), ino);
+    no_temps(dir.path());
+}
+
+/// Row H: a read-only file in a writable directory is refused by text edit,
+/// write and xlsx edit, and keeps its bytes. (v0.45.1's xlsx edit renamed
+/// over it.) Root writes any file, so the test does not apply there.
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_is_refused_and_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+    if is_root() {
+        eprintln!("v050 read-only test: SKIPPED (running as root)");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("ro.txt");
+    std::fs::write(&f, "keep me\n").unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let err = run(&reg, &mut ctx, "edit", edit_json(&f, "keep", "lose")).unwrap_err().to_string();
+    assert_eq!(err, format!("{}: writing the edited file failed (Permission denied (os error 13)); the file is unchanged.", f.display()));
+    run(&reg, &mut ctx, "read", json!({"filePath": f.to_str().unwrap()})).unwrap();
+    let err = run(&reg, &mut ctx, "write", json!({"filePath": f.to_str().unwrap(), "content": "x"})).unwrap_err().to_string();
+    assert_eq!(err, format!("{}: writing the new content failed (Permission denied (os error 13)); the file is unchanged.", f.display()));
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "keep me\n");
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    assert!(xlsx_edit(&mut ctx, &p, "Marketing,3800", "Marketing,4200").is_err());
+    assert_eq!(std::fs::read(&p).unwrap(), before);
+    no_temps(dir.path());
+}
+
+/// Row D (item 3b): a writable file in a directory that takes no new files
+/// is edited and written through a temporary in the system temp dir; the
+/// xlsx edit, refused there in v0.45.1, works too.
+#[cfg(unix)]
+#[test]
+fn a_writable_file_in_an_unwritable_directory_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("locked");
+    std::fs::create_dir(&sub).unwrap();
+    let f = sub.join("f.txt");
+    std::fs::write(&f, "alpha\n").unwrap();
+    let p = sub.join("plan.xlsx");
+    plan_xlsx(&p);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let r1 = run(&reg, &mut ctx, "edit", edit_json(&f, "alpha", "beta"));
+    let r2 = run(&reg, &mut ctx, "write", json!({"filePath": f.to_str().unwrap(), "content": "gamma\n"}));
+    let r3 = xlsx_edit(&mut ctx, &p, "Marketing,3800", "Marketing,4200");
+    let text = std::fs::read_to_string(&f).unwrap();
+    let body = read_body(&mut ctx, &p);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r1.unwrap();
+    r2.unwrap();
+    r3.unwrap();
+    assert_eq!(text, "gamma\n");
+    assert!(body.contains("Marketing,4200\n"), "{body}");
+    no_temps(&sub);
+}
+
+/// Row C (item 3a): a user xattr survives a text edit and an xlsx edit (the
+/// inode is kept). A filesystem without user xattrs skips, and says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn xattrs_survive_text_and_xlsx_edits() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("x.txt");
+    std::fs::write(&f, "alpha\n").unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let set = |path: &std::path::Path| -> bool {
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid C strings and a 1-byte value.
+        unsafe { libc::setxattr(c.as_ptr(), c"user.temur".as_ptr(), b"1".as_ptr().cast(), 1, 0) == 0 }
+    };
+    let has = |path: &std::path::Path| -> bool {
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut v = [0u8; 4];
+        // SAFETY: `v` holds 4 writable bytes.
+        unsafe { libc::getxattr(c.as_ptr(), c"user.temur".as_ptr(), v.as_mut_ptr().cast(), 4) == 1 }
+    };
+    if !set(&f) || !set(&p) {
+        println!("v050 xattr test: SKIPPED (setxattr user.temur failed: {})", std::io::Error::last_os_error());
+        return;
+    }
+    println!("v050 xattr test: RAN");
+    let (fi, pi) = (inode(&f), inode(&p));
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    run(&reg, &mut ctx, "edit", edit_json(&f, "alpha", "beta")).unwrap();
+    xlsx_edit(&mut ctx, &p, "Marketing,3800", "Marketing,4200").unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "beta\n");
+    assert!(has(&f) && has(&p));
+    assert_eq!((inode(&f), inode(&p)), (fi, pi));
+    no_temps(dir.path());
+}
+
+/// Row E: a text edit and a write through a symlink change its target and
+/// leave the link a link. Row E2: a write over a dangling link is refused,
+/// for text and for a document, and creates nothing.
+#[cfg(unix)]
+#[test]
+fn symlinks_are_followed_and_dangling_ones_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("t.txt");
+    std::fs::write(&target, "alpha\n").unwrap();
+    let link = dir.path().join("l.txt");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    run(&reg, &mut ctx, "edit", edit_json(&link, "alpha", "beta")).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "beta\n");
+    run(&reg, &mut ctx, "write", json!({"filePath": link.to_str().unwrap(), "content": "gamma\n"})).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "gamma\n");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    no_temps(dir.path());
+    for name in ["gone.txt", "gone.docx"] {
+        let missing = dir.path().join(format!("missing-{name}"));
+        let dangling = dir.path().join(name);
+        std::os::unix::fs::symlink(&missing, &dangling).unwrap();
+        let err = run(&reg, &mut ctx, "write", json!({"filePath": dangling.to_str().unwrap(), "content": "# x\n"}))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            format!(
+                "{} is a symbolic link to {}, which does not exist; write does not create files through a dangling link. Write to the target path itself if that is the file you mean.",
+                dangling.display(),
+                missing.display()
+            )
+        );
+        assert!(!missing.exists());
+    }
+}
+
+/// Row F: a new file gets the mode std::fs::write gives (0666 less the
+/// umask), and no temporary is used.
+#[cfg(unix)]
+#[test]
+fn a_new_file_gets_the_default_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().join("plain.txt");
+    std::fs::write(&plain, "x").unwrap();
+    let f = dir.path().join("new.txt");
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": f.to_str().unwrap(), "content": "hello\n"})).unwrap();
+    assert!(out.output.starts_with("Created "), "{}", out.output);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "hello\n");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&f), mode(&plain));
+    no_temps(dir.path());
+}
+
+/// Item 2: edit refuses a text file over 4 MiB before reading it, and an
+/// edit whose result would be over 4 MiB before building it.
+#[test]
+fn edit_refuses_files_and_results_over_its_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = dir.path().join("big.txt");
+    let f = std::fs::File::create(&big).unwrap();
+    f.set_len(4 * 1024 * 1024 + 1).unwrap(); // sparse
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let err = run(&reg, &mut ctx, "edit", edit_json(&big, "a", "b")).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!("{} is 4194305 bytes, over the 4 MiB limit for files edit changes; nothing was changed. Change it with bash, or ask the user.", big.display())
+    );
+    let grow = dir.path().join("grow.txt");
+    std::fs::write(&grow, "x".repeat(1024 * 1024)).unwrap();
+    let mut input = edit_json(&grow, "x", "yyyyy");
+    input["replaceAll"] = json!(true);
+    let err = run(&reg, &mut ctx, "edit", input).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!("{}: the edited file would be 5242880 bytes, over the 4 MiB limit for files edit changes; nothing was changed.", grow.display())
+    );
+    assert_eq!(std::fs::metadata(&grow).unwrap().len(), 1024 * 1024);
+}
+
+/// Item 2: grep skips a text file over 32 MiB unread and says so; the
+/// files under the bound are still searched.
+#[test]
+fn grep_skips_files_over_its_bound_with_a_count_line() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("small.txt"), "needle\n").unwrap();
+    let big = std::fs::File::create(dir.path().join("big1.txt")).unwrap();
+    big.set_len(32 * 1024 * 1024 + 1).unwrap(); // sparse
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let out = run(&reg, &mut ctx, "grep", json!({"pattern": "needle"})).unwrap().output;
+    assert!(out.contains("small.txt:1: needle"), "{out}");
+    assert!(out.ends_with("\n1 file over the 32 MiB grep limit was skipped; search it with bash."), "{out}");
+    let big = std::fs::File::create(dir.path().join("big2.txt")).unwrap();
+    big.set_len(32 * 1024 * 1024 + 1).unwrap();
+    let out = run(&reg, &mut ctx, "grep", json!({"pattern": "absent"})).unwrap().output;
+    assert_eq!(out, "No matches found\n2 files over the 32 MiB grep limit were skipped; search them with bash.");
+}
+
+/// A5: an .xls over 8 MiB is refused by size before calamine opens it.
+#[test]
+fn read_refuses_an_xls_over_its_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let x = dir.path().join("old.xls");
+    let f = std::fs::File::create(&x).unwrap();
+    f.set_len(8 * 1024 * 1024 + 1).unwrap(); // sparse
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let err = run(&reg, &mut ctx, "read", json!({"filePath": x.to_str().unwrap()})).unwrap_err().to_string();
+    assert!(
+        err.contains("This .xls file is 8388609 bytes, over the 8 MiB limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract the part you need with bash."),
+        "{err}"
+    );
+}
+
+/// Row E2 follow-up: a symlink loop is refused with its reason, not
+/// reported as a file created by something else.
+#[cfg(unix)]
+#[test]
+fn a_symlink_loop_is_refused_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::os::unix::fs::symlink(&b, &a).unwrap();
+    std::os::unix::fs::symlink(&a, &b).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let err = run(&reg, &mut ctx, "write", json!({"filePath": a.to_str().unwrap(), "content": "x"})).unwrap_err().to_string();
+    assert!(err.starts_with(&format!("{} is a symbolic link write cannot follow (", a.display())), "{err}");
+    assert!(err.ends_with("); nothing was written."), "{err}");
 }

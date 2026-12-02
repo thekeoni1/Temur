@@ -11,6 +11,7 @@ pub(crate) mod office;
 mod grep;
 pub mod guard;
 mod read;
+mod safe_write;
 mod skill;
 mod spreadsheet;
 mod todo;

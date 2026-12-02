@@ -13,13 +13,11 @@
 use super::{applied_sites, already_applied_error, Params};
 use crate::tools::office::{self, ViewKind, ViewSheet};
 use crate::tools::{ToolCtx, ToolError, ToolOutput};
-use std::path::{Path, PathBuf};
+use crate::tools::safe_write::{self, WriteError};
+use std::path::Path;
 
 /// How many changed cells the result names before it only counts.
 const LISTED_CELLS: u64 = 20;
-
-/// How many temporary-file names an edit tries before it refuses.
-const TEMP_TRIES: u32 = 16;
 
 /// One changed cell: the sheet's index in the view, its 1-based row and
 /// column, and what it becomes.
@@ -42,13 +40,6 @@ enum ParseError {
     Shape,
     Quote(String),
     Memory,
-}
-
-/// Why writing the edited workbook failed: before the target was touched,
-/// or after it was truncated, with the complete edited copy kept.
-enum WriteError {
-    Untouched(String),
-    Incomplete { error: String, temp: PathBuf },
 }
 
 pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOutput, ToolError> {
@@ -178,7 +169,7 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     // cannot know which formulas read the changed cells.
     book.recalculate_on_open();
     write_in_place(book, &target).map_err(|e| match e {
-        WriteError::Untouched(reason) => cannot_edit(shown, &reason),
+        WriteError::Untouched(reason) | WriteError::Direct(reason) => cannot_edit(shown, &reason),
         WriteError::Incomplete { error, temp } => incomplete(shown, &error, &temp),
     })?;
 
@@ -218,7 +209,7 @@ fn cannot_edit(shown: &str, reason: &str) -> ToolError {
 /// `old`-byte string inside `text` bytes replaced by `new` bytes. The
 /// subtraction cannot underflow (the occurrences lie inside the text); the
 /// addition saturates.
-fn edited_len(text: u64, uses: u64, old: u64, new: u64) -> u64 {
+pub(super) fn edited_len(text: u64, uses: u64, old: u64, new: u64) -> u64 {
     text.saturating_sub(uses.saturating_mul(old)).saturating_add(uses.saturating_mul(new))
 }
 
@@ -493,160 +484,21 @@ fn new_value(text: &str, kind: ViewKind) -> NewValue {
     NewValue::Text(text.to_string())
 }
 
-/// Writes the edited workbook over `target`: into a temporary file in the
-/// same directory, created by this call with mode 0600, then given the
-/// original's permissions and renamed over it, so a failed write leaves the
-/// original as it was. A file with more than one hard link, or whose owner
-/// or group differs from what a new file here gets, is written through
-/// instead (rewritten in place from the temporary, as a text edit's
-/// `std::fs::write` does), so every name sees the change and the owner is
-/// kept. Only a temporary file this call created is ever removed.
+/// Writes the edited workbook over `target` through the shared safe write
+/// (tools/safe_write.rs): a temporary file beside it, renamed over it, or
+/// written through for a file with several hard links, another owner,
+/// extended attributes or an unwritable directory. Since v050 a read-only
+/// workbook is refused there before anything is written.
 fn write_in_place<R: std::io::Read + std::io::Seek>(
     book: emend::package::Package<R>,
     target: &Path,
 ) -> Result<(), WriteError> {
-    let meta = std::fs::metadata(target).map_err(|e| WriteError::Untouched(e.to_string()))?;
-    let dir = target.parent().ok_or_else(|| WriteError::Untouched("the file has no directory".into()))?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let (tmp, file) = create_temp(dir, &name).map_err(WriteError::Untouched)?;
-    let result = place(book, file, &tmp, target, &meta);
-    if let Err(WriteError::Untouched(_)) = result {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
-/// A new temporary file beside the workbook, never one that was there:
-/// `.{name}.temur-edit-{pid}-{n}.tmp` for n below [`TEMP_TRIES`], the next
-/// n on AlreadyExists, mode 0600 on unix.
-fn create_temp(dir: &Path, name: &str) -> Result<(PathBuf, std::fs::File), String> {
-    let pid = std::process::id();
-    let mut last = String::new();
-    for n in 0..TEMP_TRIES {
-        last = format!(".{name}.temur-edit-{pid}-{n}.tmp");
-        let tmp = dir.join(&last);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&tmp) {
-            Ok(f) => return Ok((tmp, f)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err(format!("could not create a temporary file beside it: {last} already exists"))
-}
-
-/// The temporary filled, then renamed over the target or written through.
-fn place<R: std::io::Read + std::io::Seek>(
-    book: emend::package::Package<R>,
-    file: std::fs::File,
-    tmp: &Path,
-    target: &Path,
-    meta: &std::fs::Metadata,
-) -> Result<(), WriteError> {
-    let untouched = |e: std::io::Error| WriteError::Untouched(e.to_string());
-    let mut out = std::io::BufWriter::new(file);
-    book.write_to(&mut out).map_err(|e| WriteError::Untouched(e.to_string()))?;
-    let file = out.into_inner().map_err(|e| WriteError::Untouched(e.to_string()))?;
-    file.sync_all().map_err(untouched)?;
-    let tmp_meta = file.metadata().map_err(untouched)?;
-    drop(file);
-    if needs_write_through(hard_links(meta), owner(meta), owner(&tmp_meta)) {
-        let mut source = std::fs::File::open(tmp).map_err(untouched)?;
-        let mut open = || std::fs::OpenOptions::new().write(true).truncate(true).open(target);
-        let finish = |f: &mut std::fs::File| f.sync_all();
-        return match write_through(&mut source, tmp_meta.len(), &mut open, &finish) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(tmp);
-                Ok(())
-            }
-            Err(Through::NotOpened(e)) => Err(WriteError::Untouched(e)),
-            Err(Through::Failed(error)) => Err(WriteError::Incomplete { error, temp: tmp.to_path_buf() }),
-        };
-    }
-    std::fs::set_permissions(tmp, meta.permissions()).map_err(untouched)?;
-    std::fs::rename(tmp, target).map_err(untouched)
-}
-
-/// A rename gives the file a new inode with the editing user's owner and
-/// group; writing through keeps the inode. So a file with more than one
-/// hard link, or with another owner or group than a new file here gets,
-/// is written through.
-fn needs_write_through(links: u64, target_ids: (u32, u32), new_ids: (u32, u32)) -> bool {
-    links > 1 || target_ids != new_ids
-}
-
-#[derive(Debug)]
-enum Through {
-    /// The target could not be opened; nothing was truncated.
-    NotOpened(String),
-    /// Opened (so truncated) and not written in full, twice.
-    Failed(String),
-}
-
-/// Copies `len` bytes of `source` into the target `open` truncates and
-/// opens, then `finish`es it. A failure after the open is retried once from
-/// the start of `source` (the restore); the caller keeps `source` until
-/// this returns Ok.
-fn write_through<S, W>(
-    source: &mut S,
-    len: u64,
-    open: &mut dyn FnMut() -> std::io::Result<W>,
-    finish: &dyn Fn(&mut W) -> std::io::Result<()>,
-) -> Result<(), Through>
-where
-    S: std::io::Read + std::io::Seek,
-    W: std::io::Write,
-{
-    let mut last = String::new();
-    for attempt in 0..2u32 {
-        let mut w = match open() {
-            Ok(w) => w,
-            Err(e) if attempt == 0 => return Err(Through::NotOpened(e.to_string())),
-            Err(e) => return Err(Through::Failed(e.to_string())),
-        };
-        let pass = (|| -> std::io::Result<()> {
-            source.seek(std::io::SeekFrom::Start(0))?;
-            let copied = std::io::copy(source, &mut w)?;
-            if copied != len {
-                return Err(std::io::Error::other(format!("wrote {copied} of {len} bytes")));
-            }
-            w.flush()?;
-            finish(&mut w)
-        })();
-        match pass {
-            Ok(()) => return Ok(()),
-            Err(e) => last = e.to_string(),
-        }
-    }
-    Err(Through::Failed(last))
-}
-
-#[cfg(unix)]
-fn owner(meta: &std::fs::Metadata) -> (u32, u32) {
-    use std::os::unix::fs::MetadataExt;
-    (meta.uid(), meta.gid())
-}
-
-#[cfg(not(unix))]
-fn owner(_meta: &std::fs::Metadata) -> (u32, u32) {
-    (0, 0)
-}
-
-#[cfg(unix)]
-fn hard_links(meta: &std::fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.nlink()
-}
-
-#[cfg(not(unix))]
-fn hard_links(_meta: &std::fs::Metadata) -> u64 {
-    1
+    let mut book = Some(book);
+    let mut fill = |w: &mut dyn std::io::Write| -> std::io::Result<()> {
+        let b = book.take().ok_or_else(|| std::io::Error::other("the workbook was already written"))?;
+        b.write_to(w).map_err(|e| std::io::Error::other(e.to_string()))
+    };
+    safe_write::replace_existing(target, "edit", &mut fill)
 }
 
 #[cfg(test)]
@@ -738,93 +590,5 @@ mod tests {
             incomplete("book.xlsx", "disk full.", Path::new("/w/.book.xlsx.temur-edit-7-0.tmp")).to_string(),
             "book.xlsx: writing the edited workbook failed (disk full), so book.xlsx may be incomplete; the edited workbook is kept at /w/.book.xlsx.temur-edit-7-0.tmp."
         );
-    }
-
-    #[test]
-    fn write_through_is_for_links_and_other_owners() {
-        assert!(!needs_write_through(1, (1000, 1000), (1000, 1000)));
-        assert!(needs_write_through(2, (1000, 1000), (1000, 1000)));
-        assert!(needs_write_through(1, (0, 1000), (1000, 1000)));
-        assert!(needs_write_through(1, (1000, 50), (1000, 1000)));
-    }
-
-    /// A writer that fails after a few bytes on chosen passes.
-    struct Flaky<'a> {
-        out: &'a std::cell::RefCell<Vec<u8>>,
-        fail: bool,
-    }
-
-    impl std::io::Write for Flaky<'_> {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            if self.fail && !self.out.borrow().is_empty() {
-                return Err(std::io::Error::other("disk full"));
-            }
-            let n = if self.fail { buf.len().min(3) } else { buf.len() };
-            self.out.borrow_mut().extend_from_slice(&buf[..n]);
-            Ok(n)
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// v048: the write-through restores once from the kept copy, and says
-    /// when it could not; an open failure touched nothing.
-    #[test]
-    fn write_through_restores_once_then_reports() {
-        let data = b"the edited workbook".to_vec();
-        let len = data.len() as u64;
-        let out = std::cell::RefCell::new(Vec::new());
-        let finish = |_: &mut Flaky| Ok(());
-        // Fails on the first pass (truncated, 3 bytes), succeeds on the second.
-        let mut pass = 0u32;
-        let mut open = || {
-            pass += 1;
-            out.borrow_mut().clear();
-            Ok(Flaky { out: &out, fail: pass == 1 })
-        };
-        let mut src = std::io::Cursor::new(data.clone());
-        assert!(write_through(&mut src, len, &mut open, &finish).is_ok());
-        assert_eq!(*out.borrow(), data);
-        // Fails both passes.
-        let mut open = || {
-            out.borrow_mut().clear();
-            Ok(Flaky { out: &out, fail: true })
-        };
-        let mut src = std::io::Cursor::new(data.clone());
-        assert!(matches!(write_through(&mut src, len, &mut open, &finish), Err(Through::Failed(e)) if e == "disk full"));
-        // The target cannot be opened: nothing truncated.
-        let mut open = || -> std::io::Result<Flaky> { Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)) };
-        let mut src = std::io::Cursor::new(data.clone());
-        assert!(matches!(write_through(&mut src, len, &mut open, &finish), Err(Through::NotOpened(_))));
-        // A short source is a failure, not a success.
-        let mut open = || {
-            out.borrow_mut().clear();
-            Ok(Flaky { out: &out, fail: false })
-        };
-        let mut src = std::io::Cursor::new(data.clone());
-        assert!(matches!(write_through(&mut src, len + 1, &mut open, &finish), Err(Through::Failed(e)) if e.starts_with("wrote 19 of 20 bytes")));
-    }
-
-    /// v048: a temporary file is created 0600 (no group or other bits under
-    /// any umask), a name that exists is skipped and left alone, and 16
-    /// taken names refuse.
-    #[cfg(unix)]
-    #[test]
-    fn temp_files_are_new_and_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let pid = std::process::id();
-        let (p, _f) = create_temp(dir.path(), "a.xlsx").unwrap();
-        assert_eq!(p, dir.path().join(format!(".a.xlsx.temur-edit-{pid}-0.tmp")));
-        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o077, 0);
-        let (q, _g) = create_temp(dir.path(), "a.xlsx").unwrap();
-        assert_eq!(q, dir.path().join(format!(".a.xlsx.temur-edit-{pid}-1.tmp")));
-        for n in 2..TEMP_TRIES {
-            std::fs::write(dir.path().join(format!(".a.xlsx.temur-edit-{pid}-{n}.tmp")), b"theirs").unwrap();
-        }
-        let err = create_temp(dir.path(), "a.xlsx").unwrap_err();
-        assert_eq!(err, format!("could not create a temporary file beside it: .a.xlsx.temur-edit-{pid}-15.tmp already exists"));
-        assert_eq!(std::fs::read(dir.path().join(format!(".a.xlsx.temur-edit-{pid}-15.tmp"))).unwrap(), b"theirs");
     }
 }

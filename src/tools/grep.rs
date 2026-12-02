@@ -54,6 +54,12 @@ const GREP_DOC_LINES: u64 = 20_000;
 /// what was found plus a closing line.
 const WALK_MAX_ENTRIES: u64 = 200_000;
 const WALK_DEADLINE: Duration = Duration::from_secs(10);
+/// v050: grep reads a walked text file whole and copies it once into a
+/// String, so a file at this bound costs 64 MiB, one file at a time. It is
+/// the 32 MiB documents already have (office::MAX_INPUT_BYTES), which grep
+/// meets through `office::extract`. A file over it is skipped unread and
+/// counted in a closing line.
+const GREP_MAX_FILE_BYTES: u64 = super::office::MAX_INPUT_BYTES;
 
 #[derive(Deserialize)]
 struct Params {
@@ -124,6 +130,8 @@ impl Tool for GrepTool {
         // silent skip there is the same false answer the raw-byte skip used to
         // give: "No matches found" for a document nobody searched.
         let mut docs_unreadable = 0usize;
+        // v050: text files over GREP_MAX_FILE_BYTES, skipped without a read.
+        let mut too_large: u64 = 0;
         // F24: what the include filter saw. A filter that passes no file
         // leaves `total` at 0 over a tree nobody searched, so the answer
         // needs to know how many files it turned away.
@@ -188,6 +196,11 @@ impl Tool for GrepTool {
                 };
                 owned = doc;
             } else {
+                // A metadata error falls through to the read, as before.
+                if entry.metadata().is_ok_and(|m| m.len() > GREP_MAX_FILE_BYTES) {
+                    too_large += 1;
+                    continue;
+                }
                 let Ok(bytes) = std::fs::read(entry.path()) else {
                     continue;
                 };
@@ -293,6 +306,16 @@ impl Tool for GrepTool {
             };
             output.push_str(&format!(
                 "{docs_unreadable} document {noun} could not be read as text and {verb} skipped; read {obj} to see the error."
+            ));
+        }
+        if too_large > 0 {
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            let (noun, verb, obj) = if too_large == 1 { ("file", "was", "it") } else { ("files", "were", "them") };
+            output.push_str(&format!(
+                "{too_large} {noun} over the {} MiB grep limit {verb} skipped; search {obj} with bash.",
+                GREP_MAX_FILE_BYTES / (1024 * 1024)
             ));
         }
         if let Some(s) = stop {

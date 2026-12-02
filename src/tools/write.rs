@@ -42,6 +42,33 @@ impl Tool for WriteTool {
         // poisoning vector), and the check runs before create_dir_all so
         // nothing is ever created under a secrets dir.
         ctx.guard.check(&path)?;
+        // v050 (ROADMAP T64 P0a note): a dangling symlink is refused for
+        // every extension. Following it would create the link's target,
+        // which the guard above checked only as the link's own path, and a
+        // document over it would find nothing to move aside.
+        // A link that cannot be followed for another reason (a loop) is
+        // refused too, with the reason, rather than reported later as a
+        // file created by something else.
+        if let Ok(m) = std::fs::symlink_metadata(&path) {
+            if m.file_type().is_symlink() {
+                match std::fs::metadata(&path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        let to = std::fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default();
+                        return Err(ToolError::failed(format!(
+                            "{} is a symbolic link to {to}, which does not exist; write does not create files through a dangling link. Write to the target path itself if that is the file you mean.",
+                            path.display()
+                        )));
+                    }
+                    Err(e) => {
+                        return Err(ToolError::failed(format!(
+                            "{} is a symbolic link write cannot follow ({e}); nothing was written.",
+                            path.display()
+                        )));
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
         let existed = path.exists();
         // T19 read-first enforcement: the write prompt has always promised
         // this failure; for weak models the promise must be real. New files
@@ -117,7 +144,9 @@ impl Tool for WriteTool {
             "xlsx" => super::office::write_csv_as_xlsx(&path, &p.content),
             "docx" => super::office::write_markdown_as_docx(&path, &p.content),
             "pdf" => super::office::write_markdown_as_pdf(&path, &p.content).map(|n| outside_winansi = n),
-            _ => std::fs::write(&path, &p.content).map_err(|e| ToolError::failed(e.to_string())),
+            // A document moved aside above leaves no file at the path, so
+            // the text is a new file there.
+            _ => write_text(&path, existed && previous.is_none(), p.content.as_bytes()),
         };
         if let Err(e) = written {
             // T65 P1: the write went straight over temur's own output, so
@@ -194,4 +223,37 @@ impl Tool for WriteTool {
         };
         Ok(ToolOutput { title: p.file_path, output })
     }
+}
+
+/// v050: write's text path. An existing file is replaced through the shared
+/// safe write (a symlink resolved first, so the link stays a link); a new
+/// file is created exclusively and removed again if its write fails.
+fn write_text(path: &std::path::Path, existed: bool, bytes: &[u8]) -> Result<(), ToolError> {
+    use super::safe_write::{self, NewFileError, WriteError};
+    let shown = path.display();
+    let mut fill = |w: &mut dyn std::io::Write| w.write_all(bytes);
+    if existed {
+        let target = std::fs::canonicalize(path).map_err(|e| ToolError::failed(e.to_string()))?;
+        return safe_write::replace_existing(&target, "write", &mut fill).map_err(|e| {
+            ToolError::failed(match e {
+                WriteError::Untouched(r) => format!("{shown}: writing the new content failed ({r}); the file is unchanged."),
+                WriteError::Incomplete { error, temp } => format!(
+                    "{shown}: writing the new content failed ({error}), so {shown} may be incomplete; the new content is kept at {}.",
+                    temp.display()
+                ),
+                WriteError::Direct(r) => r,
+            })
+        });
+    }
+    safe_write::create_new(path, &mut fill).map_err(|e| {
+        ToolError::failed(match e {
+            NewFileError::Exists => format!("{shown} was created by something else while this write ran; read it, then write again."),
+            NewFileError::Failed { error, removed: true } => {
+                format!("{shown}: writing the new file failed ({error}); no file was left there.")
+            }
+            NewFileError::Failed { error, removed: false } => {
+                format!("{shown}: writing the new file failed ({error}); a partial file may be left there.")
+            }
+        })
+    })
 }

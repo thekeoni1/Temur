@@ -31,6 +31,14 @@ use std::path::Path;
 /// this is a hard refusal rather than a best effort.
 pub const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 
+/// v050: the largest .xls read opens. calamine lays an .xls out whole, every
+/// sheet at open; a file of N bytes holds at most about N/6 cells, so an
+/// honest file costs about 10N (the stream, the cells, the range and its
+/// clone), about 80 MiB here. This bounds only that honest case: the span
+/// between the extreme cells and the DIMENSIONS reserve are set by the
+/// file's contents, so a small .xls can still demand a large layout.
+pub const XLS_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Ceiling on what a zip-based format (xlsx, ods, docx) may inflate to in
 /// total. Only the entries actually needed are opened, so this bounds a
 /// decompression bomb rather than an honest large workbook.
@@ -262,7 +270,17 @@ fn spreadsheet(
     match ext.as_str() {
         "xlsx" | "xlsm" => workbook_parts_within_cap(path)?,
         "ods" => ods_span_within_cap(path)?,
-        // xls is not a zip and has no streaming reader (see below).
+        // xls is not a zip and has no streaming reader (see below): v050
+        // refuses it by size before it is opened.
+        "xls" => {
+            let len = std::fs::metadata(path).map_err(|e| ToolError::failed(e.to_string()))?.len();
+            if len > XLS_MAX_BYTES {
+                return Err(ToolError::failed(format!(
+                    "This .xls file is {len} bytes, over the {} MiB limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract the part you need with bash.",
+                    XLS_MAX_BYTES / (1024 * 1024)
+                )));
+            }
+        }
         _ => {}
     }
     let mut wb = open_workbook_auto(path).map_err(|e| spreadsheet_error(&e.to_string()))?;
@@ -277,10 +295,11 @@ fn spreadsheet(
     } else {
         // Xls and Ods have no streaming reader in calamine 0.36, so they are
         // still laid out whole and then rendered up to the window. Ods is
-        // bounded by the pre-scan above. Xls is bounded only by its own
-        // format maxima, 65,536 x 256 x 32 bytes = 536,870,912: survivable
-        // on this box, and a named residual on a low-memory 32-bit one,
-        // where that allocation can fail and failing means aborting.
+        // bounded by the pre-scan above. Xls is bounded by size above
+        // (v050), which bounds its cell count but not its span: the span is
+        // bounded only by the format's maxima, 65,536 x 256 cells a sheet,
+        // a named residual on a low-memory 32-bit box, where that
+        // allocation can fail and failing means aborting.
         dense_sheets(&mut wb, want_lines)?
     };
     if text.is_empty() {

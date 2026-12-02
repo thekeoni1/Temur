@@ -13,6 +13,13 @@ use super::{parse_input, resolve_path, ShownState, Tool, ToolCtx, ToolError, Too
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+/// v050: the largest text file edit changes. Edit holds the file and the
+/// edited copy, and the fuzzy matcher adds 16 bytes a line on i686 (a span
+/// and a trimmed slice), so the worst case at this bound is a file of empty
+/// lines: 4 MiB + 64 MiB = 68 MiB, beside the 64 MiB in-place workbook
+/// bound. The edited length is held to the same bound before it is built.
+const EDIT_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Deserialize)]
 struct Params {
     #[serde(rename = "filePath")]
@@ -90,6 +97,15 @@ impl Tool for EditTool {
                 path.display()
             )));
         }
+        // v050: refused before it is read (meta.len() is u64 on every target).
+        if meta.len() > EDIT_MAX_FILE_BYTES {
+            return Err(ToolError::failed(format!(
+                "{} is {} bytes, over the {} MiB limit for files edit changes; nothing was changed. Change it with bash, or ask the user.",
+                path.display(),
+                meta.len(),
+                EDIT_MAX_FILE_BYTES / (1024 * 1024)
+            )));
+        }
         let content = std::fs::read_to_string(&path).map_err(|e| read_error(&path, e))?;
         // F28: the same two expressions read uses, so equal files compare
         // equal against what a read recorded.
@@ -112,12 +128,18 @@ impl Tool for EditTool {
         if applied > 0 {
             return Err(already_applied_error(applied as u64, matches as u64, p.replace_all));
         }
+        // v050: the edited length, in u64, before the copy is built.
+        let uses = if p.replace_all { matches as u64 } else { 1 };
+        check_edited_len(
+            &path,
+            xlsx::edited_len(content.len() as u64, uses, p.old_string.len() as u64, p.new_string.len() as u64),
+        )?;
         let (new_content, count) = if p.replace_all {
             (content.replace(&p.old_string, &p.new_string), matches)
         } else {
             (content.replacen(&p.old_string, &p.new_string, 1), 1)
         };
-        std::fs::write(&path, new_content).map_err(|e| ToolError::failed(e.to_string()))?;
+        write_edited(&path, new_content.as_bytes())?;
         // T19: an edit arms write's read-first check, as a read does. Since
         // F27 only an edit that applied counts: a refused edit (not found,
         // ambiguous, block-anchor on an unread file) says nothing about what
@@ -263,13 +285,16 @@ impl EditTool {
                 } else {
                     adjusted
                 };
+                check_edited_len(
+                    path,
+                    (content.len() as u64 - range.len() as u64).saturating_add(replacement.len() as u64),
+                )?;
                 let mut new_content =
                     String::with_capacity(content.len() + replacement.len());
                 new_content.push_str(&content[..range.start]);
                 new_content.push_str(&replacement);
                 new_content.push_str(&content[range.end..]);
-                std::fs::write(path, new_content)
-                    .map_err(|e| ToolError::failed(e.to_string()))?;
+                write_edited(path, new_content.as_bytes())?;
                 ctx.record_read(path); // T19/F27: see execute
                 let note = match matcher {
                     matchers::Matcher::LineTrimmed => "whitespace-tolerant match",
@@ -361,6 +386,39 @@ fn quote_only_match(content: &str, old: &str) -> Option<std::ops::Range<usize>> 
         return None;
     }
     Some(start..start + o.len())
+}
+
+/// v050: the edited text over [`EDIT_MAX_FILE_BYTES`] is refused before it
+/// is built.
+fn check_edited_len(path: &std::path::Path, len: u64) -> Result<(), ToolError> {
+    if len > EDIT_MAX_FILE_BYTES {
+        return Err(ToolError::failed(format!(
+            "{}: the edited file would be {len} bytes, over the {} MiB limit for files edit changes; nothing was changed.",
+            path.display(),
+            EDIT_MAX_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
+/// v050: the edited text written through the shared safe write, never by a
+/// truncating `std::fs::write`. A symlink is resolved first, so the link
+/// stays a link and its target changes.
+fn write_edited(path: &std::path::Path, bytes: &[u8]) -> Result<(), ToolError> {
+    use crate::tools::safe_write::{self, WriteError};
+    let target = std::fs::canonicalize(path).map_err(|e| ToolError::failed(e.to_string()))?;
+    let mut fill = |w: &mut dyn std::io::Write| w.write_all(bytes);
+    safe_write::replace_existing(&target, "edit", &mut fill).map_err(|e| {
+        let shown = path.display();
+        ToolError::failed(match e {
+            WriteError::Untouched(r) => format!("{shown}: writing the edited file failed ({r}); the file is unchanged."),
+            WriteError::Incomplete { error, temp } => format!(
+                "{shown}: writing the edited file failed ({error}), so {shown} may be incomplete; the edited file is kept at {}.",
+                temp.display()
+            ),
+            WriteError::Direct(r) => r,
+        })
+    })
 }
 
 /// The edit tool's answer when it cannot read `path` as text.
