@@ -108,11 +108,12 @@ struct Cfb<'a> {
     file: &'a [u8],
     /// Sector size in bytes, 512 or 4096.
     size: u64,
-    /// Whole sectors after the header. Sector k is at (k + 1) * size; a
-    /// sector the file does not hold whole is refused, which is stricter
-    /// than calamine (it accepts a partial last sector and panics on the
-    /// one after, cfb.rs:294-306).
+    /// Whole sectors after the header. Sector k is at (k + 1) * size.
     sectors: u64,
+    /// The bytes of a partial last sector, sector `sectors`, if the file
+    /// ends inside one. calamine returns such a sector short (cfb.rs:
+    /// 293-312); v0.45.5 (X3 a) reads it where it completes a sized chain.
+    partial: u64,
     fat: Vec<u32>,
     dirs: Vec<Dir>,
     mini_stream: Vec<u8>,
@@ -182,6 +183,7 @@ impl<'a> Cfb<'a> {
             file,
             size,
             sectors,
+            partial: len % size,
             fat: Vec::new(),
             dirs: Vec::new(),
             mini_stream: Vec::new(),
@@ -279,24 +281,51 @@ impl<'a> Cfb<'a> {
     /// A FAT chain, as calamine's `get_chain` (cfb.rs:314-333): take the
     /// sector, keep up to `len` bytes in all, stop at `len` or ENDOFCHAIN.
     /// Every next id must index the FAT (calamine panics otherwise), and a
-    /// chain longer than the file has sectors is a cycle.
+    /// chain longer than the file has sectors is a cycle (calamine copies
+    /// round a cycle until it has `len` bytes; refusing it is stricter).
     fn chain(&self, start: u32, len: u64) -> Walk<Vec<u8>> {
+        self.chain_or_beyond(start, len).map_err(|_| Scan::Malformed)
+    }
+
+    /// `chain`, telling apart the one break calamine reports as an error
+    /// rather than a panic: a sector id past `file length / size`
+    /// (SectorBeyondEof, cfb.rs:109 and 294). `Err(true)` is that one.
+    ///
+    /// The last sector may be partial (X3 a) only if the bytes the file
+    /// holds of it complete the chain's `len`: a stream cut short stays
+    /// refused, which is stricter than calamine (it returns a short stream).
+    /// No byte past the file's end is ever taken, so calamine's zero-filled
+    /// re-read of a partial sector cannot differ from it.
+    fn chain_or_beyond(&self, start: u32, len: u64) -> Result<Vec<u8>, bool> {
+        let maxid = self.file.len() as u64 / self.size;
         let mut out = Vec::new();
         let mut id = start;
         let mut steps: u64 = 0;
         while id != ENDOFCHAIN {
             steps += 1;
-            if steps > self.sectors {
-                return Err(Scan::Malformed);
+            if steps > self.sectors + 1 {
+                return Err(false);
             }
-            let sector = self.sector(id)?;
+            if u64::from(id) > maxid {
+                return Err(true);
+            }
+            let sector = match self.sector(id) {
+                Ok(s) => s,
+                Err(_) if u64::from(id) == self.sectors && self.partial > 0 => {
+                    &self.file[((self.sectors + 1) * self.size) as usize..]
+                }
+                Err(_) => return Err(false),
+            };
             let remaining = len - out.len() as u64;
             let take = (sector.len() as u64).min(remaining) as usize;
             out.extend_from_slice(&sector[..take]);
             if out.len() as u64 >= len {
                 break;
             }
-            id = *self.fat.get(id as usize).ok_or(Scan::Malformed)?;
+            if (sector.len() as u64) < self.size {
+                return Err(false);
+            }
+            id = *self.fat.get(id as usize).ok_or(false)?;
         }
         Ok(out)
     }
@@ -304,7 +333,11 @@ impl<'a> Cfb<'a> {
     /// A minifat chain over the mini stream. calamine reads a mini sector
     /// past the mini stream from wherever its file reader stands
     /// (cfb.rs:159, 287-310); here every mini sector must lie inside it.
-    fn mini_chain(&self, start: u32, len: u64) -> Walk<Vec<u8>> {
+    /// `Err(true)` for a mini sector id past calamine's mini maxid,
+    /// `file length / size * 8` (cfb.rs:159, checked in `Sectors::get`,
+    /// cfb.rs:294), which calamine reports as an error.
+    fn mini_chain(&self, start: u32, len: u64) -> Result<Vec<u8>, bool> {
+        let maxid = self.file.len() as u64 / self.size * 8;
         let mut out = Vec::new();
         let mut id = start;
         let mut steps: u64 = 0;
@@ -312,12 +345,15 @@ impl<'a> Cfb<'a> {
         while id != ENDOFCHAIN {
             steps += 1;
             if steps > limit {
-                return Err(Scan::Malformed);
+                return Err(false);
+            }
+            if u64::from(id) > maxid {
+                return Err(true);
             }
             let s = u64::from(id) * MINI_SECTOR;
             let e = s + MINI_SECTOR;
             if e > self.mini_stream.len() as u64 {
-                return Err(Scan::Malformed);
+                return Err(false);
             }
             let block = &self.mini_stream[s as usize..e as usize];
             let remaining = len - out.len() as u64;
@@ -326,31 +362,40 @@ impl<'a> Cfb<'a> {
             if out.len() as u64 >= len {
                 break;
             }
-            id = *self.mini_fat.get(id as usize).ok_or(Scan::Malformed)?;
+            id = *self.mini_fat.get(id as usize).ok_or(false)?;
         }
         Ok(out)
     }
 
     /// The stream calamine reads (xls.rs:474-479): the first entry named
-    /// Workbook, else Book, WORKBOOK, BOOK. If the first one present cannot
-    /// be walked the file is refused, even where calamine would fall
-    /// through to a later name.
+    /// Workbook, else Book, WORKBOOK, BOOK. As calamine's `.or_else`, a
+    /// name whose chain ends in calamine's error (a sector past maxid) falls
+    /// through to the next name (X3 c); any other break in a present entry
+    /// is a panic or a loop in calamine and is refused. A stream under 4096
+    /// bytes with no mini stream stays refused (X3 b).
     fn workbook_stream(&self) -> Walk<Vec<u8>> {
-        let dir = ["Workbook", "Book", "WORKBOOK", "BOOK"]
-            .iter()
-            .find_map(|n| self.dirs.iter().find(|d| d.is(n)))
-            .ok_or(Scan::Malformed)?;
-        if dir.len > self.file.len() as u64 {
-            return Err(Scan::Malformed);
-        }
-        if dir.len < MINI_CUTOFF {
-            if self.mini_stream.is_empty() {
+        for name in ["Workbook", "Book", "WORKBOOK", "BOOK"] {
+            let Some(dir) = self.dirs.iter().find(|d| d.is(name)) else {
+                continue;
+            };
+            if dir.len > self.file.len() as u64 {
                 return Err(Scan::Malformed);
             }
-            self.mini_chain(dir.start, dir.len)
-        } else {
-            self.chain(dir.start, dir.len)
+            let walked = if dir.len < MINI_CUTOFF {
+                if self.mini_stream.is_empty() {
+                    return Err(Scan::Malformed);
+                }
+                self.mini_chain(dir.start, dir.len)
+            } else {
+                self.chain_or_beyond(dir.start, dir.len)
+            };
+            match walked {
+                Ok(s) => return Ok(s),
+                Err(true) => continue,
+                Err(false) => return Err(Scan::Malformed),
+            }
         }
+        Err(Scan::Malformed)
     }
 }
 

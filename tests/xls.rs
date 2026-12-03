@@ -1076,3 +1076,94 @@ fn cells_near_their_cap_and_text_near_its_cap_read_together() {
     let out = read_bytes(&f).unwrap();
     assert!(out.output.contains("== Sheet: Data =="), "{}", out.output);
 }
+
+// ============================================== v0.45.5 (X3 a and c)
+
+/// The honest workbook in a stream that ends 100 bytes into its last
+/// 512-byte sector, with the file's last sector unpadded: the stream is
+/// complete in the bytes the file holds.
+fn honest_unpadded() -> (Vec<u8>, usize) {
+    let mut s = workbook(&[("Data", honest_sheet())], &["item", "value", "calc"], &[]);
+    s.resize(4096 + 100, 0);
+    let f = cfb(&s, false);
+    // header, FAT and directory sectors, then the stream's 4,196 bytes.
+    let end = 3 * 512 + s.len();
+    (f, end)
+}
+
+#[test]
+fn a_last_sector_cut_short_after_the_stream_reads() {
+    let (f, end) = honest_unpadded();
+    assert!(f.len() > end, "the builder pads the last sector");
+    assert!(Xls::new(Cursor::new(f[..end].to_vec())).is_ok());
+    let out = read_bytes(&f[..end]).unwrap();
+    assert_eq!(content_of(&out.output), HONEST_CONTENT);
+}
+
+#[test]
+fn a_last_sector_cut_inside_the_stream_is_still_refused() {
+    let (f, end) = honest_unpadded();
+    assert_eq!(refused(&f[..end - 50]), MALFORMED);
+    assert_eq!(refused(&f[..end - 1]), MALFORMED);
+}
+
+/// The honest file with a "Book" entry beside "Workbook", both naming the
+/// same stream, and then "Workbook" broken by `breaker`.
+fn with_book(breaker: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    let mut f = honest_file();
+    // The directory is sector 1 (offset 1024): Root, Workbook, then two
+    // empty entries; the third becomes "Book".
+    let wb = f[1024 + 128..1024 + 256].to_vec();
+    let mut book = dirent("Book", 2, NOSTREAM, 0, 0);
+    book[116..124].copy_from_slice(&wb[116..124]);
+    f[1024 + 256..1024 + 384].copy_from_slice(&book);
+    breaker(&mut f);
+    f
+}
+
+#[test]
+fn a_broken_workbook_stream_falls_back_to_book() {
+    // "Workbook" starts at a sector past the end of the file: calamine's
+    // SectorBeyondEof, and its `.or_else` reads "Book" (xls.rs:474-479).
+    let f = with_book(|f| set32(f, 1024 + 128 + 116, 0x00FF_0000));
+    assert!(Xls::new(Cursor::new(f.clone())).is_ok());
+    let out = read_bytes(&f).unwrap();
+    assert_eq!(content_of(&out.output), HONEST_CONTENT);
+}
+
+/// Whether calamine itself panics opening `f` (the hook silenced).
+fn calamine_panics(f: &[u8]) -> bool {
+    let f = f.to_vec();
+    let hushed = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(move || Xls::new(Cursor::new(f)).is_ok());
+    std::panic::set_hook(hushed);
+    r.is_err()
+}
+
+#[test]
+fn a_workbook_stream_broken_in_a_way_calamine_panics_on_is_still_refused() {
+    // 130 more sectors of zeros put maxid at 141, past the one FAT sector's
+    // 128 entries. "Workbook" starts at sector 135: the file holds it and
+    // it is not past maxid, so calamine reads it and then indexes the FAT
+    // at 135 and panics (cfb.rs:330) instead of falling through to "Book".
+    let f = with_book(|f| {
+        f.extend(vec![0u8; 130 * 512]);
+        set32(f, 1024 + 128 + 116, 135);
+    });
+    assert!(calamine_panics(&f));
+    assert_eq!(refused(&f), MALFORMED);
+}
+
+#[test]
+fn a_workbook_stream_whose_chain_reads_empty_at_the_end_is_refused_though_calamine_falls_back() {
+    // Stricter than calamine, and deliberate: "Workbook" starts at sector
+    // 10 of a file that holds sectors 0-9. calamine reads it as empty (it
+    // starts exactly at the end of what it has read), follows the FAT to
+    // FREESECT, errors past maxid and falls back to "Book". The pre-scan
+    // falls through only when the chain names a sector past maxid; it
+    // stops at the empty sector before that, so this is refused.
+    let f = with_book(|f| set32(f, 1024 + 128 + 116, 10));
+    assert!(!calamine_panics(&f));
+    assert_eq!(refused(&f), MALFORMED);
+}
