@@ -796,6 +796,9 @@ fn xls_layout_within_cap(path: &Path) -> Result<(), ToolError> {
         Scan::TooLarge(n) => Err(ToolError::failed(format!(
             "This .xls workbook would lay out {n} cells, over the {MAX_XLS_LAYOUT_CELLS} cell limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract the part you need with bash."
         ))),
+        Scan::TooSlow => Err(ToolError::failed(
+            "This .xls workbook is built in a way that would take too long to open; ask the user to save it as .xlsx, or extract the part you need with bash.",
+        )),
         Scan::TooMuchText(n) => Err(ToolError::failed(format!(
             "This .xls workbook could take {n} bytes of memory to open, over the {MAX_XLS_TEXT_BYTES} byte limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract the part you need with bash."
         ))),
@@ -808,6 +811,13 @@ fn xls_layout_within_cap(path: &Path) -> Result<(), ToolError> {
 #[doc(hidden)]
 pub fn xls_text_figure(bytes: &[u8]) -> Option<u64> {
     xls_prescan::text_figure(bytes, MAX_XLS_LAYOUT_CELLS)
+}
+
+/// v0.45.5: the pre-scan's work figures for .xls bytes, uncapped:
+/// `[sst_moves, formula_moves]`. Not part of the tool surface.
+#[doc(hidden)]
+pub fn xls_work_figures(bytes: &[u8]) -> Option<[u64; 2]> {
+    xls_prescan::work_figures(bytes, MAX_XLS_LAYOUT_CELLS)
 }
 
 /// The parts a workbook read will inflate, against the decompression cap.

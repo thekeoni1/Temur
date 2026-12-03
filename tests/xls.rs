@@ -1167,3 +1167,100 @@ fn a_workbook_stream_whose_chain_reads_empty_at_the_end_is_refused_though_calami
     assert!(!calamine_panics(&f));
     assert_eq!(refused(&f), MALFORMED);
 }
+
+// ======================================= v0.45.5: the work bound
+//
+// Tested by the pre-scan's own work counts, never by wall-clock time.
+
+const SLOW: &str = "This .xls workbook is built in a way that would take too long to open; ask the user \
+                    to save it as .xlsx, or extract the part you need with bash.";
+const MAX_SST_MOVES: u64 = 1 << 26;
+const MAX_FORMULA_MOVES: u64 = 1 << 31;
+
+fn work(bytes: &[u8]) -> [u64; 2] {
+    temur::tools::xls_work_figures(bytes).expect("the pre-scan walks the file")
+}
+
+/// One formula: PtgInt 0, then `k` PtgAttrSpace tokens of 255 spaces, each
+/// inserted at the start of the text (the only operand starts at 0).
+fn attr_space_at_zero(k: usize) -> Vec<u8> {
+    let mut rgce = vec![0x1E, 0, 0];
+    for _ in 0..k {
+        rgce.extend_from_slice(&[0x19, 0x40, 0x00, 0xFF]);
+    }
+    cfb4(&stream(&[], &[("Data", cat(&[&dimensions(0, 1, 0, 1), &formula_rgce(0, 0, 0.0, &rgce)]))], false))
+}
+
+/// The moves counted for `attr_space_at_zero(k)`: before the i-th token
+/// the text bound is 1 + 255 i ("0" and i runs of spaces), and its 255
+/// inserts each move at most that plus the spaces already inserted.
+fn attr_moves(k: u64) -> u64 {
+    (0..k).map(|i| 255 * (1 + 255 * i + 255)).sum()
+}
+
+#[test]
+fn formula_inserts_at_the_limit_pass_and_one_token_more_is_refused() {
+    let mut k = 1;
+    while attr_moves(k + 1) <= MAX_FORMULA_MOVES {
+        k += 1;
+    }
+    let at = attr_space_at_zero(k as usize);
+    assert_eq!(work(&at)[1], attr_moves(k));
+    assert!(attr_moves(k) <= MAX_FORMULA_MOVES);
+    assert!(read_bytes(&at).is_ok());
+    let over = attr_space_at_zero(k as usize + 1);
+    assert_eq!(work(&over)[1], attr_moves(k + 1));
+    assert_eq!(refused(&over), SLOW);
+}
+
+#[test]
+fn a_long_continue_list_after_an_sst_at_the_limit_reads_and_one_more_is_refused() {
+    let sst_with = |n: usize| {
+        let g = cat(&[&rec(0x00FC, &[0; 8]), &rec(0x003C, &[]).repeat(n)]);
+        cfb4(&stream(&g, &[("Data", cat(&[&dimensions(0, 1, 0, 1), &number(0, 0, 1.0)]))], false))
+    };
+    let at = sst_with(8192);
+    assert_eq!(work(&at)[0], MAX_SST_MOVES);
+    assert!(read_bytes(&at).is_ok());
+    let over = sst_with(8193);
+    assert_eq!(work(&over)[0], 8193 * 8193);
+    assert_eq!(refused(&over), SLOW);
+}
+
+#[test]
+fn sheets_that_walk_the_same_records_again_are_refused_after_two_passes() {
+    // BOUNDSHEETs whose offset is 0, the globals BOF: each sheet walk is
+    // the globals. Two sheets over a padded stream read. With 400 the
+    // globals are the stream (no padding) and the third walk passes two
+    // passes over it, so it is refused before that walk ends.
+    let globals = |n: usize| {
+        let mut g = bof(0x0005);
+        for i in 0..n {
+            g.extend(boundsheet(0, &format!("S{i}")));
+        }
+        g.extend(eof());
+        cfb4(&g)
+    };
+    assert!(read_bytes(&globals(2)).is_ok());
+    assert_eq!(refused(&globals(400)), SLOW);
+    assert_eq!(refused(&globals(10_000)), SLOW);
+}
+
+#[test]
+fn the_r_cpu_shapes_are_refused() {
+    // v055 R's quadratic shapes at their smallest R size: 1,000 inserts of
+    // 255 at offset 0, 10,000 sheets at offset 0, 50,000 empty CONTINUEs.
+    assert_eq!(refused(&attr_space_at_zero(1000)), SLOW);
+    let g = cat(&[&rec(0x00FC, &[0; 8]), &rec(0x003C, &[]).repeat(50_000)]);
+    let f = cfb4(&stream(&g, &[("Data", dimensions(0, 1, 0, 1))], false));
+    assert_eq!(refused(&f), SLOW);
+}
+
+#[test]
+fn honest_files_do_no_counted_work_worth_the_name() {
+    // The honest workbooks above: work figures far under both limits.
+    for f in [honest_file(), cfb(&workbook(&[("Data", honest_sheet())], &["item", "value", "calc"], &[]), false)] {
+        let [sst, fmla] = work(&f);
+        assert!(sst <= 1 && fmla <= 64, "{sst} {fmla}");
+    }
+}

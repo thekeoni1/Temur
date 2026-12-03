@@ -39,6 +39,10 @@ pub(super) enum Scan {
     /// The text and record structures would exceed the text cap; the
     /// figure is the bytes counted.
     TooMuchText(u64),
+    /// Opening it would take time that grows with the square of its size:
+    /// sheets walked over and over, a long CONTINUE list after an SST, or
+    /// formula text moved byte by byte (v0.45.5, see `Work`).
+    TooSlow,
     /// The scan could not walk the file to its end.
     Malformed,
 }
@@ -86,11 +90,23 @@ pub(super) fn scan(file: &[u8], cells: u64, text: u64) -> Scan {
 fn walk(file: &[u8], cells: u64, text: u64) -> Walk<()> {
     let cfb = Cfb::open(file, cells)?;
     let stream = cfb.workbook_stream()?;
-    let figure = biff(&stream, cells)?;
-    if figure > text {
-        return Err(Scan::TooMuchText(figure));
+    let f = biff(&stream, cells)?;
+    if f.text > text {
+        return Err(Scan::TooMuchText(f.text));
+    }
+    if f.sst_moves > MAX_SST_MOVES || f.formula_moves > MAX_FORMULA_MOVES {
+        return Err(Scan::TooSlow);
     }
     Ok(())
+}
+
+/// The work figures alone, uncapped (the sheet walk keeps its own early
+/// stop), for tests: `[sst_moves, formula_moves]`.
+pub(super) fn work_figures(file: &[u8], cells: u64) -> Option<[u64; 2]> {
+    let cfb = Cfb::open(file, cells).ok()?;
+    let stream = cfb.workbook_stream().ok()?;
+    let f = biff(&stream, u64::MAX).ok()?;
+    Some([f.sst_moves, f.formula_moves])
 }
 
 /// The text figure alone, with no cap on it or on the cells (the DIFAT
@@ -99,7 +115,7 @@ fn walk(file: &[u8], cells: u64, text: u64) -> Walk<()> {
 pub(super) fn text_figure(file: &[u8], cells: u64) -> Option<u64> {
     let cfb = Cfb::open(file, cells).ok()?;
     let stream = cfb.workbook_stream().ok()?;
-    biff(&stream, u64::MAX).ok()
+    biff(&stream, u64::MAX).ok().map(|f| f.text)
 }
 
 // ------------------------------------------------------------------ CFB
@@ -857,6 +873,7 @@ fn formula(
     names: &[u32],
     sheet: u64,
     stack: &mut Vec<u64>,
+    work: &mut u64,
 ) -> Formula {
     stack.clear();
     if rgce.len() < 2 {
@@ -882,6 +899,19 @@ fn formula(
             if stack.is_empty() {
                 return Formula::Error { built: len };
             }
+        };
+    }
+    // The bytes after the last operand's start: what an insert there, or a
+    // split_off there, moves. A stack entry is the text bound when that
+    // operand was pushed, so the difference bounds what was added since.
+    macro_rules! tail {
+        () => {
+            stack.last().map_or(0, |p| len - p)
+        };
+    }
+    macro_rules! moved {
+        ($n:expr) => {
+            *work = work.saturating_add($n)
         };
     }
     while let Some((&ptg, rest)) = r.split_first() {
@@ -921,19 +951,24 @@ fn formula(
                 0
             }
             // Binary operators: at most two bytes.
+            // split_off of the second operand, written back (xls.rs:1539-1540).
             0x03..=0x11 => {
-                if stack.pop().is_none() {
+                let Some(e2) = stack.pop() else {
                     return Formula::Error { built: len };
-                }
+                };
+                moved!((len - e2).saturating_mul(2));
                 2
             }
+            // An insert at the last operand's start (xls.rs:1544-1556).
             0x12 | 0x13 => {
                 last!();
+                moved!(tail!());
                 1
             }
             0x14 => 1,
             0x15 => {
                 last!();
+                moved!(tail!());
                 2
             }
             0x16 => {
@@ -976,8 +1011,11 @@ fn formula(
                         need!(2);
                         r = &r[2..];
                         last!();
+                        moved!(tail!().saturating_mul(2));
                         5
                     }
+                    // cch inserts, one character each, at the last
+                    // operand's start (xls.rs:1602-1604).
                     0x40 | 0x41 => {
                         last!();
                         need!(1);
@@ -987,6 +1025,7 @@ fn formula(
                         need!(2);
                         let cch = u64::from(r[1]);
                         r = &r[2..];
+                        moved!(cch.saturating_mul(tail!() + cch));
                         cch
                     }
                     _ => return Formula::Error { built: len },
@@ -1057,6 +1096,8 @@ fn formula(
                     let start = stack[stack.len() - argc];
                     stack.truncate(stack.len() - argc);
                     stack.push(start);
+                    // split_off of the arguments, copied back in pieces.
+                    moved!((len - start).saturating_mul(2));
                 } else {
                     stack.push(len);
                 }
@@ -1114,6 +1155,39 @@ struct Tally {
     built: u64,
     /// The longest CONTINUE list one record collects.
     conts: u64,
+    /// See `Work`.
+    sst_moves: u64,
+    formula_moves: u64,
+}
+
+// ------------------------------------------------------------------ work
+//
+// v0.45.5: three shapes make calamine's open take time that grows with the
+// square of the file (v055 R): BOUNDSHEET offsets that make the sheet walks
+// cover the same records again and again (xls.rs:605-676, and the walk
+// below did the same), a long CONTINUE list after an SST, from which
+// calamine takes each piece with `Vec::remove(0)` (xls.rs:1261), and
+// formula text that calamine moves on every insert or split_off
+// (xls.rs:1539, 1544-1556, 1585, 1602-1604, 1680). Each is counted in
+// units of the work it is and held to a fixed figure; honest files are
+// orders of magnitude under each.
+
+/// The sheet walks may cover the stream at most this many times. Honest
+/// sheets are disjoint (one pass); 2 leaves room for one sheet whose EOF
+/// is missing.
+const SHEET_PASSES: u64 = 2;
+/// The sum over SST records of their CONTINUE count squared: the slots
+/// `remove(0)` shifts, within a factor of 2. 8,192 CONTINUEs in one SST.
+const MAX_SST_MOVES: u64 = 1 << 26;
+/// The bytes formula inserts and split_offs move, summed over every
+/// formula: about a second of memmove on the slowest target.
+const MAX_FORMULA_MOVES: u64 = 1 << 31;
+
+/// The work figures one walk measures.
+struct Figures {
+    text: u64,
+    sst_moves: u64,
+    formula_moves: u64,
 }
 
 impl Tally {
@@ -1132,9 +1206,9 @@ impl Tally {
     }
 }
 
-/// Walks the records, checks the cells against `cells_cap`, and returns the
-/// text figure.
-fn biff(stream: &[u8], cells_cap: u64) -> Walk<u64> {
+/// Walks the records, checks the cells against `cells_cap` and the sheet
+/// walks against SHEET_PASSES, and returns the text and work figures.
+fn biff(stream: &[u8], cells_cap: u64) -> Walk<Figures> {
     let mut tally = Tally::default();
     let mut enc = Enc { utf16: true, biff8: true };
     // Globals, to the first EOF (xls.rs:496-560).
@@ -1196,6 +1270,7 @@ fn biff(stream: &[u8], cells_cap: u64) -> Walk<u64> {
             // SST: each string and its slot. calamine keeps the last SST's
             // strings for the LabelSst cells (xls.rs:548).
             0x00FC => {
+                tally.sst_moves = tally.sst_moves.saturating_add(r.conts.saturating_mul(r.conts));
                 sst_bounds(enc, stream, &r, &mut scratch);
                 for b in &scratch {
                     tally.add(u64::from(*b).saturating_add(STRING));
@@ -1218,6 +1293,8 @@ fn biff(stream: &[u8], cells_cap: u64) -> Walk<u64> {
     // the end of the stream (xls.rs:600-676).
     let mut total: u64 = 0;
     let mut stack: Vec<u64> = Vec::new();
+    let mut walked: u64 = 0;
+    let passes = (stream.len() as u64).saturating_mul(SHEET_PASSES);
     for start in sheets {
         // calamine slices `&stream[pos..]` (xls.rs:606).
         if start > stream.len() as u64 {
@@ -1230,6 +1307,10 @@ fn biff(stream: &[u8], cells_cap: u64) -> Walk<u64> {
         let mut pushed: u64 = 0;
         let mut fmla_pos = (0u32, 0u32);
         while let Some(r) = record(stream, at)? {
+            walked += (r.next - at) as u64;
+            if walked > passes {
+                return Err(Scan::TooSlow);
+            }
             at = r.next;
             tally.record(&r);
             let d = r.data;
@@ -1303,7 +1384,7 @@ fn biff(stream: &[u8], cells_cap: u64) -> Walk<u64> {
                         pushed += 1;
                     }
                     formulas.add(row, col);
-                    let built = match formula(&d[20..], enc, &names, sheet, &mut stack) {
+                    let built = match formula(&d[20..], enc, &names, sheet, &mut stack, &mut tally.formula_moves) {
                         Formula::Text { built } => {
                             tally.add(built);
                             built
@@ -1334,7 +1415,11 @@ fn biff(stream: &[u8], cells_cap: u64) -> Walk<u64> {
             return Err(Scan::TooLarge(total));
         }
     }
-    Ok(tally.total())
+    Ok(Figures {
+        text: tally.total(),
+        sst_moves: tally.sst_moves,
+        formula_moves: tally.formula_moves,
+    })
 }
 
 #[cfg(test)]
@@ -1372,8 +1457,8 @@ mod tests {
         let mut stack = Vec::new();
         let enc = Enc { utf16: true, biff8: true };
         let pi = [3u8, 0, 0x21, 19, 0];
-        assert!(matches!(formula(&pi, enc, &[], 4, &mut stack), Formula::Text { built: 5 }));
+        assert!(matches!(formula(&pi, enc, &[], 4, &mut stack, &mut 0), Formula::Text { built: 5 }));
         let sum = [7u8, 0, 0x1E, 7, 0, 0x22, 1, 4, 0];
-        assert!(matches!(formula(&sum, enc, &[], 4, &mut stack), Formula::Text { built: 9 }));
+        assert!(matches!(formula(&sum, enc, &[], 4, &mut stack, &mut 0), Formula::Text { built: 9 }));
     }
 }
