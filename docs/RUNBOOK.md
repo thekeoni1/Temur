@@ -18561,3 +18561,135 @@ The operator's word, "great, push", was typed in the cut session.
 - x86_64 stays over 10,000,000 bytes; no size claim is made for it.
 - No dogfood or soak of the published v0.45.4 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.5 ship record
+
+2026-12-03. **.xls text bound, shipped at tag `v0.45.5`.** A PATCH
+release: the .xls pre-scan now also bounds the text the spreadsheet
+library builds when it opens a file, and the work opening it takes, and
+two damaged shapes it refused before are read. The range is
+`6dd4184..28d1954`, 6 commits: the text bound (`eb7ae69`), the short
+last sector and the "Book" fallback (`890b21b`), the work bound
+(`861aae4`), the reserve of an .xls name (`d0e1884`), the docs
+(`1608863`), and the bump (`28d1954`). Main was fast-forwarded to them
+and they were pushed together with the tag. The branch itself was not
+pushed. 10 files changed, 1844 insertions and 79 deletions.
+
+- **No dependency change:** Cargo.lock changed only temur's own
+  version. calamine stays at 0.36.1.
+- **Why:** 8 crafted .xls files, none over 8 MiB, ended v0.45.4 on i686
+  with a failed memory allocation under a 512 MiB address-space limit;
+  2 of them did so under 4 GiB as well. A crafted 28,672-byte file kept
+  v0.45.4 busy for over 2 minutes, until a 120 s timeout stopped it.
+  v0.45.5 refuses all 8 with a message, at under 24 MB peak, and
+  refuses the slow file in under 0.1 s.
+
+The CHANGELOG's v0.45.5 item ships as written in `1608863`:
+
+- An .xls file built to swell memory through its text, formulas or names,
+  or to make opening it slow, is refused with a message instead of
+  crashing or stalling temur. Before opening an .xls, temur now also
+  bounds the memory its text takes, refusing one over 64 MiB, and the
+  work opening it would take. An .xls whose last sector is cut short after
+  its data, or whose "Workbook" stream is damaged while a "Book" stream in
+  the same file is intact, is now read.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 55m46s. `scripts/serve.sh stop` stopped the server
+gracefully after the eval. The release binaries are byte-identical to
+the ones evaluated.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.4 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,686,252 | 8.69 | 8,673,324 | +12,928 | 1,313,748 under |
+| x86_64 | 10,293,544 | 10.29 | 10,274,984 | +18,560 | 293,544 over |
+| aarch64 | 8,362,928 | 8.36 | 8,346,096 | +16,832 | 1,637,072 under |
+| armv7 | 8,033,400 | 8.03 | 8,023,176 | +10,224 | 1,966,600 under |
+
+The README gives exact sizes: 8,686,252 bytes on i686 and 10,293,544
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 313,748 bytes under the 9,000,000 check.
+The armv7 figure is the release gate's: the bump moved armv7 from
+8,033,272 bytes at the code gate to 8,033,400, and left the other three
+unchanged.
+
+### Gates
+
+Logs are in `~/v055-logs/`. The report is `~/v055-report.md`.
+
+- `scripts/check.sh` at `d0e1884`, in a pty, exited 0, with 3,454
+  passed and 0 failed, the .xls tests at 44 passed and 0 failed on both
+  container paths.
+- `scripts/bump_version.sh 0.45.5` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and five
+  README pin lines. Nothing was reverted.
+- `release.sh` at `28d1954`, in a pty, exited 0. check.sh ran on both
+  paths, with 54 test-result lines summing to 3,454 passed and 0
+  failed. The size check printed `OK(size): ... is 8686252 bytes,
+  313748 under the limit of 9000000 bytes`, and 4/4 artifacts were
+  gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `758ab004...`).
+
+### Tag, publication and live verification
+
+The operator's word, "publish", was typed in the cut session.
+
+- Annotated tag `v0.45.5` points at `28d1954`, tag object
+  `4141ce1d56e2275422073d8578c5c597863968e8`. The message is
+  `temur v0.45.5 - .xls text bound`.
+- `git push origin main v0.45.5`: main `6dd4184..28d1954`, plus the new
+  tag. The remote carries 60 tags. CI on `28d1954` (run 47216571000)
+  completed with success.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.5`, release id
+  468430022.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.5 section body (470 bytes).
+- The CHANGELOG and the tag are dated 2026-12-03, and the release was
+  published 2026-12-03T22:22:11Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.5`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `62fe7752ba70a5e6ba66ad415ac24ad919756a7d53fff41b43c13cf7232860db` |
+| x86_64-unknown-linux-musl | `2d5e88ecbe55b72001d347dfeeb23c3c2aa59f4d75d20e5258bce98ae5ef979a` |
+| aarch64-unknown-linux-musl | `bbdd8ccc338d7df0cb6446f17683e4a2b7adbd96a97723a6754414a2bce879f3` |
+| armv7-unknown-linux-musleabihf | `0441553ee41e5c453b4532c903e501bbac47578e44816ce3286e27a5cdb5b06c` |
+| SHA256SUMS (428 bytes) | `758ab004895a662dd9a1d601dc48152d8a2dbb679443dd6097edee822c84622f` |
+
+### What this release does NOT establish
+
+- The eval figure is one CPU run, 9/9. No other score is claimed.
+- The pre-scan was checked against crafted files and against .xls files
+  written by one spreadsheet program from temur's own test workbooks.
+  It still refuses two damaged shapes that the library might read: a
+  workbook stream that is short and has no mini stream, and a
+  "Workbook" stream that ends at the first sector past the file's whole
+  sectors, which the library reads as empty before it falls back to a
+  "Book" stream.
+- The 64 MiB is a figure for what the library stores from the file's
+  text, not a ceiling on the process's memory: spare capacity in the
+  library's growing lists and strings, and the buffers that hold the
+  file, are outside it. An honest workbook that repeats long strings
+  across many cells can be over the figure and is refused.
+- A file that makes the spreadsheet library run out of memory for a
+  reason outside the cell and text figures is not caught: an allocation
+  failure ends the process, and the panic catch cannot see it.
+- x86_64 stays over 10,000,000 bytes; no size claim is made for it.
+- No dogfood or soak of the published v0.45.5 asset has run yet. ARM
+  is verified at build level only.
