@@ -322,8 +322,9 @@ fn spreadsheet(
         // still laid out whole and then rendered up to the window. Both are
         // bounded by a pre-scan above. An .xls span is set by its cell
         // positions, up to 65,536 x 65,536 a sheet, and its DIMENSIONS
-        // reserve by a u32 row count, up to 2^32 rows; v0.45.4 measures both
-        // before the open (xls_prescan), where v050 bounded only the size.
+        // reserve by a u32 row count, up to 2^32 - 1 rows; v0.45.4 measures
+        // both before the open (xls_prescan), where v050 bounded only the
+        // size.
         // An .xls reaches dense_sheets through xls_sheets, above.
         dense_sheets(&mut wb, want_lines)?
     };
