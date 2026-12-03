@@ -2,6 +2,14 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.45.4 - 2026-12-03
+
+- A crafted or unusual .xls file is refused with a message instead of
+  crashing temur. Before opening an .xls, temur now measures what it
+  would lay out and refuses one over 2,000,000 cells or one whose
+  structure it cannot walk; a panic inside the spreadsheet library while
+  reading an .xls is caught and refused the same way.
+
 ## v0.45.3 - 2026-12-02
 
 - The release binaries are smaller: the libraries that read and write

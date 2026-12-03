@@ -1666,7 +1666,12 @@ Queued:
 - .xls: v0.45.2 refuses an .xls over 8 MiB, which bounds an ordinary
   file only. A pre-scan of the workbook's records for its cell span,
   before calamine lays it out, would bound a small .xls whose cells sit
-  far apart.
+  far apart. Fixed in v0.45.4: the pre-scan walks the compound file and
+  the BIFF records before calamine opens the file, and refuses a
+  workbook whose sheets together, or whose DIMENSIONS reserve plus cells
+  in one sheet, would lay out more than 2,000,000 cells. A file it cannot walk
+  is refused as malformed, and a panic inside calamine on an .xls is
+  caught and refused the same way.
 - Binary size: the i686 build was within 7 KB of 9,000,000 bytes. Fixed
   in v0.45.3: the document crates are built for size (i686 8,661,388
   bytes, 338,612 under 9,000,000), and scripts/release.sh now fails a
@@ -3177,14 +3182,14 @@ empty, so grep had no document to touch on any arm.
   fragment. The same run still scored PASS, because the pre-registered rule
   asks for the sentinel and no bash calls, and both held.
 - **The xls arm is still laid out whole.** calamine has no streaming
-  reader for it, so a sheet is bounded only by the format's own maxima,
-  65,536 x 256 x 32 bytes = 536,870,912. Survivable on a 64-bit box; on a
-  low-memory 32-bit one that allocation can fail, and a failed allocation
-  aborts rather than unwinding. Measuring it needs a crafted BIFF
-  fixture, and the answer cannot change the design, since there is no
-  streaming reader to move to. v0.45.2 refuses an .xls over 8 MiB; that
-  bounds an ordinary file, not one whose cells sit far apart, so this
-  stays open (queued under T76).
+  reader for it, so a sheet is bounded only by what the file says: cell
+  positions span up to 65,536 x 65,536, and a DIMENSIONS record can
+  reserve up to 2^32 - 1 rows. Corrected in v0.45.4: the earlier figure here,
+  65,536 x 256 x 32 bytes, was wrong. A crafted 5,632-byte .xls ended
+  v0.45.3 with a capacity-overflow panic on i686, and v0.45.2 refuses an
+  .xls over 8 MiB, which bounds an ordinary file, not one whose cells sit
+  far apart. Fixed in v0.45.4 by a pre-scan before calamine opens the
+  file (done under T76).
 - **The 4B reads `write.txt`'s `.pdf` sentence and concludes the
   opposite.** Measurement 1's task 12 run 2 said in its own words that
   the write tool "only supports specific formats like `.md`, `.docx`, or
