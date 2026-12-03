@@ -503,3 +503,576 @@ fn a_calamine_panic_on_an_xls_is_the_malformed_sentence() {
     let file = cfb(&workbook(&[("Data", honest_sheet())], &["item", "value", "calc"], &codepage), false);
     assert_eq!(refused(&file), MALFORMED);
 }
+
+// ======================================================= v0.45.5 (X4)
+//
+// The text calamine builds at open: formula text, shared strings and their
+// per-cell copies, names and sheet names. These files reach tens of MiB of
+// text, so they use a compound file with 4096-byte sectors and as many FAT
+// sectors as the stream needs.
+
+use calamine::{Data, Reader, Xls};
+use std::io::Cursor;
+
+const TEXT_CAP: u64 = 67_108_864;
+
+fn too_much_text(n: u64) -> String {
+    format!(
+        "This .xls workbook could take {n} bytes of memory to open, over the 67108864 byte \
+         limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract \
+         the part you need with bash."
+    )
+}
+
+fn is_text_refusal(err: &str) -> bool {
+    err.starts_with("This .xls workbook could take ")
+        && err.contains(" bytes of memory to open, over the 67108864 byte limit")
+}
+
+/// A version 4 compound file (4096-byte sectors): the header's DIFAT names
+/// up to 109 FAT sectors, then the directory, then the stream.
+fn cfb4(stream: &[u8]) -> Vec<u8> {
+    const S: usize = 4096;
+    // Under 4096 bytes calamine looks in the mini stream; pad as Excel does.
+    let mut stream = stream.to_vec();
+    if stream.len() < S {
+        stream.resize(S, 0);
+    }
+    let stream = &stream[..];
+    let nsec = stream.len().div_ceil(S).max(1);
+    let mut nfat = 1;
+    while nfat + 1 + nsec > nfat * 1024 {
+        nfat += 1;
+    }
+    assert!(nfat <= 109);
+    let first = (nfat + 1) as u32;
+    let mut fat = vec![FATSECT; nfat];
+    fat.push(ENDOFCHAIN); // the directory
+    for i in 0..nsec {
+        fat.push(if i + 1 < nsec { first + i as u32 + 1 } else { ENDOFCHAIN });
+    }
+    fat.resize(nfat * 1024, FREESECT);
+    let mut h = vec![0u8; S];
+    h[..8].copy_from_slice(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1");
+    for (at, v) in [(24, 0x003Eu16), (26, 4), (28, 0xFFFE), (30, 12), (32, 6)] {
+        h[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    let fields = [1u32, nfat as u32, nfat as u32, 0, 4096, ENDOFCHAIN, 0, ENDOFCHAIN, 0];
+    h[40..76].copy_from_slice(&le32s(&fields));
+    let mut difat: Vec<u32> = (0..nfat as u32).collect();
+    difat.resize(109, FREESECT);
+    h[76..512].copy_from_slice(&le32s(&difat));
+    // A v4 root entry may not start at ENDOFCHAIN (cfb.rs:136): point it at
+    // the stream with size 0.
+    let mut root = dirent("Root Entry", 5, 1, first, 0);
+    let mut wb = dirent("Workbook", 2, NOSTREAM, first, 0);
+    wb[120..128].copy_from_slice(&(stream.len() as u64).to_le_bytes());
+    root[120..128].copy_from_slice(&0u64.to_le_bytes());
+    let mut dirs = cat(&[&root, &wb]);
+    dirs.resize(S, 0);
+    let mut body = stream.to_vec();
+    body.resize(nsec * S, 0);
+    cat(&[&h, &le32s(&fat), &dirs, &body])
+}
+
+fn codepage(cp: u16) -> Vec<u8> {
+    rec(0x0042, &cp.to_le_bytes())
+}
+
+/// EXTERNSHEET with one XTI naming sheet 0.
+fn externsheet_one() -> Vec<u8> {
+    rec(0x0017, &[1, 0, 0, 0, 0, 0, 0, 0])
+}
+
+/// BIFF8 LBL with a compressed (flag 0) name and `rgce`.
+fn lbl(name: &[u8], rgce: &[u8]) -> Vec<u8> {
+    let mut d = vec![0, 0, 0, name.len() as u8];
+    d.extend_from_slice(&(rgce.len() as u16).to_le_bytes());
+    d.extend_from_slice(&[0; 8]);
+    d.push(0);
+    d.extend_from_slice(name);
+    d.extend_from_slice(rgce);
+    rec(0x0018, &d)
+}
+
+/// The v054 defined name: 255 bytes of UTF-16 CJK with the high-byte flag,
+/// which calamine reads as 127 characters, 381 UTF-8 bytes.
+fn cjk_lbl() -> Vec<u8> {
+    let mut d = vec![0, 0, 0, 255, 0, 0];
+    d.extend_from_slice(&[0; 8]);
+    d.push(1);
+    d.extend((0..255).map(|i| if i % 2 == 0 { 0x00 } else { 0x4E }));
+    rec(0x0018, &d)
+}
+
+/// BOUNDSHEET with a UTF-16 name.
+fn boundsheet_u16(pos: u32, name: &str) -> Vec<u8> {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let mut d = pos.to_le_bytes().to_vec();
+    d.extend_from_slice(&[0, 0, units.len() as u8, 1]);
+    d.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    rec(0x0085, &d)
+}
+
+/// FORMULA with a cached number and the given parsed expression.
+fn formula_rgce(row: u16, col: u16, cached: f64, rgce: &[u8]) -> Vec<u8> {
+    let mut d = rc(row, col);
+    d.extend_from_slice(&cached.to_le_bytes());
+    d.extend_from_slice(&0u16.to_le_bytes());
+    d.extend_from_slice(&0u32.to_le_bytes());
+    d.extend_from_slice(&(rgce.len() as u16).to_le_bytes());
+    d.extend_from_slice(rgce);
+    rec(0x0006, &d)
+}
+
+/// `first` and then `(first, op)` repeated, as long as one FORMULA record
+/// allows (`k` given or the most that fit).
+fn chain(first: &[u8], op: u8, k: Option<usize>) -> Vec<u8> {
+    let unit = first.len() + 1;
+    let k = k.unwrap_or((65535 - 22 - first.len()) / unit);
+    let mut v = first.to_vec();
+    for _ in 0..k {
+        v.extend_from_slice(first);
+        v.push(op);
+    }
+    v
+}
+
+const PTG_NAME1: [u8; 5] = [0x23, 1, 0, 0, 0];
+
+/// A Workbook stream with arbitrary globals and sheet records, and a
+/// BOUNDSHEET builder (UTF-16 names when `wide`).
+fn stream(globals: &[u8], sheets: &[(&str, Vec<u8>)], wide: bool) -> Vec<u8> {
+    let bs = |p: u32, n: &str| if wide { boundsheet_u16(p, n) } else { boundsheet(p, n) };
+    let g = |pos: &[u32]| {
+        let mut g = bof(0x0005);
+        g.extend_from_slice(globals);
+        for ((n, _), p) in sheets.iter().zip(pos) {
+            g.extend(bs(*p, n));
+        }
+        g.extend(eof());
+        g
+    };
+    let mut off = g(&vec![0; sheets.len()]).len() as u32;
+    let mut pos = Vec::new();
+    let mut bodies = Vec::new();
+    for (_, recs) in sheets {
+        let body = cat(&[&bof(0x0010), recs, &eof()]);
+        pos.push(off);
+        off += body.len() as u32;
+        bodies.push(body);
+    }
+    let mut s = g(&pos);
+    for b in bodies {
+        s.extend(b);
+    }
+    s
+}
+
+/// The bytes calamine holds once open that can be seen from outside: every
+/// cell string, every formula text, every defined name and its formula, and
+/// each sheet name three times. The pre-scan's figure must be at least
+/// this. None if calamine refuses or panics.
+fn calamine_bytes(bytes: &[u8]) -> Option<u64> {
+    let bytes = bytes.to_vec();
+    let hushed = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(move || {
+        let mut x = Xls::new(Cursor::new(bytes)).ok()?;
+        let mut n: u64 = 0;
+        for (name, f) in x.defined_names() {
+            n += (name.len() + f.len()) as u64;
+        }
+        for name in x.sheet_names() {
+            n += 3 * name.len() as u64;
+            if let Ok(r) = x.worksheet_range(&name) {
+                for c in r.used_cells() {
+                    if let Data::String(s) = c.2 {
+                        n += s.len() as u64;
+                    }
+                }
+            }
+            if let Ok(f) = x.worksheet_formula(&name) {
+                for c in f.used_cells() {
+                    n += c.2.len() as u64;
+                }
+            }
+        }
+        Some(n)
+    });
+    std::panic::set_hook(hushed);
+    r.ok().flatten()
+}
+
+fn figure(bytes: &[u8]) -> u64 {
+    temur::tools::xls_text_figure(bytes).expect("the pre-scan walks the file")
+}
+
+/// The figure is at least what calamine holds, and calamine reads it.
+fn assert_bounded(name: &str, bytes: &[u8]) {
+    let held = calamine_bytes(bytes).unwrap_or_else(|| panic!("{name}: calamine opens it"));
+    let fig = figure(bytes);
+    assert!(fig >= held, "{name}: figure {fig} < calamine {held}");
+}
+
+// ------------------------------------------- f-names, at the boundary
+
+/// The v054 shape: one sheet, the 381-byte name, `full` formulas of
+/// `ptgName (ptgName &)*k` and one more of k2 tokens. The figure is:
+///   sheet "Data": 3 x 4 + 512 = 524
+///   the name: 381 + 64, and 19 for its empty formula ("empty rgce" <= 19)
+///   each formula: 381 + 383 k (a name, then "&" and a name per pair)
+///   the largest one again twice (it and a split_off copy while it builds).
+fn f_names(full: usize, k: usize, k2: usize) -> (Vec<u8>, u64) {
+    let t = |k: usize| 381 + 383 * k as u64;
+    let mut recs = dimensions(0, full as u32 + 1, 0, 1);
+    for r in 0..full {
+        recs.extend(formula_rgce(r as u16, 0, 0.0, &chain(&PTG_NAME1, 0x08, Some(k))));
+    }
+    recs.extend(formula_rgce(full as u16, 0, 0.0, &chain(&PTG_NAME1, 0x08, Some(k2))));
+    let fig = 524 + 381 + 64 + 19 + full as u64 * t(k) + t(k2) + 2 * t(k.max(k2));
+    (cfb4(&stream(&cjk_lbl(), &[("Data", recs)], false)), fig)
+}
+
+#[test]
+fn formula_text_just_under_the_cap_reads_and_one_token_more_is_refused() {
+    let (full, k) = (15, 10_000);
+    let (_, base) = f_names(full, k, 0);
+    // One more formula of k2 pairs, as many as fit under the cap.
+    let k2 = ((TEXT_CAP - base) / 383) as usize;
+    let (under, fig) = f_names(full, k, k2);
+    assert!(fig <= TEXT_CAP && TEXT_CAP - fig < 383, "{fig}");
+    assert_eq!(figure(&under), fig);
+    assert!(read_bytes(&under).is_ok());
+    let (over, fig) = f_names(full, k, k2 + 1);
+    assert!(fig > TEXT_CAP);
+    assert_eq!(refused(&over), too_much_text(fig));
+}
+
+#[test]
+fn formula_text_over_two_sheets_is_refused_when_each_is_under() {
+    let sheet = |n: usize| {
+        let mut recs = dimensions(0, n as u32, 0, 1);
+        for r in 0..n {
+            recs.extend(formula_rgce(r as u16, 0, 0.0, &chain(&PTG_NAME1, 0x08, None)));
+        }
+        recs
+    };
+    let one = cfb4(&stream(&cjk_lbl(), &[("A", sheet(9))], false));
+    let two = cfb4(&stream(&cjk_lbl(), &[("A", sheet(9)), ("B", sheet(9))], false));
+    assert!(figure(&one) <= TEXT_CAP);
+    assert!(is_text_refusal(&refused(&two)), "{}", refused(&two));
+}
+
+// ---------------------------------- each amplifier over 8x is refused
+
+fn assert_text_refused(name: &str, bytes: &[u8]) {
+    assert!(bytes.len() <= 8 * 1024 * 1024, "{name}: {} bytes", bytes.len());
+    let err = refused(bytes);
+    assert!(is_text_refusal(&err), "{name}: {err}");
+}
+
+/// The longest sheet name: 255 CJK characters, 765 UTF-8 bytes.
+fn long_sheet() -> String {
+    "\u{4e00}".repeat(255)
+}
+
+#[test]
+fn a_shared_string_copied_into_many_cells_is_refused() {
+    // One SST string of 65,535 characters (196,605 UTF-8 bytes) and 350
+    // LabelSst cells, all at A1: each is a clone (xls.rs:1057).
+    let chars: Vec<u8> = (0..65535u32).flat_map(|_| [0x00, 0x4E]).collect();
+    let mut first = vec![1, 0, 0, 0, 1, 0, 0, 0, 0xFF, 0xFF, 1];
+    let room = (65535 - first.len()) / 2 * 2;
+    first.extend_from_slice(&chars[..room]);
+    let mut g = rec(0x00FC, &first);
+    for part in chars[room..].chunks(65534) {
+        g.extend(rec(0x003C, &cat(&[&[1], part])));
+    }
+    let cells: Vec<u8> = (0..350).flat_map(|_| labelsst(0, 0, 0)).collect();
+    let f = cfb4(&stream(&g, &[("Data", cat(&[&dimensions(0, 1, 0, 1), &cells]))], false));
+    assert_text_refused("sst-clone", &f);
+}
+
+#[test]
+fn a_long_sheet_name_through_3d_references_is_refused() {
+    for (name, first) in [
+        ("f-sheetref", vec![0x3A, 0, 0, 0, 0, 0, 0]),
+        ("f-area3d", vec![0x3B, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ] {
+        let n = if first.len() == 7 { 12 } else { 16 };
+        let mut recs = dimensions(0, n, 0, 1);
+        for r in 0..n {
+            recs.extend(formula_rgce(r as u16, 0, 0.0, &chain(&first, 0x08, None)));
+        }
+        let sheet = long_sheet();
+        let f = cfb4(&stream(&externsheet_one(), &[(&sheet, recs)], true));
+        assert_text_refused(name, &f);
+    }
+}
+
+#[test]
+fn attr_space_and_long_numbers_in_formulas_are_refused() {
+    for (name, first, n) in [
+        ("f-attrspace", vec![0x1E, 0, 0, 0x19, 0x40, 0x00, 0xFF], 36),
+        ("f-num", cat(&[&[0x1F], &(-2.2250738585072014e-308f64).to_le_bytes()]), 34),
+    ] {
+        let mut recs = dimensions(0, n, 0, 1);
+        for r in 0..n {
+            recs.extend(formula_rgce(r as u16, 0, 0.0, &chain(&first, 0x08, None)));
+        }
+        let f = cfb4(&stream(&[], &[("Data", recs)], false));
+        assert_text_refused(name, &f);
+    }
+}
+
+#[test]
+fn many_defined_names_on_a_long_sheet_name_are_refused() {
+    // Each LBL is "<765-byte sheet name>!$A$1" from 26 bytes.
+    let one = lbl(b"", &[0x3A, 0, 0, 0, 0, 0, 0]);
+    let g = cat(&[&externsheet_one(), &one.repeat(90_000)]);
+    let sheet = long_sheet();
+    let f = cfb4(&stream(&g, &[(&sheet, dimensions(0, 1, 0, 1))], true));
+    assert_text_refused("lbl-flood", &f);
+}
+
+#[test]
+fn many_sheets_are_refused() {
+    // 140,000 BOUNDSHEETs, each with its own empty substream.
+    let n = 140_000;
+    let names: Vec<String> = (0..n).map(|i| format!("{i:x}")).collect();
+    let sheets: Vec<(&str, Vec<u8>)> = names.iter().map(|s| (s.as_str(), Vec::new())).collect();
+    let f = cfb4(&stream(&[], &sheets, false));
+    assert_text_refused("boundsheet-flood", &f);
+}
+
+#[test]
+fn labels_that_reserve_more_than_they_hold_are_refused() {
+    // LABEL with cch 65,535 and no characters: calamine reserves cch bytes
+    // before it decodes (xls.rs:1021).
+    let one = rec(0x0204, &cat(&[&rc(0, 0), &[0xFF, 0xFF, 0]]));
+    let f = cfb4(&stream(&[], &[("Data", cat(&[&dimensions(0, 1, 0, 1), &one.repeat(1100)]))], false));
+    assert_text_refused("label-cap", &f);
+}
+
+// ------------------- routes too small to pass the cap in 8 MiB: bounded
+
+#[test]
+fn routes_under_8x_are_counted_at_least_as_calamine_holds_them_and_read() {
+    let sheet_of = |recs: Vec<u8>| cat(&[&dimensions(0, 1, 0, 1), &recs]);
+    let formulas = |first: &[u8]| {
+        (0..4).flat_map(|r| formula_rgce(r, 0, 0.0, &chain(first, 0x08, None))).collect::<Vec<u8>>()
+    };
+    let label_80 = rec(0x0204, &cat(&[&rc(0, 0), &[0xF0, 0x00, 0], &[0x80; 240]]));
+    let merges = rec(0x00E5, &cat(&[&(8191u16).to_le_bytes(), &[0, 0, 1, 0, 0, 0, 1, 0].repeat(8191)]));
+    let mut sst_empty = vec![0u8; 8];
+    sst_empty.extend(vec![0u8; 3 * 20_000]);
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("f-err", cfb4(&stream(&[], &[("Data", sheet_of(formulas(&[0x1C, 0x2B])))], false))),
+        ("f-funcvar", cfb4(&stream(&[], &[("Data", sheet_of(formulas(&[0x22, 0, 0x7E, 0x01])))], false))),
+        ("f-unrec", cfb4(&stream(&[], &[("Data", sheet_of(formula_rgce(9, 9, 0.0, &[]).repeat(20_000)))], false))),
+        ("sst-empty", cfb4(&stream(&rec(0x00FC, &sst_empty), &[("Data", sheet_of(Vec::new()))], false))),
+        ("label-cp1252", cfb4(&stream(&codepage(1252), &[("Data", sheet_of(label_80.repeat(200)))], false))),
+        ("f-str", cfb4(&stream(&codepage(1252), &[("Data", sheet_of(formulas(&cat(&[&[0x17, 0xFF, 0x00], &[0x80; 255]]))))], false))),
+        ("cont-flood", cfb4(&stream(&cat(&[&rec(0x00FF, &[0; 8]), &rec(0x003C, &[]).repeat(50_000)]), &[("Data", sheet_of(Vec::new()))], false))),
+        ("mergecells", cfb4(&stream(&[], &[("Data", sheet_of(merges.repeat(4)))], false))),
+    ];
+    for (name, f) in cases {
+        assert_bounded(name, &f);
+        assert!(read_bytes(&f).is_ok(), "{name} reads");
+    }
+}
+
+// ------------------------------------------ an honest workbook, with names
+
+#[test]
+fn an_honest_workbook_with_a_defined_name_and_formulas_reads_with_its_exact_text() {
+    // Total = Data!$A$1:$A$3; B1 = SUM(Total), C1 = PI(), D1 = "a"&"b",
+    // E1 = Data!$A$1 (3D), with cached values.
+    let area3d = [0x3B, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0];
+    let g = cat(&[&externsheet_one(), &lbl(b"Total", &area3d)]);
+    let ab = cat(&[&[0x17, 1, 0, b'a', 0x17, 1, 0, b'b', 0x08]]);
+    let mut d1 = rc(0, 3);
+    d1.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0xFF, 0xFF]);
+    d1.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    d1.extend_from_slice(&(ab.len() as u16).to_le_bytes());
+    d1.extend_from_slice(&ab);
+    let recs = cat(&[
+        &dimensions(0, 3, 0, 5),
+        &number(0, 0, 1.0),
+        &number(1, 0, 2.0),
+        &number(2, 0, 3.0),
+        &formula_rgce(0, 1, 6.0, &[0x23, 1, 0, 0, 0, 0x22, 1, 4, 0]),
+        &formula_rgce(0, 2, 3.5, &[0x21, 19, 0]),
+        &rec(0x0006, &d1),
+        &string("ab"),
+        &formula_rgce(0, 4, 1.0, &[0x3A, 0, 0, 0, 0, 0, 0]),
+    ]);
+    let f = cfb4(&stream(&g, &[("Data", recs)], false));
+    // calamine parsed every formula, and the figure covers what it holds.
+    let mut x = Xls::new(Cursor::new(f.clone())).unwrap();
+    let texts: Vec<String> = x.worksheet_formula("Data").unwrap().used_cells().map(|c| c.2.clone()).collect();
+    assert_eq!(texts, ["SUM(Total)", "PI()", "\"a\"&\"b\"", "Data!A1"]);
+    assert_eq!(x.defined_names(), [("Total".to_string(), "Data!$A$1:$A$3".to_string())]);
+    assert_bounded("honest-names", &f);
+    let out = read_bytes(&f).unwrap();
+    assert_eq!(
+        content_of(&out.output),
+        "\n1: == Sheet: Data ==\n2: 1,6,3.5,ab,1\n3: 2\n4: 3\n5: \n\n(End of file - total 5 lines)\n"
+    );
+}
+
+// --------------------------------------- the bound, token by token
+
+/// A small seeded generator, so the token mix is the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// One whole token of every kind parse_formula knows, with values that keep
+/// calamine's debug-build arithmetic from overflowing (no row 65535, no
+/// name index 0), and now and then one it does not know.
+fn token(rng: &mut Rng) -> Vec<u8> {
+    let b = |rng: &mut Rng| rng.below(256) as u8;
+    let row = |rng: &mut Rng| (rng.below(65535) as u16).to_le_bytes();
+    match rng.below(31) {
+        0 => cat(&[&[0x3A], &[0, 0], &row(rng), &[b(rng), b(rng)]]),
+        1 => cat(&[&[0x3B], &[0, 0], &row(rng), &row(rng), &[b(rng), b(rng), b(rng), b(rng)]]),
+        2 => vec![0x3C, 0, 0, 0, 0, 0, 0],
+        3 => vec![0x3D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        4 => vec![0x01, 0, 0, 0, 0],
+        5 | 6 | 7 => vec![0x03 + rng.below(15) as u8],
+        8 => vec![0x12 + rng.below(4) as u8],
+        9 => vec![0x16],
+        10 => {
+            let n = rng.below(40) as usize;
+            let flag = rng.below(2) as u8;
+            cat(&[&[0x17, n as u8, flag], &(0..n).map(|_| b(rng)).collect::<Vec<u8>>()])
+        }
+        11 => vec![0x18, 0, 0, 0, 0, 0],
+        12 => vec![0x19, [0x01, 0x02, 0x08, 0x20, 0x21][rng.below(5) as usize], 0, 0],
+        13 => {
+            let n = rng.below(4) as u16;
+            cat(&[&[0x19, 0x04], &n.to_le_bytes(), &vec![0; 2 * (n as usize + 1)]])
+        }
+        14 => vec![0x19, 0x10, 0, 0],
+        15 => vec![0x19, 0x40, rng.below(7) as u8, rng.below(30) as u8],
+        16 => vec![0x1C, [0x00, 0x07, 0x0F, 0x17, 0x1D, 0x24, 0x2A, 0x2B, 0x33][rng.below(9) as usize]],
+        17 => vec![0x1D, b(rng)],
+        18 => cat(&[&[0x1E], &row(rng)]),
+        19 => cat(&[&[0x1F], &f64::from_bits(rng.next()).to_le_bytes()]),
+        20 => vec![0x20, 0, 0, 0, 0, 0, 0, 0],
+        21 => cat(&[&[0x21], &(rng.below(500) as u16).to_le_bytes()]),
+        22 => cat(&[&[0x22, rng.below(4) as u8], &(rng.below(500) as u16).to_le_bytes()]),
+        23 => cat(&[&[0x23], &(1 + rng.below(3) as u32).to_le_bytes()]),
+        24 => cat(&[&[0x24], &row(rng), &[b(rng), b(rng)]]),
+        25 => cat(&[&[0x25], &row(rng), &row(rng), &[b(rng), b(rng), b(rng), b(rng)]]),
+        26 => vec![0x2A, 0, 0, 0, 0],
+        27 => vec![0x2B, 0, 0, 0, 0, 0, 0, 0, 0],
+        28 => vec![0x39, 0, 0, 0, 0, 0, 0],
+        29 => vec![0x1E, 1, 0],
+        _ => vec![[0x02, 0x26, 0x29, 0x2C, 0xFF][rng.below(5) as usize]],
+    }
+}
+
+#[test]
+fn the_figure_covers_calamine_for_seeded_random_formulas() {
+    let names = cat(&[&lbl(b"One", &[0x3A, 0, 0, 0, 0, 0, 0]), &cjk_lbl(), &lbl(b"Three", &[])]);
+    let g = cat(&[&externsheet_one(), &names]);
+    let mut rng = Rng(0x2026_1203_0055);
+    let mut opened = 0;
+    for case in 0..400 {
+        let mut recs = dimensions(0, 8, 0, 1);
+        for r in 0..8 {
+            let mut rgce = Vec::new();
+            for _ in 0..rng.below(60) {
+                rgce.extend(token(&mut rng));
+            }
+            recs.extend(formula_rgce(r, 0, 0.0, &rgce));
+        }
+        for cp in [None, Some(1252)] {
+            let g = match cp {
+                Some(c) => cat(&[&codepage(c), &g]),
+                None => g.clone(),
+            };
+            let sheet = if case % 2 == 0 { "Data".to_string() } else { long_sheet() };
+            let f = cfb4(&stream(&g, &[(&sheet, recs.clone())], case % 2 == 1));
+            if let Some(held) = calamine_bytes(&f) {
+                opened += 1;
+                let fig = figure(&f);
+                assert!(fig >= held, "case {case} cp {cp:?}: figure {fig} < calamine {held}");
+            }
+        }
+    }
+    assert!(opened > 700, "{opened}");
+}
+
+#[test]
+fn the_figure_covers_calamine_for_strings_in_every_form() {
+    // Cell strings, shared strings over CONTINUEs with a flag change, sheet
+    // names and a BOM-led UTF-16 string, under codepage 1200 and 1252.
+    let mut rng = Rng(7);
+    for cp in [None, Some(1252u16), Some(65001)] {
+        let mut sst_d = vec![3, 0, 0, 0, 3, 0, 0, 0];
+        sst_d.extend_from_slice(&[4, 0, 1, 0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00, 0x43, 0x00]);
+        sst_d.extend_from_slice(&[4, 0, 1, 0xFE, 0xFF, 0x00, 0x41]);
+        let mut cont = vec![0];
+        cont.extend_from_slice(&[0x80, 0x81]);
+        cont.extend_from_slice(&[3, 0, 0, b'x', 0xE9, b'z']);
+        let mut g = cp.map(codepage).unwrap_or_default();
+        g.extend(rec(0x00FC, &sst_d));
+        g.extend(rec(0x003C, &cont));
+        let mut recs = cat(&[&dimensions(0, 4, 0, 4), &labelsst(0, 0, 0), &labelsst(0, 1, 1), &labelsst(0, 2, 2)]);
+        for c in 0..3u16 {
+            let n = rng.below(200) as u16;
+            let flag = rng.below(2) as u8;
+            let body: Vec<u8> = (0..n * (1 + flag as u16)).map(|_| rng.below(256) as u8).collect();
+            recs.extend(rec(0x0204, &cat(&[&rc(1, c), &n.to_le_bytes(), &[flag], &body])));
+        }
+        let f = cfb4(&stream(&g, &[("D\u{e9}ta\u{4e00}", recs)], true));
+        assert_bounded(&format!("strings cp {cp:?}"), &f);
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn the_x86_64_sizes_the_figure_uses_are_the_real_ones() {
+    use std::mem::size_of;
+    assert_eq!(size_of::<String>(), 24);
+    assert_eq!(size_of::<(String, (Option<usize>, String))>(), 64);
+    assert_eq!(size_of::<calamine::Dimensions>(), 16);
+    assert_eq!(size_of::<&[u8]>(), 16);
+    assert_eq!(size_of::<calamine::Sheet>(), 32);
+    assert_eq!(size_of::<(usize, String)>(), 32);
+}
+
+#[test]
+fn cells_near_their_cap_and_text_near_its_cap_read_together() {
+    // Ruling (1): the budgets are separate. 1,999,000 value cells from two
+    // corners plus 16 formula cells, and the f-names text just under 64 MiB.
+    let (full, k) = (15, 10_000);
+    let t = |k: usize| 381 + 383 * k as u64;
+    let base = 524 + 381 + 64 + 19 + full as u64 * t(k) + 2 * t(k);
+    let k2 = ((TEXT_CAP - base - 381) / 383) as usize;
+    let mut recs = cat(&[&dimensions(0, 1, 0, 1), &number(0, 0, 1.0), &number(1998, 999, 2.0)]);
+    for r in 0..=full {
+        let kk = if r < full { k } else { k2 };
+        recs.extend(formula_rgce(r as u16, 0, 0.0, &chain(&PTG_NAME1, 0x08, Some(kk))));
+    }
+    let f = cfb4(&stream(&cjk_lbl(), &[("Data", recs)], false));
+    let fig = base + t(k2);
+    assert!(fig <= TEXT_CAP && TEXT_CAP - fig < 383, "{fig}");
+    assert_eq!(figure(&f), fig);
+    let out = read_bytes(&f).unwrap();
+    assert!(out.output.contains("== Sheet: Data =="), "{}", out.output);
+}

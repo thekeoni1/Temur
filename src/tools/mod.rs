@@ -27,6 +27,9 @@ pub use bash::{sandbox_available, APPROVAL_DENIED, SANDBOX_REFUSAL};
 pub use glob::GLOB_NO_FILES;
 pub use grep::GREP_NO_MATCHES;
 pub use guard::KeyGuard;
+/// v0.45.5: the .xls pre-scan's text figure, for tests only.
+#[doc(hidden)]
+pub use office::xls_text_figure;
 /// T54 P3: A1 range parsing, public so the tool tests can pin the shapes
 /// a model actually writes without going through a whole workbook.
 pub mod office_a1 {

@@ -74,6 +74,14 @@ pub const MAX_ODS_SPAN_CELLS: u64 = 2_000_000;
 /// cell, 64 MB at x86_64's 32.
 pub const MAX_XLS_LAYOUT_CELLS: u64 = MAX_ODS_SPAN_CELLS;
 
+/// v0.45.5: ceiling on the text and record structures calamine builds at
+/// open for an .xls (formula text, shared strings and their per-cell copies,
+/// names, sheet names), measured by `xls_prescan` at x86_64 sizes so every
+/// target gives the same verdict. A separate budget from the cells above,
+/// so a dense honest file whose cells come near their cap still has the
+/// whole of this for its text. The same figure as the unzipped cap.
+pub const MAX_XLS_TEXT_BYTES: u64 = MAX_UNZIPPED_BYTES;
+
 /// Extensions this module can turn into text. The read tool consults this
 /// before its binary refusal.
 pub fn is_document(ext: &str) -> bool {
@@ -773,22 +781,33 @@ fn xls_sheets(path: &Path, want_lines: u64) -> Result<(String, bool), ToolError>
     }
 }
 
-/// v0.45.4: the .xls layout against MAX_XLS_LAYOUT_CELLS, before calamine is
+/// v0.45.4: the .xls layout against MAX_XLS_LAYOUT_CELLS, and v0.45.5 its
+/// text against MAX_XLS_TEXT_BYTES, before calamine is
 /// handed the path (see xls_prescan for what is measured and why). The
 /// file's bytes are read into a Vec local to this function, so they are
 /// dropped when it returns, before `open_workbook_auto` runs.
 fn xls_layout_within_cap(path: &Path) -> Result<(), ToolError> {
     use xls_prescan::Scan;
     let bytes = std::fs::read(path).map_err(|e| ToolError::failed(e.to_string()))?;
-    match xls_prescan::scan(&bytes, MAX_XLS_LAYOUT_CELLS) {
+    match xls_prescan::scan(&bytes, MAX_XLS_LAYOUT_CELLS, MAX_XLS_TEXT_BYTES) {
         // calamine refuses an encrypted workbook itself, before laying out
         // any sheet, with the password error spreadsheet_error names.
         Scan::Fits | Scan::Encrypted => Ok(()),
         Scan::TooLarge(n) => Err(ToolError::failed(format!(
             "This .xls workbook would lay out {n} cells, over the {MAX_XLS_LAYOUT_CELLS} cell limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract the part you need with bash."
         ))),
+        Scan::TooMuchText(n) => Err(ToolError::failed(format!(
+            "This .xls workbook could take {n} bytes of memory to open, over the {MAX_XLS_TEXT_BYTES} byte limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract the part you need with bash."
+        ))),
         Scan::Malformed => Err(spreadsheet_error("")),
     }
+}
+
+/// v0.45.5: the pre-scan's text figure for .xls bytes, uncapped, so tests
+/// can hold it against what calamine builds. Not part of the tool surface.
+#[doc(hidden)]
+pub fn xls_text_figure(bytes: &[u8]) -> Option<u64> {
+    xls_prescan::text_figure(bytes, MAX_XLS_LAYOUT_CELLS)
 }
 
 /// The parts a workbook read will inflate, against the decompression cap.

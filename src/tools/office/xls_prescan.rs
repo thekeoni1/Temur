@@ -19,6 +19,10 @@
 //! file is held as a u64. Anything it cannot walk is `Malformed`: by
 //! construction each such file is one calamine would itself reject, panic
 //! on, or loop on.
+//!
+//! v0.45.5 (X4): it also bounds the text calamine builds at open, which a
+//! crafted file can make hundreds of times its own size without moving a
+//! cell (formula text, shared-string copies, names; see the BIFF part).
 
 /// What the scan found.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,6 +36,9 @@ pub(super) enum Scan {
     /// The layout would exceed a cap; the figure is the cells counted at
     /// the check that failed.
     TooLarge(u64),
+    /// The text and record structures would exceed the text cap; the
+    /// figure is the bytes counted.
+    TooMuchText(u64),
     /// The scan could not walk the file to its end.
     Malformed,
 }
@@ -68,18 +75,31 @@ fn u64_at(b: &[u8], at: u64) -> Walk<u64> {
     Ok(lo | (hi << 32))
 }
 
-/// Scan the bytes of an .xls file against `cap` cells.
-pub(super) fn scan(file: &[u8], cap: u64) -> Scan {
-    match walk(file, cap) {
+/// Scan the bytes of an .xls file against `cells` cells and `text` bytes.
+pub(super) fn scan(file: &[u8], cells: u64, text: u64) -> Scan {
+    match walk(file, cells, text) {
         Ok(()) => Scan::Fits,
         Err(verdict) => verdict,
     }
 }
 
-fn walk(file: &[u8], cap: u64) -> Walk<()> {
-    let cfb = Cfb::open(file, cap)?;
+fn walk(file: &[u8], cells: u64, text: u64) -> Walk<()> {
+    let cfb = Cfb::open(file, cells)?;
     let stream = cfb.workbook_stream()?;
-    biff(&stream, cap)
+    let figure = biff(&stream, cells)?;
+    if figure > text {
+        return Err(Scan::TooMuchText(figure));
+    }
+    Ok(())
+}
+
+/// The text figure alone, with no cap on it or on the cells (the DIFAT
+/// bound still uses `cells`), for tests that compare it with what calamine
+/// holds. `None` where the scan does not reach the end.
+pub(super) fn text_figure(file: &[u8], cells: u64) -> Option<u64> {
+    let cfb = Cfb::open(file, cells).ok()?;
+    let stream = cfb.workbook_stream().ok()?;
+    biff(&stream, u64::MAX).ok()
 }
 
 // ------------------------------------------------------------------ CFB
@@ -336,10 +356,18 @@ impl<'a> Cfb<'a> {
 
 // ----------------------------------------------------------------- BIFF
 
-/// One record as calamine's `RecordIter` yields it (xls.rs:1302-1346):
-/// type, data, and the offset after it and any CONTINUE records folded
-/// into it. `Ok(None)` at the end of the stream.
-fn record(s: &[u8], at: usize) -> Walk<Option<(u16, &[u8], usize)>> {
+/// One record as calamine's `RecordIter` yields it (xls.rs:1302-1346): its
+/// type and data, where its CONTINUE records start and how many there are,
+/// and the offset after them. `Ok(None)` at the end of the stream.
+struct Rec<'a> {
+    typ: u16,
+    data: &'a [u8],
+    cont: usize,
+    conts: u64,
+    next: usize,
+}
+
+fn record(s: &[u8], at: usize) -> Walk<Option<Rec<'_>>> {
     let rest = &s[at..];
     if rest.len() < 4 {
         return if rest.is_empty() { Ok(None) } else { Err(Scan::Malformed) };
@@ -350,18 +378,44 @@ fn record(s: &[u8], at: usize) -> Walk<Option<(u16, &[u8], usize)>> {
         return Err(Scan::Malformed);
     }
     let data = &rest[4..4 + len];
-    let mut next = at + 4 + len;
-    let cont = |p: usize| s.len() - p > 4 && s[p] == 0x3C && s[p + 1] == 0x00;
-    if cont(next) {
-        while cont(next) {
-            let l = usize::from(u16::from_le_bytes([s[next + 2], s[next + 3]]));
-            if s.len() - next < l + 4 {
-                return Err(Scan::Malformed);
-            }
-            next += l + 4;
+    let cont = at + 4 + len;
+    let mut next = cont;
+    let mut conts: u64 = 0;
+    let is_cont = |p: usize| s.len() - p > 4 && s[p] == 0x3C && s[p + 1] == 0x00;
+    while is_cont(next) {
+        let l = usize::from(u16::from_le_bytes([s[next + 2], s[next + 3]]));
+        if s.len() - next < l + 4 {
+            return Err(Scan::Malformed);
         }
+        next += l + 4;
+        conts += 1;
     }
-    Ok(Some((typ, data, next)))
+    Ok(Some(Rec { typ, data, cont, conts, next }))
+}
+
+/// The CONTINUE payloads of one record, in order, as calamine's
+/// `Record::continue_record` hands them out (xls.rs:1257-1264).
+struct Pieces<'a> {
+    s: &'a [u8],
+    at: usize,
+    end: usize,
+}
+
+impl<'a> Pieces<'a> {
+    fn new(s: &'a [u8], r: &Rec<'_>) -> Self {
+        Pieces { s, at: r.cont, end: r.next }
+    }
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        if self.at >= self.end {
+            return None;
+        }
+        // `record` checked every header and length up to `end`.
+        let l = usize::from(u16::from_le_bytes([self.s[self.at + 2], self.s[self.at + 3]]));
+        let piece = &self.s[self.at + 4..self.at + 4 + l];
+        self.at += 4 + l;
+        Some(piece)
+    }
 }
 
 /// Extreme positions of the cells calamine collects for one range.
@@ -439,33 +493,686 @@ fn pos(d: &[u8]) -> Walk<(u32, u32)> {
     Ok((u32::from(u16_at(d, 0)?), u32::from(u16_at(d, 2)?)))
 }
 
-fn biff(stream: &[u8], cap: u64) -> Walk<()> {
+// ------------------------------------------------------------------ text
+//
+// v0.45.5 (X4): calamine also builds text at open, for every sheet: each
+// formula's text (xls.rs:657-672), every shared string and a copy of it per
+// LabelSst cell (xls.rs:1057), the defined names and every sheet name three
+// times. A small .xls can make that text hundreds of times its own size
+// (v055 R). The walk below adds up an upper bound on it, in bytes, at the
+// x86_64 sizes on every target so the verdict does not depend on the target.
+// Every figure is a maximum of what the calamine code it names can store;
+// allocator capacity slack is outside it, as Vec capacity is outside the
+// cell count. The cell checks above are separate and unchanged.
+
+/// x86_64 sizes, fixed so every target gives the same verdict. A test pins
+/// them against `size_of` on 64-bit targets.
+const STRING: u64 = 24;
+/// A defined name: `(String, (Option<usize>, String))`.
+const NAME_ENTRY: u64 = 64;
+/// One sheet: its `Sheet` in the metadata (32), its `(usize, String)` in
+/// `sheet_names` (32), its name in `fmla_sheet_names` (24), and its key and
+/// `SheetData` in the map (128) at a half-full B-tree node, with room for
+/// Vec growth.
+const SHEET_ENTRY: u64 = 512;
+/// `Dimensions`, two `(u32, u32)`.
+const MERGE: u64 = 16;
+/// `&[u8]`, one per CONTINUE in a record's `cont` Vec.
+const CONT_REF: u64 = 16;
+/// Calamine's "Unrecognised formula for cell (r, c): {e:?}", at most 95
+/// bytes for the errors parse_formula returns.
+const FORMULA_ERROR: u64 = 128;
+/// "#REF", what a missing sheet name becomes (xls.rs:1468, 1483).
+const NO_SHEET: u64 = 4;
+
+/// The string encoding as calamine holds it: the codepage (UTF-16LE, 1200,
+/// unless a CodePage record names another, xls.rs:500-509) and whether the
+/// BOF said BIFF8 (xls.rs:723-748).
+#[derive(Clone, Copy)]
+struct Enc {
+    utf16: bool,
+    biff8: bool,
+}
+
+/// A bound on what one `XlsEncoding::decode_to` call (cfb.rs:483-512)
+/// appends, with the characters and bytes it consumes, as calamine computes
+/// them. `flag` is the high-byte flag calamine passes (None for BIFF5).
+///
+/// Under codepage 1200 a compressed string (flag 0) is each byte widened
+/// to a UTF-16 unit, so 1 UTF-8 byte under 0x80 and 2 above; an uncompressed
+/// one is bounded per UTF-16 unit, 1, 2 or 3 bytes (a surrogate pair is 4
+/// for two units). Two byte orders change the decoder through the BOM sniff
+/// (UTF-16BE for FE FF, UTF-8 for EF BB BF) and take the general rule. Under
+/// any other codepage the general rule: 3n + 3 for n decoder input bytes,
+/// encoding_rs's own worst case (`max_utf8_buffer_length`, lib.rs:3806-3830),
+/// with n = 2l, since a flag-0 string is widened before it is decoded and a
+/// None flag is widened unless the encoding is single-byte.
+fn decoded(enc: Enc, bytes: &[u8], chars: u64, flag: Option<bool>) -> (u64, u64, usize) {
+    let wide = flag == Some(true);
+    let (l, at) = if wide {
+        let l = (bytes.len() as u64 / 2).min(chars);
+        (l, (l * 2) as usize)
+    } else {
+        let l = (bytes.len() as u64).min(chars);
+        (l, l as usize)
+    };
+    let input = &bytes[..at];
+    let general = l.saturating_mul(6).saturating_add(3);
+    let bound = if !enc.utf16 {
+        general
+    } else if !wide {
+        input.iter().map(|b| if *b < 0x80 { 1 } else { 2 }).sum()
+    } else if input.starts_with(&[0xFE, 0xFF]) || input.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        general
+    } else {
+        input
+            .chunks_exact(2)
+            .map(|u| match u16::from_le_bytes([u[0], u[1]]) {
+                0..=0x7F => 1,
+                0x80..=0x7FF => 2,
+                _ => 3,
+            })
+            .sum()
+    };
+    (bound, l, at)
+}
+
+/// `parse_string` (xls.rs:1001-1024): an XLUnicodeString, or a BIFF5 one.
+/// calamine reserves `cch` bytes before it decodes (xls.rs:1021), so a
+/// 13-byte LABEL can hold 65,535 bytes with no characters in them (v055 R,
+/// label-cap); the bound is the larger of the two.
+fn string_bound(enc: Enc, d: &[u8]) -> u64 {
+    let (flag, head) = if enc.biff8 {
+        (d.get(2).map(|b| b & 1 != 0), 3)
+    } else {
+        (None, 2)
+    };
+    if d.len() < head {
+        return 0;
+    }
+    let cch = u64::from(u16::from_le_bytes([d[0], d[1]]));
+    decoded(enc, &d[head..], cch, flag).0.max(cch)
+}
+
+/// `parse_short_string` (xls.rs:972-999), for a BOUNDSHEET name. Its
+/// reserve of `cch` (xls.rs:995) is at most 255 and inside SHEET_ENTRY.
+fn short_string_bound(enc: Enc, d: &[u8]) -> u64 {
+    if d.is_empty() || (enc.biff8 && d.len() < 2) {
+        return 0;
+    }
+    let cch = u64::from(d[0]);
+    if enc.biff8 {
+        decoded(enc, &d[2..], cch, Some(d[1] & 1 != 0)).0
+    } else {
+        decoded(enc, &d[1..], cch, None).0
+    }
+}
+
+/// The name of an LBL record (xls.rs:786-800). A record too short for it is
+/// one calamine panics on, so it holds no name. Its reserve of `cch`
+/// (xls.rs:793) is at most 255 and inside NAME_ENTRY.
+fn lbl_name_bound(enc: Enc, d: &[u8]) -> u64 {
+    if d.len() < 6 {
+        return 0;
+    }
+    let cch = u64::from(d[3]);
+    if enc.biff8 {
+        // `read_unicode_string_no_cch`: the flag, then exactly cch bytes.
+        let cch_bytes = usize::from(d[3]);
+        match d.get(14..15 + cch_bytes) {
+            Some(b) => decoded(enc, &b[1..], cch, Some(b[0] & 1 != 0)).0,
+            None => 0,
+        }
+    } else {
+        match d.get(14..) {
+            Some(b) => decoded(enc, b, cch, None).0,
+            None => 0,
+        }
+    }
+}
+
+/// Whether an LBL's formula is a 3D reference, which calamine prefixes with
+/// a sheet name (xls.rs:1365-1428, 584-597).
+fn lbl_is_3d(d: &[u8]) -> bool {
+    if d.len() < 6 {
+        return false;
+    }
+    let cce = usize::from(u16::from_le_bytes([d[4], d[5]]));
+    match d.len().checked_sub(cce).map(|at| &d[at..]) {
+        Some([p, ..]) => matches!(p, 0x3A..=0x3D | 0x5A..=0x5D | 0x7A..=0x7D),
+        _ => false,
+    }
+}
+
+/// A bound on each string of one SST record (xls.rs:1107-1125), mirroring
+/// `read_rich_extended_string` and `read_dbcs` across its CONTINUE records
+/// (xls.rs:1170-1244). `None` where calamine returns an error or panics,
+/// which ends the open; the strings counted so far are what it built.
+fn sst_bounds(enc: Enc, s: &[u8], r: &Rec<'_>, out: &mut Vec<u32>) {
+    out.clear();
+    let mut pieces = Pieces::new(s, r);
+    if r.data.len() < 8 {
+        return;
+    }
+    let mut cur: &[u8] = &r.data[8..];
+    loop {
+        if cur.is_empty() {
+            match pieces.next() {
+                Some(p) => cur = p,
+                None => return,
+            }
+        }
+        match sst_string(enc, &mut cur, &mut pieces) {
+            Some(b) => out.push(u32::try_from(b).unwrap_or(u32::MAX)),
+            None => return,
+        }
+    }
+}
+
+fn sst_string<'a>(enc: Enc, cur: &mut &'a [u8], pieces: &mut Pieces<'a>) -> Option<u64> {
+    if cur.is_empty() {
+        return Some(0);
+    }
+    if cur.len() < 3 {
+        return None;
+    }
+    let mut left = u64::from(u16::from_le_bytes([cur[0], cur[1]]));
+    let flags = cur[2];
+    *cur = &cur[3..];
+    let mut runs: u64 = 0;
+    let mut ext: u64 = 0;
+    if flags & 0x8 != 0 {
+        runs = u64::from(u16::from_le_bytes([*cur.first()?, *cur.get(1)?]));
+        *cur = &cur[2..];
+    }
+    if flags & 0x4 != 0 {
+        let v = i32::from_le_bytes([*cur.first()?, *cur.get(1)?, *cur.get(2)?, *cur.get(3)?]);
+        // A negative cbExtRst is a huge usize in calamine: its skip runs out.
+        ext = u64::try_from(v).ok()?;
+        *cur = &cur[4..];
+    }
+    let mut high = flags & 1 != 0;
+    let mut bound: u64 = 0;
+    while left > 0 {
+        let (b, l, at) = decoded(enc, cur, left, Some(high));
+        bound = bound.saturating_add(b);
+        *cur = &cur[at..];
+        left -= l;
+        if left > 0 {
+            let p = pieces.next()?;
+            high = *p.first()? & 1 != 0;
+            *cur = &p[1..];
+        }
+    }
+    skip(cur, pieces, runs * 4)?;
+    skip(cur, pieces, ext)?;
+    Some(bound)
+}
+
+/// `Record::skip` (xls.rs:1266-1278).
+fn skip<'a>(cur: &mut &'a [u8], pieces: &mut Pieces<'a>, mut len: u64) -> Option<()> {
+    while len > 0 {
+        if cur.is_empty() {
+            *cur = pieces.next()?;
+        }
+        let l = (cur.len() as u64).min(len);
+        *cur = &cur[l as usize..];
+        len -= l;
+    }
+    Some(())
+}
+
+/// Counts the bytes `Display` writes, without allocating.
+struct Count(u64);
+
+impl std::fmt::Write for Count {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0 += s.len() as u64;
+        Ok(())
+    }
+}
+
+fn shown(v: impl std::fmt::Display) -> u64 {
+    use std::fmt::Write;
+    let mut c = Count(0);
+    let _ = write!(c, "{v}");
+    c.0
+}
+
+/// One formula, as calamine's `parse_formula` (xls.rs:1439-1796) walks it.
+enum Formula {
+    /// calamine keeps the text; `built` is its bound.
+    Text { built: u64 },
+    /// calamine returns an error and keeps its sentence instead; `built` is
+    /// the bound on the text it built first.
+    Error { built: u64 },
+    /// calamine panics on a short token, which ends the open.
+    Panic { built: u64 },
+}
+
+// The function names and fixed argument counts of calamine 0.36.1's FTAB
+// and FTAB_ARGC (src/utils.rs:182-1162 of calamine 0.36.1, MIT licence,
+// Copyright (c) 2016 Johann Tuffe; temur is MIT too, Cargo.toml `license`
+// and LICENSE). Only the name LENGTHS are copied. Generated from that file;
+// a test checks the longest is 18 and that entry 382 is 18 long.
+const FTAB_NAME_LEN: [u8; 485] = [
+    5, 2, 4, 7, 3, 7, 3, 3, 3, 6, 2, 3, 5, 6, 5, 3, 3, 3, 4, 2, 4, 3, 2, 5, 3,
+    3, 4, 5, 6, 5, 4, 3, 3, 5, 4, 5, 3, 2, 3, 3, 6, 4, 8, 4, 4, 6, 3, 4, 4, 6,
+    5, 6, 6, 4, 4, 6, 2, 2, 4, 3, 4, 4, 3, 4, 5, 4, 4, 3, 5, 4, 7, 4, 6, 6, 3,
+    5, 4, 7, 6, 6, 6, 8, 6, 9, 5, 4, 4, 4, 8, 6, 5, 7, 6, 9, 11, 9, 6, 5, 4, 4,
+    6, 7, 7, 5, 5, 5, 11, 8, 9, 3, 4, 4, 5, 5, 6, 4, 5, 5, 4, 7, 10, 4, 5, 9,
+    4, 4, 5, 6, 8, 7, 1, 1, 5, 6, 5, 7, 5, 8, 6, 4, 9, 9, 3, 3, 3, 7, 7, 7, 8,
+    8, 4, 7, 8, 11, 14, 13, 14, 8, 11, 14, 14, 10, 5, 7, 8, 5, 5, 4, 4, 6, 10,
+    3, 5, 5, 4, 8, 7, 4, 7, 9, 7, 4, 7, 7, 4, 8, 13, 10, 12, 8, 9, 8, 4, 6, 4,
+    7, 5, 5, 9, 7, 10, 10, 0, 0, 8, 5, 7, 8, 5, 6, 4, 4, 7, 9, 3, 4, 4, 0, 0,
+    7, 7, 5, 3, 4, 7, 6, 8, 6, 10, 4, 4, 4, 5, 5, 5, 4, 13, 8, 10, 11, 13, 15,
+    13, 8, 4, 5, 10, 2, 5, 0, 0, 6, 9, 11, 14, 4, 13, 8, 11, 8, 14, 10, 9, 12,
+    12, 11, 10, 11, 12, 6, 8, 7, 7, 9, 7, 6, 6, 10, 9, 4, 9, 5, 4, 6, 9, 5, 9,
+    8, 7, 11, 11, 6, 12, 8, 9, 7, 8, 11, 3, 6, 7, 5, 7, 7, 8, 8, 7, 6, 5, 8, 5,
+    9, 7, 3, 5, 5, 5, 4, 5, 7, 7, 5, 4, 4, 5, 5, 5, 8, 10, 11, 4, 8, 4, 0, 13,
+    9, 11, 5, 14, 15, 15, 14, 7, 7, 8, 5, 7, 10, 12, 17, 5, 7, 10, 12, 5, 11,
+    11, 8, 12, 9, 8, 8, 4, 4, 7, 5, 6, 4, 8, 13, 9, 15, 12, 13, 16, 11, 13, 11,
+    8, 3, 9, 10, 18, 16, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 5, 5, 7, 5, 6, 4,
+    6, 7, 5, 5, 5, 10, 11, 9, 6, 7, 5, 9, 9, 10, 6, 8, 5, 6, 6, 5, 6, 3, 4, 7,
+    7, 7, 7, 4, 4, 8, 8, 7, 8, 4, 9, 9, 7, 10, 10, 5, 5, 8, 8, 7, 6, 8, 7, 5,
+    7, 8, 9, 8, 10, 7, 7, 7, 8, 9, 9, 9, 9, 9, 11, 7, 9, 8, 7, 7, 8, 7, 11, 3,
+    11, 3, 10, 13, 7, 12, 7, 8, 6, 9, 10,
+];
+
+const FTAB_ARGC: [u8; 485] = [
+    255, 3, 1, 1, 255, 255, 255, 255, 1, 1, 0, 254, 255, 2, 3, 1, 1, 1, 1, 0,
+    1, 1, 1, 1, 1, 1, 1, 2, 3, 4, 2, 3, 1, 1, 0, 0, 255, 255, 1, 2, 3, 3, 3, 3,
+    3, 3, 255, 3, 2, 4, 4, 4, 4, 1, 1, 1, 5, 5, 5, 5, 6, 3, 2, 0, 3, 3, 3, 1,
+    1, 1, 2, 1, 1, 1, 0, 1, 1, 1, 5, 2, 2, 3, 3, 1, 2, 0, 1, 1, 2, 0, 1, 2, 2,
+    2, 0, 0, 1, 2, 1, 1, 255, 4, 4, 2, 7, 1, 1, 2, 2, 2, 4, 1, 1, 1, 1, 2, 2,
+    2, 1, 4, 4, 1, 3, 1, 3, 2, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 2, 2, 2, 1, 1,
+    3, 4, 5, 3, 2, 2, 2, 255, 255, 1, 4, 5, 5, 5, 5, 1, 3, 4, 3, 1, 1, 1, 1, 1,
+    2, 6, 6, 255, 2, 4, 1, 0, 0, 2, 2, 3, 2, 1, 1, 1, 4, 255, 1, 2, 1, 2, 2, 3,
+    1, 3, 4, 255, 255, 3, 3, 2, 1, 3, 1, 1, 0, 0, 2, 3, 3, 4, 2, 2, 3, 3, 2, 2,
+    1, 1, 3, 0, 0, 5, 3, 0, 7, 0, 1, 0, 3, 255, 255, 1, 1, 1, 1, 1, 1, 3, 11,
+    1, 0, 2, 3, 5, 4, 4, 1, 0, 5, 5, 1, 0, 0, 1, 2, 2, 1, 255, 1, 1, 2, 3, 3,
+    1, 1, 1, 2, 3, 3, 3, 2, 255, 5, 1, 5, 4, 2, 2, 2, 3, 3, 1, 3, 3, 3, 1, 1,
+    2, 4, 3, 2, 4, 3, 3, 3, 4, 1, 3, 1, 3, 1, 2, 3, 3, 4, 2, 2, 2, 2, 2, 2, 3,
+    2, 2, 2, 2, 2, 2, 4, 4, 255, 255, 255, 255, 255, 255, 3, 2, 2, 2, 2, 3,
+    255, 2, 2, 4, 4, 3, 255, 2, 9, 2, 3, 4, 1, 1, 255, 3, 2, 1, 2, 1, 4, 3, 1,
+    2, 2, 4, 5, 2, 128, 2, 1, 255, 255, 255, 255, 255, 255, 255, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 255, 255, 3, 3, 4, 2, 1, 2, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2,
+    2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 255, 255, 4, 1, 1, 2, 2, 2, 1,
+    1, 2, 2, 1, 2, 2, 2, 2, 3, 3, 6, 6, 5, 5, 5, 5, 5, 3, 3, 3, 7, 7, 2, 2, 2,
+    2, 6, 6, 2, 2, 3, 4, 4, 4, 4, 4, 4, 6, 6, 8, 8, 8, 8, 2, 2, 7, 7, 8, 8, 5,
+    3, 3, 255, 255, 255, 2, 4, 5, 1, 2, 128, 129, 3, 129,
+];
+
+/// The text bound of one FORMULA's parsed expression. `rgce` is the record
+/// from offset 20 (`&r.data[20..]`, xls.rs:658). `stack` is scratch space,
+/// the text length at each operand's start as calamine's stack holds it.
+fn formula(
+    rgce: &[u8],
+    enc: Enc,
+    names: &[u32],
+    sheet: u64,
+    stack: &mut Vec<u64>,
+) -> Formula {
+    stack.clear();
+    if rgce.len() < 2 {
+        return Formula::Panic { built: 0 };
+    }
+    let cce = usize::from(u16::from_le_bytes([rgce[0], rgce[1]]));
+    let Some(mut r) = rgce.get(2..2 + cce) else {
+        return Formula::Panic { built: 0 };
+    };
+    let mut len: u64 = 0;
+    // A token cut short is where calamine panics; whatever the token would
+    // have added is at most this.
+    const CUT: u64 = 4096;
+    macro_rules! need {
+        ($n:expr) => {
+            if r.len() < $n {
+                return Formula::Panic { built: len.saturating_add(CUT) };
+            }
+        };
+    }
+    macro_rules! last {
+        () => {
+            if stack.is_empty() {
+                return Formula::Error { built: len };
+            }
+        };
+    }
+    while let Some((&ptg, rest)) = r.split_first() {
+        r = rest;
+        let add: u64 = match ptg {
+            // Ref3d, Area3d, RefErr3d, AreaErr3d: a sheet name, "!", a
+            // reference of at most 22 bytes or "#REF!".
+            0x3A | 0x5A | 0x7A => {
+                need!(6);
+                r = &r[6..];
+                stack.push(len);
+                sheet + 12
+            }
+            0x3B | 0x5B | 0x7B => {
+                need!(10);
+                r = &r[10..];
+                stack.push(len);
+                sheet + 23
+            }
+            0x3C | 0x5C | 0x7C => {
+                need!(6);
+                r = &r[6..];
+                stack.push(len);
+                sheet + 6
+            }
+            0x3D | 0x5D | 0x7D => {
+                need!(10);
+                r = &r[10..];
+                stack.push(len);
+                sheet + 6
+            }
+            // Exp: no text.
+            0x01 => {
+                need!(4);
+                r = &r[4..];
+                stack.push(len);
+                0
+            }
+            // Binary operators: at most two bytes.
+            0x03..=0x11 => {
+                if stack.pop().is_none() {
+                    return Formula::Error { built: len };
+                }
+                2
+            }
+            0x12 | 0x13 => {
+                last!();
+                1
+            }
+            0x14 => 1,
+            0x15 => {
+                last!();
+                2
+            }
+            0x16 => {
+                stack.push(len);
+                0
+            }
+            // Str: quotes and the decoded string, then 2 + cch bytes on.
+            0x17 => {
+                stack.push(len);
+                need!(2);
+                let cch = usize::from(r[0]);
+                need!(2 + cch);
+                let b = decoded(enc, &r[2..2 + cch], cch as u64, Some(r[1] & 1 != 0)).0;
+                r = &r[2 + cch..];
+                2 + b
+            }
+            0x18 => {
+                need!(5);
+                r = &r[5..];
+                0
+            }
+            0x19 => {
+                need!(1);
+                let etpg = r[0];
+                r = &r[1..];
+                match etpg {
+                    0x01 | 0x02 | 0x08 | 0x20 | 0x21 => {
+                        need!(2);
+                        r = &r[2..];
+                        0
+                    }
+                    0x04 => {
+                        need!(2);
+                        let n = usize::from(u16::from_le_bytes([r[0], r[1]])) + 1;
+                        need!(2 + 2 * n);
+                        r = &r[2 + 2 * n..];
+                        0
+                    }
+                    0x10 => {
+                        need!(2);
+                        r = &r[2..];
+                        last!();
+                        5
+                    }
+                    0x40 | 0x41 => {
+                        last!();
+                        need!(1);
+                        if r[0] > 0x06 {
+                            return Formula::Error { built: len };
+                        }
+                        need!(2);
+                        let cch = u64::from(r[1]);
+                        r = &r[2..];
+                        cch
+                    }
+                    _ => return Formula::Error { built: len },
+                }
+            }
+            0x1C => {
+                stack.push(len);
+                need!(1);
+                let e = r[0];
+                r = &r[1..];
+                match e {
+                    0x00 | 0x1D => 6,
+                    0x07 | 0x0F => 7,
+                    0x17 | 0x24 => 5,
+                    0x2A => 4,
+                    0x2B => 13,
+                    _ => return Formula::Error { built: len },
+                }
+            }
+            0x1D => {
+                stack.push(len);
+                need!(1);
+                let b = if r[0] == 0 { 5 } else { 4 };
+                r = &r[1..];
+                b
+            }
+            0x1E => {
+                stack.push(len);
+                need!(2);
+                let v = u16::from_le_bytes([r[0], r[1]]);
+                r = &r[2..];
+                shown(v)
+            }
+            0x1F => {
+                stack.push(len);
+                need!(8);
+                let v = f64::from_le_bytes([r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]);
+                r = &r[8..];
+                shown(v)
+            }
+            0x20 | 0x40 | 0x60 => {
+                stack.push(len);
+                need!(7);
+                r = &r[7..];
+                10
+            }
+            // Func and FuncVar: the name, "(", the arguments' commas, ")".
+            0x21 | 0x22 | 0x41 | 0x42 | 0x61 | 0x62 => {
+                let (iftab, argc) = if matches!(ptg, 0x22 | 0x42 | 0x62) {
+                    need!(3);
+                    let argc = usize::from(r[0]);
+                    let iftab = usize::from(u16::from_le_bytes([r[1], r[2]]));
+                    r = &r[3..];
+                    (iftab, argc)
+                } else {
+                    need!(2);
+                    let iftab = usize::from(u16::from_le_bytes([r[0], r[1]]));
+                    if iftab >= FTAB_ARGC.len() {
+                        return Formula::Error { built: len };
+                    }
+                    r = &r[2..];
+                    (iftab, usize::from(FTAB_ARGC[iftab]))
+                };
+                if stack.len() < argc {
+                    return Formula::Error { built: len };
+                }
+                if argc > 0 {
+                    let start = stack[stack.len() - argc];
+                    stack.truncate(stack.len() - argc);
+                    stack.push(start);
+                } else {
+                    stack.push(len);
+                }
+                let Some(name) = FTAB_NAME_LEN.get(iftab) else {
+                    return Formula::Error { built: len };
+                };
+                u64::from(*name) + argc.max(1) as u64 + 1
+            }
+            0x23 | 0x43 | 0x63 => {
+                need!(4);
+                let i = u32::from_le_bytes([r[0], r[1], r[2], r[3]]).wrapping_sub(1);
+                r = &r[4..];
+                stack.push(len);
+                names.get(i as usize).map_or(5, |b| u64::from(*b))
+            }
+            // Ref, Area, RefErr, AreaErr: BIFF8 and earlier sizes differ.
+            0x24 | 0x44 | 0x64 | 0x2A | 0x4A | 0x6A => {
+                stack.push(len);
+                let n = if enc.biff8 { 4 } else { 3 };
+                need!(n);
+                r = &r[n..];
+                if ptg & 0x0F == 0x04 { 11 } else { 5 }
+            }
+            0x25 | 0x45 | 0x65 | 0x2B | 0x4B | 0x6B => {
+                stack.push(len);
+                let n = if enc.biff8 { 8 } else { 6 };
+                need!(n);
+                r = &r[n..];
+                if ptg & 0x0F == 0x05 { 23 } else { 5 }
+            }
+            0x39 | 0x59 => {
+                stack.push(len);
+                need!(6);
+                r = &r[6..];
+                10
+            }
+            _ => return Formula::Error { built: len },
+        };
+        len = len.saturating_add(add);
+    }
+    if stack.len() == 1 {
+        Formula::Text { built: len.max(rgce.len() as u64) }
+    } else {
+        Formula::Error { built: len }
+    }
+}
+
+/// What the walk measures.
+#[derive(Default)]
+struct Tally {
+    /// Text and record structures calamine keeps (see the module text).
+    text: u64,
+    /// The largest text one formula builds; it and a `split_off` copy of it
+    /// exist at once while it is built.
+    built: u64,
+    /// The longest CONTINUE list one record collects.
+    conts: u64,
+}
+
+impl Tally {
+    fn add(&mut self, n: u64) {
+        self.text = self.text.saturating_add(n);
+    }
+
+    fn record(&mut self, r: &Rec<'_>) {
+        self.conts = self.conts.max(r.conts);
+    }
+
+    fn total(&self) -> u64 {
+        self.text
+            .saturating_add(self.built.saturating_mul(2))
+            .saturating_add(self.conts.saturating_mul(CONT_REF))
+    }
+}
+
+/// Walks the records, checks the cells against `cells_cap`, and returns the
+/// text figure.
+fn biff(stream: &[u8], cells_cap: u64) -> Walk<u64> {
+    let mut tally = Tally::default();
+    let mut enc = Enc { utf16: true, biff8: true };
     // Globals, to the first EOF (xls.rs:496-560).
     let mut sheets: Vec<u64> = Vec::new();
+    let mut names: Vec<u32> = Vec::new();
+    let mut strings: Vec<u32> = Vec::new();
+    let mut scratch: Vec<u32> = Vec::new();
+    let mut sheet: u64 = NO_SHEET;
+    let mut names_3d: u64 = 0;
+    let mut rrtab: u64 = 0;
     let mut at = 0usize;
-    while let Some((typ, d, next)) = record(stream, at)? {
-        at = next;
-        match typ {
+    while let Some(r) = record(stream, at)? {
+        at = r.next;
+        tally.record(&r);
+        let d = r.data;
+        match r.typ {
             0x002F => {
                 need(d, 2)?;
                 if u16_at(d, 0)? != 0 {
                     return Err(Scan::Encrypted);
                 }
             }
+            // CodePage. One calamine cannot read (under 2 bytes, xls.rs:508)
+            // is left to calamine, which panics on it; the general string
+            // bound applies after it.
+            0x0042 => enc.utf16 = d.len() >= 2 && u16_at(d, 0)? == 1200,
+            // BOF (xls.rs:723-748). One under 2 bytes is left to calamine.
+            0x0809 if d.len() >= 2 => {
+                let v = u16_at(d, 0)?;
+                let dt = if d.len() >= 4 { u16_at(d, 2)? } else { 0 };
+                enc.biff8 = match v {
+                    0x0200 | 0x0002 | 0x0007 | 0x0300 | 0x0400 | 0x0500 => false,
+                    0 => dt != 0x1000,
+                    _ => true,
+                };
+            }
             // BOUNDSHEET: calamine reads the offset and indexes data[4] and
-            // data[5] (xls.rs:756-768).
+            // data[5] (xls.rs:756-768); its name is kept three times.
             0x0085 => {
                 need(d, 6)?;
                 sheets.push(u64::from(u32_at(d, 0)?));
+                let b = short_string_bound(enc, &d[6..]);
+                sheet = sheet.max(b);
+                tally.add(b.saturating_mul(3).saturating_add(SHEET_ENTRY));
             }
+            // LBL: the name, kept and copied by every ptgName to it, and the
+            // formula text; a 3D one gains a sheet name, counted once the
+            // longest is known.
+            0x0018 => {
+                let b = lbl_name_bound(enc, d);
+                names.push(u32::try_from(b).unwrap_or(u32::MAX));
+                tally.add(b.saturating_add(NAME_ENTRY));
+                if lbl_is_3d(d) {
+                    names_3d += 1;
+                } else {
+                    tally.add(19);
+                }
+            }
+            // SST: each string and its slot. calamine keeps the last SST's
+            // strings for the LabelSst cells (xls.rs:548).
+            0x00FC => {
+                sst_bounds(enc, stream, &r, &mut scratch);
+                for b in &scratch {
+                    tally.add(u64::from(*b).saturating_add(STRING));
+                }
+                std::mem::swap(&mut strings, &mut scratch);
+            }
+            // RRTabId: a reserve of len / 2 entries on two Vecs of 32-byte
+            // items (xls.rs:512-516). A reserve does not add to one already
+            // made, so the largest counts.
+            0x013D => rrtab = rrtab.max(d.len() as u64 / 2 * 64),
             0x000A => break,
             _ => {}
         }
     }
+    tally.add(rrtab);
+    tally.add(names_3d.saturating_mul(sheet.saturating_add(24)));
+    drop(scratch);
 
     // Every sheet, in BOUNDSHEET order, from its offset to the first EOF or
     // the end of the stream (xls.rs:600-676).
     let mut total: u64 = 0;
+    let mut stack: Vec<u64> = Vec::new();
     for start in sheets {
         // calamine slices `&stream[pos..]` (xls.rs:606).
         if start > stream.len() as u64 {
@@ -477,14 +1184,16 @@ fn biff(stream: &[u8], cap: u64) -> Walk<()> {
         let mut reserve: u64 = 0;
         let mut pushed: u64 = 0;
         let mut fmla_pos = (0u32, 0u32);
-        while let Some((typ, d, next)) = record(stream, at)? {
-            at = next;
-            match typ {
+        while let Some(r) = record(stream, at)? {
+            at = r.next;
+            tally.record(&r);
+            let d = r.data;
+            match r.typ {
                 0x0200 => reserve = reserve.max(dimensions_reserve(d)?),
                 // Number, Label, RString, BoolErr, Rk, LabelSst: each needs
                 // calamine's own minimum length or calamine errors.
                 0x0203 | 0x0204 | 0x00D6 | 0x0205 | 0x027E | 0x00FD => {
-                    let min = match typ {
+                    let min = match r.typ {
                         0x0203 => 14,
                         0x0204 | 0x00D6 => 6,
                         0x0205 => 8,
@@ -493,14 +1202,25 @@ fn biff(stream: &[u8], cap: u64) -> Walk<()> {
                     need(d, min)?;
                     // LabelSst is counted whatever its index: a dangling
                     // index is the only over-count, and only widens a span.
-                    let (r, c) = pos(d)?;
-                    values.add(r, c);
+                    let (row, col) = pos(d)?;
+                    values.add(row, col);
                     pushed += 1;
+                    match r.typ {
+                        0x0204 | 0x00D6 => tally.add(string_bound(enc, &d[6..])),
+                        // A clone of the shared string (xls.rs:1057).
+                        0x00FD => {
+                            let i = u64::from(u32_at(d, 6)?);
+                            let b = usize::try_from(i).ok().and_then(|i| strings.get(i));
+                            tally.add(b.map_or(0, |b| u64::from(*b)));
+                        }
+                        _ => {}
+                    }
                 }
                 // String, the cached text of the last formula (xls.rs:627-631).
                 0x0207 => {
                     values.add(fmla_pos.0, fmla_pos.1);
                     pushed += 1;
+                    tally.add(string_bound(enc, d));
                 }
                 // MulRk (xls.rs:918-948).
                 0x00BD => {
@@ -520,18 +1240,36 @@ fn biff(stream: &[u8], cap: u64) -> Walk<()> {
                         pushed += n as u64;
                     }
                 }
+                // MergeCells: the entries pushed before calamine reads past
+                // the record, if it does (xls.rs:898-916).
+                0x00E5 if d.len() >= 2 => {
+                    let n = u64::from(u16_at(d, 0)?).min((d.len() as u64 - 2) / 8);
+                    tally.add(n * MERGE);
+                }
                 // Formula (xls.rs:637-675): a value cell unless the cached
                 // value is the string marker, and always a formula cell.
                 0x0006 => {
                     need(d, 20)?;
-                    let (r, c) = pos(d)?;
-                    fmla_pos = (r, c);
+                    let (row, col) = pos(d)?;
+                    fmla_pos = (row, col);
                     let string_follows = d[6] == 0x00 && d[12] == 0xFF && d[13] == 0xFF;
                     if !string_follows {
-                        values.add(r, c);
+                        values.add(row, col);
                         pushed += 1;
                     }
-                    formulas.add(r, c);
+                    formulas.add(row, col);
+                    let built = match formula(&d[20..], enc, &names, sheet, &mut stack) {
+                        Formula::Text { built } => {
+                            tally.add(built);
+                            built
+                        }
+                        Formula::Error { built } => {
+                            tally.add(FORMULA_ERROR);
+                            built
+                        }
+                        Formula::Panic { built } => built,
+                    };
+                    tally.built = tally.built.max(built);
                 }
                 0x000A => break,
                 _ => {}
@@ -541,15 +1279,56 @@ fn biff(stream: &[u8], cap: u64) -> Walk<()> {
         // from_sparse consumes it, so it is checked per sheet; the ranges
         // stay for the life of the workbook, so they are summed.
         let transient = reserve.saturating_add(pushed);
-        if transient > cap {
+        if transient > cells_cap {
             return Err(Scan::TooLarge(transient));
         }
         total = total
             .saturating_add(values.cells())
             .saturating_add(formulas.cells());
-        if total > cap {
+        if total > cells_cap {
             return Err(Scan::TooLarge(total));
         }
     }
-    Ok(())
+    Ok(tally.total())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ftab_tables_match_calamine_where_it_matters() {
+        // CUBEMEMBERPROPERTY, the longest name; COUNT, IF, SUM, PI.
+        assert_eq!(FTAB_NAME_LEN.iter().max(), Some(&18));
+        assert_eq!(FTAB_NAME_LEN[382], 18);
+        assert_eq!((FTAB_NAME_LEN[0], FTAB_NAME_LEN[1], FTAB_NAME_LEN[4], FTAB_NAME_LEN[19]), (5, 2, 3, 2));
+        assert_eq!((FTAB_ARGC[0], FTAB_ARGC[1], FTAB_ARGC[19]), (255, 3, 0));
+    }
+
+    #[test]
+    fn the_string_bound_is_exact_under_codepage_1200_and_general_otherwise() {
+        let utf16 = Enc { utf16: true, biff8: true };
+        let other = Enc { utf16: false, biff8: true };
+        // Compressed: 1 byte under 0x80, 2 above.
+        assert_eq!(decoded(utf16, b"a\xe9", 2, Some(false)), (3, 2, 2));
+        // UTF-16: "a", "\u{e9}", "\u{4e00}".
+        assert_eq!(decoded(utf16, &[0x61, 0, 0xE9, 0, 0x00, 0x4E], 3, Some(true)), (6, 3, 6));
+        // A UTF-16BE BOM switches the decoder: the general rule.
+        assert_eq!(decoded(utf16, &[0xFE, 0xFF, 0, 0x41], 2, Some(true)).0, 2 * 6 + 3);
+        // Any other codepage: 3 per widened byte, plus 3.
+        assert_eq!(decoded(other, b"\x80\x80", 2, Some(false)).0, 2 * 6 + 3);
+        // calamine takes no more characters than asked.
+        assert_eq!(decoded(utf16, b"abcdef", 2, Some(false)), (2, 2, 2));
+    }
+
+    #[test]
+    fn a_zero_argument_function_counts_its_parentheses() {
+        // PI(): "PI()" is 4 bytes; a FuncVar SUM of one argument "SUM(7)".
+        let mut stack = Vec::new();
+        let enc = Enc { utf16: true, biff8: true };
+        let pi = [3u8, 0, 0x21, 19, 0];
+        assert!(matches!(formula(&pi, enc, &[], 4, &mut stack), Formula::Text { built: 5 }));
+        let sum = [7u8, 0, 0x1E, 7, 0, 0x22, 1, 4, 0];
+        assert!(matches!(formula(&sum, enc, &[], 4, &mut stack), Formula::Text { built: 9 }));
+    }
 }
