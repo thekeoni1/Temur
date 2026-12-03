@@ -27,6 +27,8 @@ use crate::ui::tui::markdown::latex;
 use std::io::Read;
 use std::path::Path;
 
+mod xls_prescan;
+
 /// Largest document accepted at all. A 32-bit address space is the reason
 /// this is a hard refusal rather than a best effort.
 pub const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
@@ -36,7 +38,8 @@ pub const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 /// honest file costs about 10N (the stream, the cells, the range and its
 /// clone), about 80 MiB here. This bounds only that honest case: the span
 /// between the extreme cells and the DIMENSIONS reserve are set by the
-/// file's contents, so a small .xls can still demand a large layout.
+/// file's contents, so a small .xls can still demand a large layout. That is
+/// bounded by MAX_XLS_LAYOUT_CELLS, measured before the open (v0.45.4).
 pub const XLS_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Ceiling on what a zip-based format (xlsx, ods, docx) may inflate to in
@@ -59,6 +62,17 @@ pub const MAX_SHEET_CELLS: u64 = 1_000_000;
 /// dependency is handed the file. 2,000,000 cells at 32 bytes is 64 MB, the
 /// same figure as the unzipped cap.
 pub const MAX_ODS_SPAN_CELLS: u64 = 2_000_000;
+
+/// v0.45.4: ceiling on the cells calamine lays out for an .xls, measured by
+/// `xls_prescan` before calamine is handed the path. Two checks share it:
+/// the value and formula ranges summed over every sheet (calamine lays out
+/// every sheet at open and keeps them all), and, per sheet, the DIMENSIONS
+/// reserve plus the cells pushed (a Vec calamine frees once the sheet is
+/// laid out). The same figure as the ODS cap, by definition, so the two
+/// cannot drift apart. Counted in cells, not bytes, so a file is read or
+/// refused the same on every target: 32 MB of ranges at i686's 16-byte
+/// cell, 64 MB at x86_64's 32.
+pub const MAX_XLS_LAYOUT_CELLS: u64 = MAX_ODS_SPAN_CELLS;
 
 /// Extensions this module can turn into text. The read tool consults this
 /// before its binary refusal.
@@ -271,7 +285,8 @@ fn spreadsheet(
         "xlsx" | "xlsm" => workbook_parts_within_cap(path)?,
         "ods" => ods_span_within_cap(path)?,
         // xls is not a zip and has no streaming reader (see below): v050
-        // refuses it by size before it is opened.
+        // refuses it by size before it is opened, and v0.45.4 measures its
+        // layout before it is opened.
         "xls" => {
             let len = std::fs::metadata(path).map_err(|e| ToolError::failed(e.to_string()))?.len();
             if len > XLS_MAX_BYTES {
@@ -280,6 +295,7 @@ fn spreadsheet(
                     XLS_MAX_BYTES / (1024 * 1024)
                 )));
             }
+            xls_layout_within_cap(path)?;
         }
         _ => {}
     }
@@ -294,12 +310,11 @@ fn spreadsheet(
         stream_sheets(x, skip_lines, want_lines)?
     } else {
         // Xls and Ods have no streaming reader in calamine 0.36, so they are
-        // still laid out whole and then rendered up to the window. Ods is
-        // bounded by the pre-scan above. Xls is bounded by size above
-        // (v050), which bounds its cell count but not its span: the span is
-        // bounded only by the format's maxima, 65,536 x 256 cells a sheet,
-        // a named residual on a low-memory 32-bit box, where that
-        // allocation can fail and failing means aborting.
+        // still laid out whole and then rendered up to the window. Both are
+        // bounded by a pre-scan above. An .xls span is set by its cell
+        // positions, up to 65,536 x 65,536 a sheet, and its DIMENSIONS
+        // reserve by a u32 row count, up to 2^32 rows; v0.45.4 measures both
+        // before the open (xls_prescan), where v050 bounded only the size.
         dense_sheets(&mut wb, want_lines)?
     };
     if text.is_empty() {
@@ -721,6 +736,24 @@ fn dense_sheets<RS: std::io::Read + std::io::Seek>(
         }
     }
     Ok((out, complete))
+}
+
+/// v0.45.4: the .xls layout against MAX_XLS_LAYOUT_CELLS, before calamine is
+/// handed the path (see xls_prescan for what is measured and why). The
+/// file's bytes are read into a Vec local to this function, so they are
+/// dropped when it returns, before `open_workbook_auto` runs.
+fn xls_layout_within_cap(path: &Path) -> Result<(), ToolError> {
+    use xls_prescan::Scan;
+    let bytes = std::fs::read(path).map_err(|e| ToolError::failed(e.to_string()))?;
+    match xls_prescan::scan(&bytes, MAX_XLS_LAYOUT_CELLS) {
+        // calamine refuses an encrypted workbook itself, before laying out
+        // any sheet, with the password error spreadsheet_error names.
+        Scan::Fits | Scan::Encrypted => Ok(()),
+        Scan::TooLarge(n) => Err(ToolError::failed(format!(
+            "This .xls workbook would lay out {n} cells, over the {MAX_XLS_LAYOUT_CELLS} cell limit for .xls workbooks temur reads; ask the user to save it as .xlsx, or extract the part you need with bash."
+        ))),
+        Scan::Malformed => Err(spreadsheet_error("")),
+    }
 }
 
 /// The parts a workbook read will inflate, against the decompression cap.
