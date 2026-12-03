@@ -2,12 +2,12 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.45.3 - 2026-12-02
 
 - The release binaries are smaller: the libraries that read and write
   documents (spreadsheets, PDFs and Word files, and the zip and deflate
-  code under them) are now built for size. The i686 binary is about
-  330 KB smaller. Reading and writing documents may be slightly slower.
+  code under them) are now built for size. The i686 binary is 331,680
+  bytes smaller. Reading and writing documents may be slightly slower.
 - scripts/release.sh now fails when the i686 binary is over 9,000,000
   bytes.
 

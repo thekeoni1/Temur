@@ -1667,8 +1667,10 @@ Queued:
   file only. A pre-scan of the workbook's records for its cell span,
   before calamine lays it out, would bound a small .xls whose cells sit
   far apart.
-- Binary size: the i686 build is within 7 KB of 9,000,000 bytes. The next
-  milestone needs a size plan; a change that crosses 9,000,000 is a STOP.
+- Binary size: the i686 build was within 7 KB of 9,000,000 bytes. Fixed
+  in v0.45.3: the document crates are built for size (i686 8,661,388
+  bytes, 338,612 under 9,000,000), and scripts/release.sh now fails a
+  release whose i686 binary is over 9,000,000 bytes.
 
 ### T75: bounded bash and read capture, and tool-result hints (as built, 2026-11-30)
 
