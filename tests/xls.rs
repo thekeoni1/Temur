@@ -491,3 +491,15 @@ fn a_boundsheet_offset_past_the_stream_is_refused_without_a_panic() {
     stream[at..at + 4].copy_from_slice(&1_000_000u32.to_le_bytes());
     assert_eq!(refused(&cfb(&stream, false)), MALFORMED);
 }
+
+// ------------------------------------------- a panic inside calamine
+
+#[test]
+fn a_calamine_panic_on_an_xls_is_the_malformed_sentence() {
+    // A CodePage record of one byte: the pre-scan does not read CodePage,
+    // so the file passes it, and calamine's read_u16 panics on it during
+    // the open. v0.45.3 exited 101 on this file (v053-logs/B).
+    let codepage = rec(0x0042, &[0xE4]);
+    let file = cfb(&workbook(&[("Data", honest_sheet())], &["item", "value", "calc"], &codepage), false);
+    assert_eq!(refused(&file), MALFORMED);
+}

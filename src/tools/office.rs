@@ -299,6 +299,15 @@ fn spreadsheet(
         }
         _ => {}
     }
+    if ext == "xls" {
+        let (text, complete) = xls_sheets(path, want_lines)?;
+        if text.is_empty() {
+            return Err(ToolError::failed(
+                "This workbook has no sheets temur can read.",
+            ));
+        }
+        return Ok((text, complete));
+    }
     let mut wb = open_workbook_auto(path).map_err(|e| spreadsheet_error(&e.to_string()))?;
     // `open_workbook_auto` picks the arm from the extension for every
     // extension `is_document` admits, and only sniffs when it recognises
@@ -315,6 +324,7 @@ fn spreadsheet(
         // positions, up to 65,536 x 65,536 a sheet, and its DIMENSIONS
         // reserve by a u32 row count, up to 2^32 rows; v0.45.4 measures both
         // before the open (xls_prescan), where v050 bounded only the size.
+        // An .xls reaches dense_sheets through xls_sheets, above.
         dense_sheets(&mut wb, want_lines)?
     };
     if text.is_empty() {
@@ -736,6 +746,30 @@ fn dense_sheets<RS: std::io::Read + std::io::Seek>(
         }
     }
     Ok((out, complete))
+}
+
+/// v0.45.4: an .xls opened and rendered under `catch_unwind`, as the PDF
+/// path is (see `pdf`). calamine panics, rather than erroring, on some short
+/// records the pre-scan has no reason to walk (a CodePage record under two
+/// bytes, a MergeCells record shorter than its count). A caught panic is the
+/// malformed sentence, and its payload is never shown.
+///
+/// This does NOT catch an allocation failure: that aborts the process
+/// rather than unwinding, which is why the layout is measured before the
+/// open by `xls_layout_within_cap` and not left to this.
+fn xls_sheets(path: &Path, want_lines: u64) -> Result<(String, bool), ToolError> {
+    use calamine::open_workbook_auto;
+    let hushed = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut wb = open_workbook_auto(path).map_err(|e| spreadsheet_error(&e.to_string()))?;
+        dense_sheets(&mut wb, want_lines)
+    }));
+    std::panic::set_hook(hushed);
+    match caught {
+        Ok(result) => result,
+        Err(_) => Err(spreadsheet_error("")),
+    }
 }
 
 /// v0.45.4: the .xls layout against MAX_XLS_LAYOUT_CELLS, before calamine is
