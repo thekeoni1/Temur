@@ -18307,3 +18307,135 @@ The operator's word, "push", was typed in the cut session.
   demand; a pre-scan stays queued (ROADMAP T76).
 - No dogfood or soak of the published v0.45.2 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.3 ship record
+
+2026-12-03. **Smaller binary, shipped at tag `v0.45.3`.** A PATCH
+release: the document libraries are built for size, and release.sh
+checks the i686 size. The range is `e025c01..cd4a085`, 5 commits: the
+size profile for the document crates (`24232fd`), the release.sh size
+check (`69d9888`), the docs (`964e0eb`), the bump (`f3365c5`), and the
+README x86_64 figure after the bump (`cd4a085`). Main was
+fast-forwarded to them and they were pushed together with the tag. The
+branch itself was not pushed. 8 files changed, 82 insertions and 14
+deletions.
+
+- **No dependency change:** Cargo.lock changed only temur's own
+  version. Twelve document crates get `opt-level = "s"` in the release
+  profile; flate2 is not among them.
+
+The CHANGELOG's v0.45.3 items ship as written in `964e0eb`:
+
+- The release binaries are smaller: the libraries that read and write
+  documents (spreadsheets, PDFs and Word files, and the zip and deflate
+  code under them) are now built for size. The i686 binary is 331,680
+  bytes smaller. Reading and writing documents may be slightly slower.
+- scripts/release.sh now fails when the i686 binary is over 9,000,000
+  bytes.
+
+### Measurement
+
+No GPU measurement, and no score claim is made. The speed cost was
+measured with temur's own `--mock` replay on i686 builds of one tree:
+B with the twelve crates at the stock opt-level 3, C as shipped. Five
+interleaved runs each; medians in ms. The gate was C/B <= 1.25 per
+operation.
+
+| op | B | C | C/B |
+| --- | --- | --- | --- |
+| read-xlsx | 31.81 | 33.03 | 1.038 |
+| read-xlsx-deep | 877.60 | 858.00 | 0.978 |
+| read-pdf | 86.59 | 101.86 | 1.176 |
+| read-pdf-deep | 980.67 | 1115.55 | 1.138 |
+| read-docx | 53.14 | 53.19 | 1.001 |
+| write-xlsx | 81.05 | 90.01 | 1.111 |
+| edit-xlsx | 207.83 | 216.32 | 1.041 |
+| write-pdf | 37.10 | 35.89 | 0.967 |
+| null (not gated) | 7.01 | 6.90 | 0.984 |
+
+All eight gated operations passed. The tool results of B and C were
+equal for every operation once run paths were normalised.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**8/9**, in 52m49s. The operator accepted the one miss as model
+variance, after a no-model check showed the model input byte-identical
+between v0.45.2 and v0.45.3. `scripts/serve.sh stop` stopped the
+server gracefully after the eval.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.2 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,661,388 | 8.66 | 8,993,068 | -331,680 | 1,338,612 under |
+| x86_64 | 10,262,440 | 10.26 | 10,604,072 | -341,632 | 262,440 over |
+| aarch64 | 8,336,176 | 8.34 | 8,588,672 | -252,496 | 1,663,824 under |
+| armv7 | 8,011,880 | 8.01 | 8,334,440 | -322,560 | 1,988,120 under |
+
+The README gives exact sizes: 8,661,388 bytes on i686 and 10,262,440
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 338,612 bytes under the new 9,000,000
+check.
+
+### Gates
+
+Logs are in `~/v052-logs/`. The report is `~/v052-report.md`.
+
+- `scripts/bump_version.sh 0.45.3` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and five
+  README pin lines. Nothing was reverted.
+- `release.sh` at `cd4a085`, in a pty, exited 0. check.sh ran on both
+  paths, with 51 test-result lines summing to 3,319 passed and 0
+  failed. The size check printed `OK(size): ... is 8661388 bytes,
+  338612 under the limit of 9000000 bytes`, and 4/4 artifacts were
+  gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `035242ec...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push", was typed in the cut session.
+
+- Annotated tag `v0.45.3` points at `cd4a085`, tag object
+  `353211aa664d31fc5e053261339deb35614ca6fa`. The message is
+  `temur v0.45.3 - smaller binary`.
+- `git push origin main v0.45.3`: main `e025c01..cd4a085`, plus the new
+  tag. The remote carries 58 tags. CI on `cd4a085` was in progress at
+  verification.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.3`, release id
+  467210793.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.3 section body (362 bytes).
+- The CHANGELOG and the tag are dated 2026-12-02 (local time, -0800),
+  and the release was published 2026-12-03T03:24:08Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.3`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `15388d132d5beaa1b45cac7285f1b62ad6e50a44705440baa68b5d800f10e814` |
+| x86_64-unknown-linux-musl | `fa47517f9079cc6025583fc7f458e51b60a4d3a8d6b4a0ac1de50491b75c88e7` |
+| aarch64-unknown-linux-musl | `7f8e83d63ac0595acc1c22b1d56dc1c089835ea9cc0eac7d3cb0b84d4a142af6` |
+| armv7-unknown-linux-musleabihf | `4b95ea2f8733c11a9570c329b28880ca15e8dccc793daa90f16f91327614e2cd` |
+| SHA256SUMS (428 bytes) | `035242ece0e772e4ae2e31b44075488495f641a0323af7b0cc40b84d50fcd5c0` |
+
+### What this release does NOT establish
+
+- No score claim: no measurement ran for this release.
+- The eval figure is one run on CPU, and it is 8/9.
+- The speed medians are five runs per operation on one host; read-pdf
+  is the largest cost at 1.176. They do not gate future releases.
+- x86_64 stays over 10,000,000 bytes; no size claim is made for it.
+- No dogfood or soak of the published v0.45.3 asset has run yet. ARM
+  is verified at build level only.
