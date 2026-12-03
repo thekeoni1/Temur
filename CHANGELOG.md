@@ -2,6 +2,16 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.45.5 - 2026-12-03
+
+- An .xls file built to swell memory through its text, formulas or names,
+  or to make opening it slow, is refused with a message instead of
+  crashing or stalling temur. Before opening an .xls, temur now also
+  bounds the memory its text takes, refusing one over 64 MiB, and the
+  work opening it would take. An .xls whose last sector is cut short after
+  its data, or whose "Workbook" stream is damaged while a "Book" stream in
+  the same file is intact, is now read.
+
 ## v0.45.4 - 2026-12-03
 
 - A crafted or unusual .xls file is refused with a message instead of

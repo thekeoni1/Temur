@@ -1671,7 +1671,14 @@ Queued:
   workbook whose sheets together, or whose DIMENSIONS reserve plus cells
   in one sheet, would lay out more than 2,000,000 cells. A file it cannot walk
   is refused as malformed, and a panic inside calamine on an .xls is
-  caught and refused the same way.
+  caught and refused the same way. Fixed in v0.45.5: the pre-scan also
+  bounds the text calamine builds at open (formula text, shared strings
+  and their copies, names, sheet names, and what it reserves for them)
+  against 64 MiB, and the work the open takes (sheets walked again,
+  CONTINUE lists, formula text moved), and reads a file with a short last
+  sector or a damaged Workbook stream beside an intact Book stream as the
+  library does. A Workbook stream under 4096 bytes with no mini stream is
+  still refused.
 - Binary size: the i686 build was within 7 KB of 9,000,000 bytes. Fixed
   in v0.45.3: the document crates are built for size (i686 8,661,388
   bytes, 338,612 under 9,000,000), and scripts/release.sh now fails a
