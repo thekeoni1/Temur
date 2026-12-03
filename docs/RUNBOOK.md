@@ -18439,3 +18439,125 @@ The operator's word, "push", was typed in the cut session.
 - x86_64 stays over 10,000,000 bytes; no size claim is made for it.
 - No dogfood or soak of the published v0.45.3 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.4 ship record
+
+2026-12-03. **.xls pre-scan, shipped at tag `v0.45.4`.** A PATCH
+release: an .xls is measured before the spreadsheet library opens it,
+and a panic inside that library on an .xls is caught. The range is
+`a12056c..6b78b76`, 6 commits: the pre-scan (`e80881c`), the panic
+catch (`a153d83`), a comment correction (`b561805`), the docs
+(`8910df4`), the bump (`7acfb77`), and check.sh running the new .xls
+tests in its container passes (`6b78b76`). Main was fast-forwarded to
+them and they were pushed together with the tag. The branch itself was
+not pushed. 10 files changed, 1169 insertions and 28 deletions.
+
+- **No dependency change:** Cargo.lock changed only temur's own
+  version. calamine stays at 0.36.1.
+- **Why:** a crafted 5,632-byte .xls ended v0.45.3 on i686 with a
+  capacity-overflow panic, both on the host and in the i686 container.
+  Another crafted file of the same size read, but took 517 MiB of
+  memory. v0.45.4 refuses both with a message, and the second at about
+  4.5 MiB peak.
+
+The CHANGELOG's v0.45.4 item ships as written in `8910df4`:
+
+- A crafted or unusual .xls file is refused with a message instead of
+  crashing temur. Before opening an .xls, temur now measures what it
+  would lay out and refuses one over 2,000,000 cells or one whose
+  structure it cannot walk; a panic inside the spreadsheet library while
+  reading an .xls is caught and refused the same way.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 43m07s. `scripts/serve.sh stop` stopped the server
+gracefully after the eval. The final gate changed only check.sh, and
+the release binaries are byte-identical to the ones evaluated.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.3 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,673,324 | 8.67 | 8,661,388 | +11,936 | 1,326,676 under |
+| x86_64 | 10,274,984 | 10.27 | 10,262,440 | +12,544 | 274,984 over |
+| aarch64 | 8,346,096 | 8.35 | 8,336,176 | +9,920 | 1,653,904 under |
+| armv7 | 8,023,176 | 8.02 | 8,011,880 | +11,296 | 1,976,824 under |
+
+The README gives exact sizes: 8,673,324 bytes on i686 and 10,274,984
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 326,676 bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `~/v053-logs/`. The report is `~/v053-report.md`.
+
+- `scripts/bump_version.sh 0.45.4` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and five
+  README pin lines. Nothing was reverted.
+- `release.sh` at `7acfb77`, in a pty, exited 0. check.sh ran on both
+  paths, with 52 test-result lines summing to 3,338 passed and 0
+  failed. The size check printed `OK(size): ... is 8673324 bytes,
+  326676 under the limit of 9000000 bytes`, and 4/4 artifacts were
+  gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The new .xls tests ran only in check.sh's host pass, because the
+  container passes use a fixed suite list. `6b78b76` adds them to that
+  list. `release.sh` at `6b78b76`, in a pty, exited 0, with the .xls
+  tests at 19 passed and 0 failed on both container paths and 54 lines
+  summing to 3,376 passed and 0 failed. Its `SHA256SUMS` is
+  byte-identical to the `7acfb77` gate's.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `938882b8...`).
+
+### Tag, publication and live verification
+
+The operator's word, "great, push", was typed in the cut session.
+
+- Annotated tag `v0.45.4` points at `6b78b76`, tag object
+  `98d3859ff16e6c40de20a81c3d898c062c35cf33`. The message is
+  `temur v0.45.4 - .xls pre-scan`.
+- `git push origin main v0.45.4`: main `a12056c..6b78b76`, plus the new
+  tag. The remote carries 59 tags. CI on `6b78b76` (run 47157388218)
+  completed with success.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.4`, release id
+  468067632.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.4 section body (332 bytes).
+- The CHANGELOG and the tag are dated 2026-12-03, and the release was
+  published 2026-12-03T17:00:48Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.4`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `815090e87db3e6e83e598c31a1bfab7112b8e00c1cac24ece92949df60813cff` |
+| x86_64-unknown-linux-musl | `b36f95f6e5675520b187ef4daa20007b106358320ab72a581cf959d4344bf79e` |
+| aarch64-unknown-linux-musl | `9a31a24613b274ae843547f52eecf5fc972037a17751ad00b4a1cb063f6f3269` |
+| armv7-unknown-linux-musleabihf | `d6fda44ec35b1c7c7edb14ad49ce6c6ae7bcb597d5401f5e6ba56e6fb7d27f10` |
+| SHA256SUMS (428 bytes) | `938882b8e3af24e11ca6a89f1facf8f1666c719e96aeae922fed2d2882f7b1c9` |
+
+### What this release does NOT establish
+
+- The eval figure is one CPU run, 9/9. No other score is claimed.
+- The pre-scan was checked against crafted files and against .xls files
+  written by one spreadsheet program from temur's own test workbooks.
+  It refuses some damaged files that the library might still read: one
+  whose last sector is partial, one whose workbook stream is short and
+  has no mini stream, and one whose "Workbook" stream is broken while a
+  "Book" stream is intact.
+- A file that makes the spreadsheet library run out of memory for a
+  reason other than the laid-out cells is not caught: an allocation
+  failure ends the process, and the panic catch cannot see it.
+- x86_64 stays over 10,000,000 bytes; no size claim is made for it.
+- No dogfood or soak of the published v0.45.4 asset has run yet. ARM
+  is verified at build level only.
