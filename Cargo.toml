@@ -72,7 +72,42 @@ tempfile = "3"
 [profile.release]
 strip = true
 # T63 P0: fat LTO with one codegen unit. On rustc 1.96.1 this is the largest
-# saving that keeps opt-level 3. Opt-level s and z build smaller but are not
-# adopted until their runtime cost is measured.
+# saving that keeps opt-level 3 for the agent itself: the provider and TLS
+# stack, regex, JSON and the tool loop.
 lto = "fat"
 codegen-units = 1
+
+# v0.45.3: the crates that read and write documents (xlsx, xls, ods, pdf,
+# docx, and the zip, deflate, encoding and PDF-crypto crates under them)
+# are built for size. They are reached only from tools/office.rs and
+# tools/edit/xlsx.rs, so a slower document read or write is the whole
+# runtime cost, and it was measured before adopting this. Together they save
+# about 330 KB of the i686 binary, which scripts/release.sh holds under
+# 9,000,000 bytes. A bare name matches every version in the tree (quick-xml
+# is there twice, both under document code). Opt-level s and z for
+# everything build smaller still, but are not adopted until their runtime
+# cost is measured.
+[profile.release.package.calamine]
+opt-level = "s"
+[profile.release.package.rust_xlsxwriter]
+opt-level = "s"
+[profile.release.package.lopdf]
+opt-level = "s"
+[profile.release.package.pdf-extract]
+opt-level = "s"
+[profile.release.package.emend]
+opt-level = "s"
+[profile.release.package.zip]
+opt-level = "s"
+[profile.release.package.zopfli]
+opt-level = "s"
+[profile.release.package.quick-xml]
+opt-level = "s"
+[profile.release.package.encoding_rs]
+opt-level = "s"
+[profile.release.package.aes]
+opt-level = "s"
+[profile.release.package.sha2]
+opt-level = "s"
+[profile.release.package.zlib-rs]
+opt-level = "s"

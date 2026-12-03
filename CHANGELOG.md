@@ -2,6 +2,13 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- The release binaries are smaller: the libraries that read and write
+  documents (spreadsheets, PDFs and Word files, and the zip and deflate
+  code under them) are now built for size. The i686 binary is about
+  330 KB smaller. Reading and writing documents may be slightly slower.
+
 ## v0.45.2 - 2026-12-02
 
 - edit and write no longer truncate a text file when a write fails.
