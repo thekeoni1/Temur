@@ -41,7 +41,7 @@ pub(super) enum Scan {
     TooMuchText(u64),
     /// Opening it would take time that grows with the square of its size:
     /// sheets walked over and over, a long CONTINUE list after an SST, or
-    /// formula text moved byte by byte (v0.45.5, see `Work`).
+    /// formula text moved byte by byte (v0.45.5, see the work section).
     TooSlow,
     /// The scan could not walk the file to its end.
     Malformed,
@@ -655,41 +655,48 @@ fn string_bound(enc: Enc, d: &[u8]) -> u64 {
     decoded(enc, &d[head..], cch, flag).0.max(cch)
 }
 
-/// `parse_short_string` (xls.rs:972-999), for a BOUNDSHEET name. Its
-/// reserve of `cch` (xls.rs:995) is at most 255 and inside SHEET_ENTRY.
-fn short_string_bound(enc: Enc, d: &[u8]) -> u64 {
+/// `parse_short_string` (xls.rs:972-999), for a BOUNDSHEET name: the bound
+/// on its text, and on the String calamine first builds, which reserves
+/// `cch` bytes before it decodes (xls.rs:995) and is the one kept in
+/// `sheet_names` (the other two copies are clones of the text).
+fn short_string_bound(enc: Enc, d: &[u8]) -> (u64, u64) {
     if d.is_empty() || (enc.biff8 && d.len() < 2) {
-        return 0;
+        return (0, 0);
     }
     let cch = u64::from(d[0]);
-    if enc.biff8 {
+    let b = if enc.biff8 {
         decoded(enc, &d[2..], cch, Some(d[1] & 1 != 0)).0
     } else {
         decoded(enc, &d[1..], cch, None).0
-    }
+    };
+    (b, b.max(cch))
 }
 
-/// The name of an LBL record (xls.rs:786-800). A record too short for it is
-/// one calamine panics on, so it holds no name. Its reserve of `cch`
-/// (xls.rs:793) is at most 255 and inside NAME_ENTRY.
-fn lbl_name_bound(enc: Enc, d: &[u8]) -> u64 {
+/// The name of an LBL record (xls.rs:786-800): the bound on its text, which
+/// every ptgName to it copies, and on the String calamine keeps, which
+/// reserves `cch` bytes before it decodes (xls.rs:793). A BIFF5 LBL of 14
+/// data bytes keeps a reserve of up to 255 with no characters in it (v055
+/// B check). A record too short for the name is one calamine panics on, so
+/// it holds none.
+fn lbl_name_bound(enc: Enc, d: &[u8]) -> (u64, u64) {
     if d.len() < 6 {
-        return 0;
+        return (0, 0);
     }
     let cch = u64::from(d[3]);
-    if enc.biff8 {
+    let b = if enc.biff8 {
         // `read_unicode_string_no_cch`: the flag, then exactly cch bytes.
         let cch_bytes = usize::from(d[3]);
         match d.get(14..15 + cch_bytes) {
             Some(b) => decoded(enc, &b[1..], cch, Some(b[0] & 1 != 0)).0,
-            None => 0,
+            None => return (0, 0),
         }
     } else {
         match d.get(14..) {
             Some(b) => decoded(enc, b, cch, None).0,
-            None => 0,
+            None => return (0, 0),
         }
-    }
+    };
+    (b, b.max(cch))
 }
 
 /// Whether an LBL's formula is a 3D reference, which calamine prefixes with
@@ -1250,17 +1257,17 @@ fn biff(stream: &[u8], cells_cap: u64) -> Walk<Figures> {
             0x0085 => {
                 need(d, 6)?;
                 sheets.push(u64::from(u32_at(d, 0)?));
-                let b = short_string_bound(enc, &d[6..]);
+                let (b, kept) = short_string_bound(enc, &d[6..]);
                 sheet = sheet.max(b);
-                tally.add(b.saturating_mul(3).saturating_add(SHEET_ENTRY));
+                tally.add(b.saturating_mul(2).saturating_add(kept).saturating_add(SHEET_ENTRY));
             }
             // LBL: the name, kept and copied by every ptgName to it, and the
             // formula text; a 3D one gains a sheet name, counted once the
             // longest is known.
             0x0018 => {
-                let b = lbl_name_bound(enc, d);
+                let (b, kept) = lbl_name_bound(enc, d);
                 names.push(u32::try_from(b).unwrap_or(u32::MAX));
-                tally.add(b.saturating_add(NAME_ENTRY));
+                tally.add(kept.saturating_add(NAME_ENTRY));
                 if lbl_is_3d(d) {
                     names_3d += 1;
                 } else {

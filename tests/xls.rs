@@ -1264,3 +1264,42 @@ fn honest_files_do_no_counted_work_worth_the_name() {
         assert!(sst <= 1 && fmla <= 64, "{sst} {fmla}");
     }
 }
+
+// ================================ v0.45.5: the reserve of a name (B check)
+
+/// A BIFF5 workbook: BOF version 0x0500, `globals`, one sheet "Data".
+fn biff5(globals: &[u8]) -> Vec<u8> {
+    let bof5 = |dt: u16| rec(0x0809, &cat(&[&0x0500u16.to_le_bytes(), &dt.to_le_bytes(), &[0; 4]]));
+    let g = |pos: u32| {
+        let mut d = pos.to_le_bytes().to_vec();
+        d.extend_from_slice(&[0, 0, 4]);
+        d.extend_from_slice(b"Data");
+        cat(&[&bof5(0x0005), globals, &rec(0x0085, &d), &eof()])
+    };
+    let off = g(0).len() as u32;
+    let sheet = cat(&[&bof5(0x0010), &dimensions(0, 1, 0, 1), &number(0, 0, 1.0), &eof()]);
+    cfb4(&cat(&[&g(off), &sheet]))
+}
+
+/// A BIFF5 LBL of 14 data bytes: cch 255, no characters, no formula.
+/// calamine keeps a String with 255 bytes reserved (xls.rs:793-796).
+fn lbl5_empty() -> Vec<u8> {
+    rec(0x0018, &[0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+}
+
+#[test]
+fn a_name_counts_the_bytes_calamine_reserves_for_it() {
+    // Each such name: its reserve (255), its entry (64) and "empty rgce"
+    // (counted as 19).
+    let none = biff5(&[]);
+    let some = biff5(&lbl5_empty().repeat(100));
+    assert!(read_bytes(&some).is_ok());
+    assert_eq!(figure(&some) - figure(&none), 100 * (255 + 64 + 19));
+}
+
+#[test]
+fn many_empty_biff5_names_are_refused() {
+    // 200,000 records of 18 bytes, about 3.4 MiB: 67.6 MB counted.
+    let f = biff5(&lbl5_empty().repeat(200_000));
+    assert_text_refused("lbl5-reserve", &f);
+}
