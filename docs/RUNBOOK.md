@@ -18827,3 +18827,142 @@ The operator's word, "great, lets go", was typed in the cut session.
 - x86_64 stays over 10,000,000 bytes; no size claim is made for it.
 - No dogfood or soak of the published v0.45.6 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.7 ship record
+
+2026-12-04. **Open-queue sweep, shipped at tag `v0.45.7`.** A PATCH
+release: the missing-converter hint also follows a lookup that exits 0
+but found nothing, and a turn that ends normally writes the session
+file once instead of twice. The gate now uses the test binaries its
+own build produced. The range is `53cfb89..79e0260`, 9 commits: the
+converter hint (`6e08118`), the turn-end write (`9f72dc4`), the gate's
+test binaries (`852f6e9`), the approval counter in a test made u64
+(`83ce95a`), two eval-script changes (`db9946f`, `faf45e7`), a test-row
+fix (`e6c4cf7`), the docs (`1631bfa`), and the bump (`79e0260`). Main
+was fast-forwarded to them and they were pushed together with the tag.
+The branch itself was not pushed. 13 files changed, 363 insertions and
+38 deletions.
+
+- **No dependency change:** Cargo.lock changed only temur's own
+  version. calamine stays at 0.36.1.
+- **No prompt change:** no tool description, result text or question
+  text changed. The hint's text is v0.45.6's.
+- **Why, the hint:** v0.45.6 gave the missing-converter hint only when
+  the lookup command failed. A lookup piped into another command, or
+  ending in `|| true`, exits 0 even when nothing was found, so the hint
+  never came. v0.45.7 also reads the output at exit 0: an empty output
+  or a "not found" style line after a converter lookup gives the hint.
+- **Why, the session write:** at the end of a turn the session file was
+  written twice with the same bytes, once by the agent and once by the
+  caller. A turn that ends normally, or an interrupted batch with a
+  call still pending, now writes once. If the agent's write fails, the
+  caller still writes.
+- **Gate:** check.sh picked each suite's test binary as the newest
+  matching file, so a stale binary left by an earlier build could pass
+  for a suite that no longer builds. It now runs the binaries cargo
+  reports for this build and fails when a suite has none.
+
+The CHANGELOG's v0.45.7 items ship as written in `1631bfa`:
+
+- The hint that no document converter is installed now also follows a
+  lookup that exits 0 because it is piped or ends in `|| true`
+  (`which pdflatex | head`), when its output shows that nothing was
+  found.
+- Sessions: a turn that ends normally writes the session file once at
+  the end, not twice.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 35m30s. No server was running before or after the eval.
+The release binaries are byte-identical to the ones evaluated.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.6 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,693,772 | 8.69 | 8,689,420 | +4,352 | 1,306,228 under |
+| x86_64 | 10,301,704 | 10.30 | 10,297,512 | +4,192 | 301,704 over |
+| aarch64 | 8,370,384 | 8.37 | 8,367,664 | +2,720 | 1,629,616 under |
+| armv7 | 8,041,000 | 8.04 | 8,037,144 | +3,856 | 1,959,000 under |
+
+The README gives exact sizes: 8,693,772 bytes on i686 and 10,301,704
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 306,228 bytes under the 9,000,000 check.
+The bump changed only armv7, from 8,041,128 bytes at the code gate to
+8,041,000.
+
+### Gates
+
+Logs are in `~/v057-logs/`. The report is `~/v057-report.md`.
+
+- `scripts/check.sh` at `e6c4cf7`, in a pty, exited 0, with "OK: 17
+  suites" and 54 test-result lines summing to 3,488 passed and 0
+  failed.
+- `scripts/bump_version.sh 0.45.7` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and five
+  README pin lines. Nothing was reverted.
+- `release.sh` at `79e0260`, in a pty, exited 0. check.sh ran on both
+  paths, with 54 test-result lines summing to 3,488 passed and 0
+  failed. The size check printed `OK(size): ... is 8693772 bytes,
+  306228 under the limit of 9000000 bytes`, and 4/4 artifacts were
+  gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `84302a20...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push and delete", was typed in the cut session.
+
+- Annotated tag `v0.45.7` points at `79e0260`, tag object
+  `a5cf88322f8720ac4e522afed6d79917b17fe3a5`. The message is
+  `temur v0.45.7 - open-queue sweep`.
+- `git push origin main v0.45.7`: main `53cfb89..79e0260`, plus the new
+  tag. The remote carries 62 tags. CI on `79e0260` (run 47416429069)
+  was still in progress when this record was written.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.7`, release id
+  469665014.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.7 section body (303 bytes).
+- The CHANGELOG and the tag are dated 2026-12-04, and the release was
+  published 2026-12-04T20:13:58Z (UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.7`.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `eb533a4bc28d6175a9b7e1dfe849764f06d939a5acdf383f2a42a590d6b155bf` |
+| x86_64-unknown-linux-musl | `cbb9ce8ff335f45f90e093bbe4f171470372190b273d58abcbf4a75fab5f931b` |
+| aarch64-unknown-linux-musl | `53cda45a1627be17bdc0443808db9ab0960b9e57da541bb433be6432a6826ae6` |
+| armv7-unknown-linux-musleabihf | `7e1485c80ae0ddc6fa284f2e9b31d46458749acdcf5126fadd30744a42a3e0b3` |
+| SHA256SUMS (428 bytes) | `84302a20f6995bb6e441100c9e0d7c15b44ec9c1e9db04a1394ff8f41a7df9cd` |
+
+### What this release does NOT establish
+
+- The eval figure is one CPU run, 9/9. No other score is claimed. No
+  effect of the converter hint on a model's behaviour is claimed; that
+  would need an eval arm.
+- An interrupt during a single tool call still writes the session file
+  twice at turn end, with the same bytes. Only an interrupted batch
+  with a call still pending writes once. A turn that ends in a provider
+  error writes as before.
+- The xlsx editor's buffers while it opens and writes are outside the
+  64 MiB view estimate. Measured: up to 49,436 KiB over the view, with
+  the largest accepted peak at 133,920 KiB, and every measured case
+  exited 0 under `ulimit -v 524288`. No change was made; the estimate
+  still leaves those buffers out.
+- The cost of context folding was measured, not changed. The changes
+  that measurement points to (C3 step 2) are not in this release.
+- No dogfood or soak of the published v0.45.7 asset has run yet. ARM
+  is verified at build level only.
+- x86_64 stays over 10,000,000 bytes; no size claim is made for it.
