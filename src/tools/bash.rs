@@ -1026,10 +1026,16 @@ mod tests {
     }
 
     /// v057 A2: a lookup piped or `|| true`'d to exit 0 still gets the
-    /// nudge when its output shows the miss (the R1 shapes, with the output
-    /// dash and busybox gave them), and not when it found the tool, threw
-    /// its output away, or was no lookup at all. A2b: a lookup inside a
-    /// `for` loop counts, at exit 0 and at exit != 0.
+    /// nudge when its output shows the miss, and not when it found the tool,
+    /// threw its output away, or was no lookup at all. A2b: a lookup inside
+    /// a `for` loop counts, at exit 0 and at exit != 0.
+    ///
+    /// The must-fire outputs are what dash (i386 Debian), busybox or the
+    /// host printed for these shapes in the v057 survey, some shortened;
+    /// the `| head` loop row was not in the survey, and gets the empty
+    /// output `which` gave there for a missing name. The found-the-tool
+    /// outputs are written for the test: no converter was installed on
+    /// any runner.
     #[test]
     fn converter_lookup_missed_at_exit_zero() {
         let dir = tempfile::tempdir().unwrap();
@@ -1053,8 +1059,7 @@ mod tests {
             ("python3 -c \"import reportlab\" 2>&1 | head", "ModuleNotFoundError: No module named 'reportlab'\n"),
             ("which pdflatmk 2>/dev/null || echo \"not found\"", "not found\n"),
             ("which pdflatex pandoc libreoffice | head", ""),
-            ("for c in pandoc pdflatex; do which $c || echo \"$c missing\"; done", "pandoc: not found\n"),
-            ("for c in pandoc pdflatex; do which $c; done", ""),
+            ("for c in pandoc pdflatex; do which $c; done | head", ""),
         ] {
             assert_eq!(nudge(cmd, 0, out), fires, "should fire: {cmd} / {out:?}");
         }
@@ -1085,6 +1090,7 @@ mod tests {
             // The model's own words are not read.
             ("which pandoc && echo yes || echo no", "no\n"),
             ("which pdflatmk; echo done", "done\n"),
+            ("for c in pandoc pdflatex; do which $c || echo \"$c missing\"; done", "pandoc missing\npdflatex missing\n"),
         ] {
             assert_eq!(nudge(cmd, 0, out), None, "should not fire: {cmd} / {out:?}");
         }
