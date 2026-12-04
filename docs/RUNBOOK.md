@@ -18693,3 +18693,137 @@ The operator's word, "publish", was typed in the cut session.
 - x86_64 stays over 10,000,000 bytes; no size claim is made for it.
 - No dogfood or soak of the published v0.45.5 asset has run yet. ARM
   is verified at build level only.
+
+## v0.45.6 ship record
+
+2026-12-03. **Approval polish, shipped at tag `v0.45.6`.** A PATCH
+release: in an interactive session, replacing an existing .xlsx
+workbook asks once instead of twice, and the gate now fails when its
+container suite list and `tests/*.rs` differ. The range is
+`09134f2..2191553`, 6 commits: the guard decided before asking
+(`1b93c92`), a byte re-check in a test (`cd856c3`), the suite-list
+check (`54ec692`), the pre-ask parse made the same as execute's
+(`d742057`), the docs (`bccbec9`), and the bump (`2191553`). Main was
+fast-forwarded to them and they were pushed together with the tag. The
+branch itself was not pushed. 11 files changed, 363 insertions and 93
+deletions.
+
+- **No dependency change:** Cargo.lock changed only temur's own
+  version. calamine stays at 0.36.1.
+- **No prompt change:** no tool description, result text or question
+  text changed.
+- **Why:** in v0.45.5, an interactive replacement of an existing .xlsx
+  asked twice: once for the first attempt, which the workbook guard
+  then refused, and once for the retry. A first attempt the user
+  declined was never seen by the guard, so the approved retry was
+  refused again. In v0.45.6 the first attempt is refused before any
+  question, and the retry asks once, for write and spreadsheet alike.
+  A new workbook is still asked once.
+- **Gate:** check.sh skipped, with no output, a listed suite that had no
+  test binary, and nothing compared its suite list with `tests/*.rs`.
+  It now fails on either.
+
+The CHANGELOG's v0.45.6 item ships as written in `bccbec9`:
+
+- In an interactive session, replacing an existing .xlsx workbook now
+  asks once instead of twice: the first attempt is refused before any
+  question, and the retry asks once.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 70m56s. `scripts/serve.sh stop` stopped the server
+gracefully after the eval. The release binaries are byte-identical to
+the ones evaluated.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.5 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,689,420 | 8.69 | 8,686,252 | +3,168 | 1,310,580 under |
+| x86_64 | 10,297,512 | 10.30 | 10,293,544 | +3,968 | 297,512 over |
+| aarch64 | 8,367,664 | 8.37 | 8,362,928 | +4,736 | 1,632,336 under |
+| armv7 | 8,037,144 | 8.04 | 8,033,400 | +3,744 | 1,962,856 under |
+
+The README gives exact sizes: 8,689,420 bytes on i686 and 10,297,512
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 310,580 bytes under the 9,000,000 check.
+The bump left all four sizes unchanged from the code gate.
+
+### Gates
+
+Logs are in `~/v056-logs/`. The report is `~/v056-report.md`.
+
+- `scripts/check.sh` at `54ec692`, in a pty, exited 0, but i686 grew by
+  25,120 bytes, over the milestone's 20,000 budget. `d742057` made the
+  pre-ask check parse its input the way execute does, which brought the
+  growth to 3,168 bytes.
+- `scripts/check.sh` at `d742057`, in a pty, exited 0, with "OK: 17
+  suites", 3,472 passed and 0 failed, and the tools tests at 214 passed
+  and 0 failed on both container paths.
+- `scripts/bump_version.sh 0.45.6` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and five
+  README pin lines. Nothing was reverted.
+- `release.sh` at `2191553`, in a pty, exited 0. check.sh ran on both
+  paths, with 54 test-result lines summing to 3,472 passed and 0
+  failed. The size check printed `OK(size): ... is 8689420 bytes,
+  310580 under the limit of 9000000 bytes`, and 4/4 artifacts were
+  gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `d4f66898...`).
+
+### Tag, publication and live verification
+
+The operator's word, "great, lets go", was typed in the cut session.
+
+- Annotated tag `v0.45.6` points at `2191553`, tag object
+  `308775d08c50a6ccffdcc0d626b73ef55d2c9595`. The message is
+  `temur v0.45.6 - approval polish`.
+- `git push origin main v0.45.6`: main `09134f2..2191553`, plus the new
+  tag. The remote carries 61 tags. CI on `2191553` (run 47253064163)
+  completed with success.
+- The release was created with the command `release.sh` printed, whose
+  title was read back from the tag:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.6`, release id
+  468616038.
+  - The title equals the tag message.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.6 section body (177 bytes).
+- The CHANGELOG and the tag are dated 2026-12-03, and the release was
+  published 2026-12-04T02:37:55Z (UTC), 2026-12-03 in the tag's time
+  zone.
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.6`. The fresh HOME was removed.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `c300dd6cf23d56b5f376068bf1c6586474376bc8dc0d42ad1e3851c57d2dc38a` |
+| x86_64-unknown-linux-musl | `3e392795f1f43696f3f2dac4aea43b0282ff0be01df7581cd5e6d372c74e0149` |
+| aarch64-unknown-linux-musl | `d0d3ff52f95e4bb9607592499b0dc722e1cad1cc37edaa6bacfb66ed0d6b41e2` |
+| armv7-unknown-linux-musleabihf | `2267b113b1a0d8ab9eb4501b4f6da9e60081d932df609cc413a1cef4e5080ab7` |
+| SHA256SUMS (428 bytes) | `d4f668984e315a59f9065bb5319c806390e14dacdc967b637096259284d188f3` |
+
+### What this release does NOT establish
+
+- The eval figure is one CPU run, 9/9. No other score is claimed. The
+  eval runs with mutations allowed and no question asked, so it does
+  not exercise the approval change.
+- The question counts were checked by tests and a probe that count
+  calls to the approver, not in a live session with a person at the
+  prompt.
+- The pre-ask check covers input the tool can parse whose path names an
+  .xlsx. Input it cannot parse that way falls back to v0.45.5's order:
+  it asks first, and the guard decides after.
+- The suite-list check does not catch a stale test binary left in a
+  shared target directory for a suite that no longer builds: it takes
+  the newest matching file.
+- x86_64 stays over 10,000,000 bytes; no size claim is made for it.
+- No dogfood or soak of the published v0.45.6 asset has run yet. ARM
+  is verified at build level only.
