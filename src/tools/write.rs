@@ -102,7 +102,10 @@ impl Tool for WriteTool {
         if !named_xlsx {
             return None;
         }
-        let p = Params::deserialize(input).ok()?;
+        // execute's own parse, on a copy: the same result, and no second
+        // serde path (parsing from &Value added about 22 KB to the i686
+        // binary, v056 G).
+        let p: Params = parse_input(input.clone()).ok()?;
         let (path, existed) = before_guard(&p, ctx).ok()?;
         let xlsx = path
             .extension()

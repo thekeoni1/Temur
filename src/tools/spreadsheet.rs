@@ -163,7 +163,10 @@ impl Tool for SpreadsheetTool {
     /// would fail, there is no refusal here and `execute` gives that
     /// failure after the question, as before.
     fn refusal_before_ask(&self, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
-        let p = Params::deserialize(input).ok()?;
+        // execute's own parse, on a copy: the same result, and no second
+        // serde path (parsing from &Value added about 22 KB to the i686
+        // binary, v056 G).
+        let p: Params = parse_input(input.clone()).ok()?;
         let (path, existed) = before_guard(&p, ctx).ok()?;
         if !existed {
             return None;
