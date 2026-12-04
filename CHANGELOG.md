@@ -2,6 +2,12 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.45.6 - 2026-12-03
+
+- In an interactive session, replacing an existing .xlsx workbook now
+  asks once instead of twice: the first attempt is refused before any
+  question, and the retry asks once.
+
 ## v0.45.5 - 2026-12-03
 
 - An .xls file built to swell memory through its text, formulas or names,

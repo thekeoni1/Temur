@@ -1000,6 +1000,8 @@ guard was never the issue.
   (redundant except immediately after a fold, which is the one case
   that changes history without appending an assistant message) and
   skipping the write when the serialized bytes are unchanged.
+  Measured in v0.45.6: about 15 ms per tool round-trip near the 4 MiB
+  cap and about 42 ms over it, on the host. Left as is.
 
 ### Queued from T40 (2026-08-27)
 
@@ -1683,6 +1685,11 @@ Queued:
   in v0.45.3: the document crates are built for size (i686 8,661,388
   bytes, 338,612 under 9,000,000), and scripts/release.sh now fails a
   release whose i686 binary is over 9,000,000 bytes.
+- Interactive workbook replacement: in an interactive session, write or
+  spreadsheet over an existing .xlsx asked, was refused once by the
+  guard in item 3, and asked again on the retry. Fixed in v0.45.6: the
+  guard is decided before the question, so the first attempt is refused
+  without one and the retry asks once.
 
 ### T75: bounded bash and read capture, and tool-result hints (as built, 2026-11-30)
 
