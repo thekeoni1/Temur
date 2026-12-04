@@ -9,6 +9,58 @@ struct Params {
     content: String,
 }
 
+/// The checks `execute` makes before the v047 workbook guard, in order:
+/// resolve the path, the T18 key guard, the symlink checks, whether the
+/// path exists, read-first. Shared with [`WriteTool::refusal_before_ask`]
+/// so the two cannot drift. It takes `&ToolCtx` and only reads the file
+/// system (metadata, link targets), so it changes nothing: it is run once
+/// before the question and once more by `execute`.
+fn before_guard(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
+    let path = resolve_path(ctx, &p.file_path);
+    // T18: writes deny too (overwriting a key is destruction and a
+    // poisoning vector), and the check runs before create_dir_all so
+    // nothing is ever created under a secrets dir.
+    ctx.guard.check(&path)?;
+    // v050 (ROADMAP T64 P0a note): a dangling symlink is refused for
+    // every extension. Following it would create the link's target,
+    // which the guard above checked only as the link's own path, and a
+    // document over it would find nothing to move aside.
+    // A link that cannot be followed for another reason (a loop) is
+    // refused too, with the reason, rather than reported later as a
+    // file created by something else.
+    if let Ok(m) = std::fs::symlink_metadata(&path) {
+        if m.file_type().is_symlink() {
+            match std::fs::metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let to = std::fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default();
+                    return Err(ToolError::failed(format!(
+                        "{} is a symbolic link to {to}, which does not exist; write does not create files through a dangling link. Write to the target path itself if that is the file you mean.",
+                        path.display()
+                    )));
+                }
+                Err(e) => {
+                    return Err(ToolError::failed(format!(
+                        "{} is a symbolic link write cannot follow ({e}); nothing was written.",
+                        path.display()
+                    )));
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+    let existed = path.exists();
+    // T19 read-first enforcement: the write prompt has always promised
+    // this failure; for weak models the promise must be real. New files
+    // are unaffected.
+    if existed && !ctx.was_read(&path) {
+        return Err(ToolError::failed(format!(
+            "{} exists but has not been read in this session. Read it first, or use edit for targeted changes.",
+            path.display()
+        )));
+    }
+    Ok((path, existed))
+}
+
 pub struct WriteTool;
 
 impl Tool for WriteTool {
@@ -35,50 +87,36 @@ impl Tool for WriteTool {
         })
     }
 
+    /// v056 (K3 A1): the v047 workbook guard, decided before the registry
+    /// asks. Runs `execute`'s own checks up to the guard, through the same
+    /// function; if one of them would fail, there is no refusal here and
+    /// `execute` gives that failure after the question, as before.
+    fn refusal_before_ask(&self, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
+        // Cheap test first, so a large non-workbook content is never copied.
+        let named_xlsx = input
+            .get("filePath")
+            .and_then(Value::as_str)
+            .and_then(|f| std::path::Path::new(f).extension())
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+        if !named_xlsx {
+            return None;
+        }
+        let p = Params::deserialize(input).ok()?;
+        let (path, existed) = before_guard(&p, ctx).ok()?;
+        let xlsx = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+        if !(xlsx && existed) {
+            return None;
+        }
+        ctx.xlsx_replace_guard(&path, &p.file_path).err()
+    }
+
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
         let p: Params = parse_input(input)?;
-        let path = resolve_path(ctx, &p.file_path);
-        // T18: writes deny too (overwriting a key is destruction and a
-        // poisoning vector), and the check runs before create_dir_all so
-        // nothing is ever created under a secrets dir.
-        ctx.guard.check(&path)?;
-        // v050 (ROADMAP T64 P0a note): a dangling symlink is refused for
-        // every extension. Following it would create the link's target,
-        // which the guard above checked only as the link's own path, and a
-        // document over it would find nothing to move aside.
-        // A link that cannot be followed for another reason (a loop) is
-        // refused too, with the reason, rather than reported later as a
-        // file created by something else.
-        if let Ok(m) = std::fs::symlink_metadata(&path) {
-            if m.file_type().is_symlink() {
-                match std::fs::metadata(&path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        let to = std::fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default();
-                        return Err(ToolError::failed(format!(
-                            "{} is a symbolic link to {to}, which does not exist; write does not create files through a dangling link. Write to the target path itself if that is the file you mean.",
-                            path.display()
-                        )));
-                    }
-                    Err(e) => {
-                        return Err(ToolError::failed(format!(
-                            "{} is a symbolic link write cannot follow ({e}); nothing was written.",
-                            path.display()
-                        )));
-                    }
-                    Ok(_) => {}
-                }
-            }
-        }
-        let existed = path.exists();
-        // T19 read-first enforcement: the write prompt has always promised
-        // this failure; for weak models the promise must be real. New files
-        // are unaffected.
-        if existed && !ctx.was_read(&path) {
-            return Err(ToolError::failed(format!(
-                "{} exists but has not been read in this session. Read it first, or use edit for targeted changes.",
-                path.display()
-            )));
-        }
+        let (path, existed) = before_guard(&p, ctx)?;
         // T30 (T29 queue finding 6, measured 2026-08-12): a weak model
         // grepped, read three files, then wrote 8 bytes over the 30-byte
         // file holding the answer and reported success. The read-first
@@ -94,9 +132,6 @@ impl Tool for WriteTool {
         } else {
             0
         };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| ToolError::failed(e.to_string()))?;
-        }
         // T54 P2 (D23): a .xlsx path means the content is CSV and the file
         // is a workbook. No new tool, no new parameter, no prompt cost:
         // the model already writes correct CSV today, it just had nowhere
@@ -115,6 +150,13 @@ impl Tool for WriteTool {
         // refused once with a pointer to edit; the next one proceeds.
         if ext == "xlsx" && existed {
             ctx.xlsx_replace_guard(&path, &p.file_path)?;
+        }
+        // v056 (K3 A1): after the guard, so the check the registry runs
+        // before asking (which stops at the guard) creates nothing. When
+        // the guard runs the file exists, so its parent does too and this
+        // was a no-op at its old place before the guard.
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| ToolError::failed(e.to_string()))?;
         }
         // T64 P0a (F10, Ruling T64-3), as sharpened by T65 P1 (review
         // finding 1, Ruling T65-4): an existing document moves aside to

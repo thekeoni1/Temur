@@ -679,6 +679,14 @@ pub trait Tool {
     }
     fn input_schema(&self) -> Value;
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError>;
+    /// v056 (K3 A1): a refusal this call would meet before it changes
+    /// anything, decided BEFORE the registry asks, so the user is not asked
+    /// about a call that is then refused. Called only on the interactive
+    /// path of [`approve_or_deny`], after every return that does not ask,
+    /// so a run that never asks never reaches it. Default: none.
+    fn refusal_before_ask(&self, _input: &Value, _ctx: &mut ToolCtx) -> Option<ToolError> {
+        None
+    }
 }
 
 /// Parse a tool's input `Value` into its typed params, mapping serde errors
@@ -693,23 +701,29 @@ fn parse_input<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, ToolEr
 /// which covers every path that does not ask at all: no approver installed
 /// (non-interactive, and the permissive default every MockProvider test
 /// constructs), or a session allow already held for this tool.
-fn approve_or_deny(tool: &str, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
+fn approve_or_deny(tool: &dyn Tool, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
+    let name = tool.name();
     // T46: a run that cannot ask refuses BEFORE it consults anything else,
     // so no session allow and no missing approver can turn the refusal into
     // silent permission.
     if ctx.refuse_mutations {
-        return Some(ToolError::failed(mutation_refusal_text(tool)));
+        return Some(ToolError::failed(mutation_refusal_text(name)));
     }
-    if ctx.approver.is_none() || ctx.session_allows.contains(tool) {
+    if ctx.approver.is_none() || ctx.session_allows.contains(name) {
         return None;
     }
     // An interrupt already requested denies without prompting, as T21.
     if ctx.cancel.is_set() {
-        return Some(ToolError::failed(approval_denied_text(tool)));
+        return Some(ToolError::failed(approval_denied_text(name)));
+    }
+    // v056 (K3 A1): a call the tool would refuse anyway is refused here,
+    // with the tool's own text, and the user is not asked about it.
+    if let Some(refused) = tool.refusal_before_ask(input, ctx) {
+        return Some(refused);
     }
     let req = ApprovalRequest {
-        tool: tool.to_string(),
-        summary: summarize(tool, input),
+        tool: name.to_string(),
+        summary: summarize(name, input),
         no_key_sandbox: false,
         danger: None,
     };
@@ -721,10 +735,10 @@ fn approve_or_deny(tool: &str, input: &Value, ctx: &mut ToolCtx) -> Option<ToolE
     match answer {
         ApprovalAnswer::AllowOnce => None,
         ApprovalAnswer::AllowSession => {
-            ctx.session_allows.insert(tool.to_string());
+            ctx.session_allows.insert(name.to_string());
             None
         }
-        ApprovalAnswer::Deny => Some(ToolError::failed(approval_denied_text(tool))),
+        ApprovalAnswer::Deny => Some(ToolError::failed(approval_denied_text(name))),
     }
 }
 
@@ -949,7 +963,7 @@ impl Registry {
         // (write, edit). bash asks for itself, composing this question with
         // its T21 sandbox question so one command never draws two prompts.
         if tool.approval_site() == ApprovalSite::Registry {
-            if let Some(denied) = approve_or_deny(tool.name(), &input, ctx) {
+            if let Some(denied) = approve_or_deny(tool.as_ref(), &input, ctx) {
                 return Err(denied);
             }
         }

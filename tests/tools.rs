@@ -5661,6 +5661,159 @@ fn write_guard_leaves_a_workbook_this_session_created_alone() {
     assert!(err.starts_with("new.xlsx is an existing workbook: "), "{err}");
 }
 
+/// v056 (K3 A1): an approver that counts its questions and gives the
+/// answer the test has set, for the interactive guard tests below.
+fn counting_approver(
+    ctx: &mut ToolCtx,
+) -> (
+    std::rc::Rc<std::cell::Cell<u32>>,
+    std::rc::Rc<std::cell::Cell<temur::tools::ApprovalAnswer>>,
+) {
+    use temur::tools::{ApprovalAnswer, ApprovalRequest};
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let answer = std::rc::Rc::new(std::cell::Cell::new(ApprovalAnswer::AllowOnce));
+    let (n, a) = (std::rc::Rc::clone(&asked), std::rc::Rc::clone(&answer));
+    ctx.approver = Some(Box::new(move |_: &ApprovalRequest| {
+        n.set(n.get() + 1);
+        a.get()
+    }));
+    (asked, answer)
+}
+
+const PLAN_GUARD_TEXT: &str = "plan.xlsx is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path.";
+
+/// v056 (K3 A1): in an interactive session the first write over an
+/// existing workbook is refused before any question, and the retry is
+/// asked once and replaces it. Same for spreadsheet.
+#[test]
+fn write_guard_interactive_refuses_before_asking_then_asks_once() {
+    guard_refused_then_asked_once("write", json!({"filePath": "plan.xlsx", "content": "a,1\n"}));
+}
+
+#[test]
+fn write_guard_interactive_spreadsheet_refuses_before_asking_then_asks_once() {
+    guard_refused_then_asked_once(
+        "spreadsheet",
+        json!({"filePath": "plan.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []}),
+    );
+}
+
+fn guard_refused_then_asked_once(tool: &str, input: serde_json::Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let prev = dir.path().join("plan.previous.xlsx");
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (asked, _answer) = counting_approver(&mut ctx);
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let err = run(&reg, &mut ctx, tool, input.clone()).unwrap_err().to_string();
+    assert_eq!(err, PLAN_GUARD_TEXT, "{tool}");
+    assert_eq!(asked.get(), 0, "{tool}: no question for a call the guard refuses");
+    assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}");
+    assert!(!prev.exists(), "{tool}");
+    let out = run(&reg, &mut ctx, tool, input).unwrap();
+    assert_eq!(asked.get(), 1, "{tool}: the retry is asked once");
+    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{tool}: {}", out.output);
+    assert_eq!(std::fs::read(&prev).unwrap(), original, "{tool}");
+}
+
+/// v056 (K3 A1): a denied retry writes nothing and says so; the guard is
+/// already used, so the next call is asked once and replaces.
+#[test]
+fn write_guard_interactive_denied_retry_then_approved() {
+    use temur::tools::ApprovalAnswer;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let prev = dir.path().join("plan.previous.xlsx");
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (asked, answer) = counting_approver(&mut ctx);
+    let input = json!({"filePath": "plan.xlsx", "content": "a,1\n"});
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
+    assert_eq!(err, PLAN_GUARD_TEXT);
+    assert_eq!(asked.get(), 0);
+    answer.set(ApprovalAnswer::Deny);
+    let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
+    assert_eq!(err, temur::tools::approval_denied_text("write"));
+    assert_eq!(asked.get(), 1);
+    assert_eq!(std::fs::read(&p).unwrap(), original, "a denied call changes nothing");
+    assert!(!prev.exists());
+    answer.set(ApprovalAnswer::AllowOnce);
+    let out = run(&reg, &mut ctx, "write", input).unwrap();
+    assert_eq!(asked.get(), 2, "two questions in all");
+    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{}", out.output);
+    assert_eq!(std::fs::read(&prev).unwrap(), original);
+}
+
+/// v056 (K3 A1): a new workbook has no guard and is asked once, by
+/// either tool.
+#[test]
+fn write_guard_interactive_new_workbook_is_asked_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (asked, _answer) = counting_approver(&mut ctx);
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": "new.xlsx", "content": "a,1\n"})).unwrap();
+    assert!(out.output.starts_with("Created "), "{}", out.output);
+    assert_eq!(asked.get(), 1);
+    let out = run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "made.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []})).unwrap();
+    assert!(out.output.starts_with("Created "), "{}", out.output);
+    assert_eq!(asked.get(), 2);
+}
+
+/// v056 (K3 A1): read-first still comes first. An unread existing
+/// workbook is asked about as before and refused by read-first, which
+/// does not use up the guard: after a read, the guard refuses with no
+/// question.
+#[test]
+fn write_guard_interactive_read_first_still_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (asked, _answer) = counting_approver(&mut ctx);
+    let input = json!({"filePath": "plan.xlsx", "content": "a,1\n"});
+    let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
+    assert!(err.contains("has not been read in this session"), "{err}");
+    assert_eq!(asked.get(), 1, "asked as before; read-first refuses inside the tool");
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let err = run(&reg, &mut ctx, "write", input).unwrap_err().to_string();
+    assert_eq!(err, PLAN_GUARD_TEXT);
+    assert_eq!(asked.get(), 1, "the guard refuses with no question");
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+}
+
+/// v056 (K3 A1): after "allow for this session" there is no question, and
+/// the guard refuses inside the tool as before.
+#[test]
+fn write_guard_interactive_session_allow_keeps_the_guard() {
+    use temur::tools::ApprovalAnswer;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("plan.xlsx");
+    plan_xlsx(&p);
+    let original = std::fs::read(&p).unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (asked, answer) = counting_approver(&mut ctx);
+    answer.set(ApprovalAnswer::AllowSession);
+    run(&reg, &mut ctx, "write", json!({"filePath": "other.txt", "content": "x\n"})).unwrap();
+    assert_eq!(asked.get(), 1);
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let input = json!({"filePath": "plan.xlsx", "content": "a,1\n"});
+    let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
+    assert_eq!(err, PLAN_GUARD_TEXT);
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    run(&reg, &mut ctx, "write", input).unwrap();
+    assert_eq!(asked.get(), 1, "no question after a session allow");
+}
+
 /// v047 write guard: a .docx and a text file are written over as before.
 #[test]
 fn write_guard_leaves_other_files_alone() {

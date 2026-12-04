@@ -54,6 +54,42 @@ struct SeriesIn {
     values: String,
 }
 
+/// The checks `execute` makes before the v047 workbook guard, in order:
+/// resolve the path, the .xlsx-name check, the T18 key guard, whether the
+/// path exists, read-first. Shared with
+/// [`SpreadsheetTool::refusal_before_ask`] so the two cannot drift. It
+/// takes `&ToolCtx` and only reads the file system, so it changes nothing.
+fn before_guard(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
+    let path = resolve_path(ctx, &p.file_path);
+    // T60 P2b: this tool wrote a workbook to summary.pdf in three eval
+    // runs across two binaries, and the model reported a PDF. Only a
+    // .xlsx name is a workbook; anything else is refused before the
+    // guard and before anything exists, with the tool that does write
+    // the document named.
+    let is_xlsx = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    if !is_xlsx {
+        return Err(ToolError::InvalidInput(
+            "The spreadsheet tool writes .xlsx workbooks only. For a .docx or .pdf, call write with the document path and Markdown content.".to_string(),
+        ));
+    }
+    // T18, in the same order the write tool uses it: before anything is
+    // created, so nothing lands under a secrets directory.
+    ctx.guard.check(&path)?;
+    let existed = path.exists();
+    // T19 read-first: overwriting a workbook this session has not read
+    // is the same destruction it is for any other file.
+    if existed && !ctx.was_read(&path) {
+        return Err(ToolError::failed(format!(
+            "{} exists but has not been read in this session. Read it first, or use edit for targeted changes.",
+            path.display()
+        )));
+    }
+    Ok((path, existed))
+}
+
 pub struct SpreadsheetTool;
 
 impl Tool for SpreadsheetTool {
@@ -122,35 +158,22 @@ impl Tool for SpreadsheetTool {
         })
     }
 
+    /// v056 (K3 A1): the v047 workbook guard, decided before the registry
+    /// asks, through the same checks `execute` makes first; if one of them
+    /// would fail, there is no refusal here and `execute` gives that
+    /// failure after the question, as before.
+    fn refusal_before_ask(&self, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
+        let p = Params::deserialize(input).ok()?;
+        let (path, existed) = before_guard(&p, ctx).ok()?;
+        if !existed {
+            return None;
+        }
+        ctx.xlsx_replace_guard(&path, &p.file_path).err()
+    }
+
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
         let p: Params = parse_input(input)?;
-        let path = resolve_path(ctx, &p.file_path);
-        // T60 P2b: this tool wrote a workbook to summary.pdf in three eval
-        // runs across two binaries, and the model reported a PDF. Only a
-        // .xlsx name is a workbook; anything else is refused before the
-        // guard and before anything exists, with the tool that does write
-        // the document named.
-        let is_xlsx = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
-        if !is_xlsx {
-            return Err(ToolError::InvalidInput(
-                "The spreadsheet tool writes .xlsx workbooks only. For a .docx or .pdf, call write with the document path and Markdown content.".to_string(),
-            ));
-        }
-        // T18, in the same order the write tool uses it: before anything is
-        // created, so nothing lands under a secrets directory.
-        ctx.guard.check(&path)?;
-        let existed = path.exists();
-        // T19 read-first: overwriting a workbook this session has not read
-        // is the same destruction it is for any other file.
-        if existed && !ctx.was_read(&path) {
-            return Err(ToolError::failed(format!(
-                "{} exists but has not been read in this session. Read it first, or use edit for targeted changes.",
-                path.display()
-            )));
-        }
+        let (path, existed) = before_guard(&p, ctx)?;
         // v047 write guard, as in write: the first call over an existing
         // workbook is refused once with a pointer to edit.
         if existed {
