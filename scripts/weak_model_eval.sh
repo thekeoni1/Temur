@@ -70,6 +70,11 @@
 #         EVAL_TRANSCRIPT_DIR  where per-task transcripts, per-run results,
 #                            temur's exit status per task (exit-status.txt)
 #                            and kept artifacts are stored
+#         EVAL_KEEP_SERVER_LOG  1 = copy the llama.cpp server's log (podman
+#                            logs --timestamps) to $EVAL_TRANSCRIPT_DIR/
+#                            llama-server.log before the pod is removed.
+#                            Unset or 0 (the default): nothing kept, and the
+#                            run is the same as before.
 #         CHAT_TEMPLATE_FILE  path to a .jinja chat template to serve the
 #                            model with INSTEAD of its bundled one. Unset
 #                            (the default) is byte-identical to before.
@@ -166,6 +171,7 @@ EVAL_MIN="${EVAL_MIN:-0}"
 EVAL_KEEP_ALL="${EVAL_KEEP_ALL:-0}"
 EVAL_ONLY="${EVAL_ONLY:-}"
 EVAL_TRANSCRIPT_DIR="${EVAL_TRANSCRIPT_DIR:-/tmp/temur-weak-eval}"
+EVAL_KEEP_SERVER_LOG="${EVAL_KEEP_SERVER_LOG:-0}"
 # T34: substitute chat template, off unless set. Proven shape from the
 # template experiment of 2026-08-17, which took Phi-4-mini from 0/9 to 4/9
 # by serving it a Qwen2.5 template instead of its own broken one.
@@ -217,6 +223,12 @@ template_line() {
 EVAL_ROOT=""
 CFG_DIR=""
 teardown() {
+    # v057 E5: the server log lives only in the container's log, which goes
+    # with the pod, so it is copied out first, when asked for.
+    if [ "$EVAL_KEEP_SERVER_LOG" = 1 ] && [ -d "$EVAL_TRANSCRIPT_DIR" ] \
+        && podman container exists "$POD-llama" 2>/dev/null; then
+        podman logs --timestamps "$POD-llama" > "$EVAL_TRANSCRIPT_DIR/llama-server.log" 2>&1 || true
+    fi
     podman pod rm -f "$POD" >/dev/null 2>&1 || true
     [ -n "$EVAL_ROOT" ] && rm -rf "$EVAL_ROOT"
     [ -n "$CFG_DIR" ] && rm -rf "$CFG_DIR"
@@ -370,6 +382,7 @@ fi
 echo "profile: $PROMPT_PROFILE   per-task timeout: $TIMEOUT_BANNER   max_tokens: $EVAL_MAX_TOKENS"
 echo "runs: $EVAL_RUNS   transcripts: $EVAL_TRANSCRIPT_DIR"
 [ -z "$EVAL_ONLY" ] || echo "EVAL_ONLY=$EVAL_ONLY: only task $EVAL_ONLY runs; its score is not a published row"
+[ "$EVAL_KEEP_SERVER_LOG" != 1 ] || echo "server log: kept at $EVAL_TRANSCRIPT_DIR/llama-server.log when the pod is removed"
 template_line
 
 SCORES="$EVAL_ROOT/scores.txt"
@@ -1116,6 +1129,7 @@ echo "  profile   : $PROMPT_PROFILE, max_tokens $EVAL_MAX_TOKENS"
 echo "  transcripts: $EVAL_TRANSCRIPT_DIR/task<n>.run<r>.txt"
 echo "  results    : $EVAL_TRANSCRIPT_DIR/results.run<r>.txt"
 echo "  exit status: $EXITLOG (run|task|name|exit|seconds)"
+[ "$EVAL_KEEP_SERVER_LOG" != 1 ] || echo "  server log : $EVAL_TRANSCRIPT_DIR/llama-server.log (written at teardown)"
 template_banner
 BELOW=0
 while IFS='|' read -r r score denom; do
