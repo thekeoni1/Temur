@@ -5532,8 +5532,10 @@ fn xlsx_edit_names_several_skipped_formula_cells() {
     }
     w.finish().unwrap();
     let mut ctx = ctx_in(dir.path());
+    let before = std::fs::read(&p).unwrap();
     let out = xlsx_edit(&mut ctx, &p, "Staff,6000\nTotal,11900", "Staff,6500\nTotal,12400").unwrap_err().to_string();
     assert!(out.ends_with(&format!("{}: B5 on sheet Plan holds a formula, which edit does not change; read shows its last computed value.", p.display())), "{out}");
+    assert_eq!(std::fs::read(&p).unwrap(), before);
     let out = xlsx_edit(&mut ctx, &p, "Rent,1200\nMarketing,3800\nTravel,900\nStaff,6000\nTotal,11900", "Rent,1300\nMarketing,3800\nTravel,900\nStaff,6500\nTotal,12400").unwrap();
     assert!(out.output.contains("1 cell(s) changed (Plan!B2). B5, B6 on sheet Plan hold formulas and were left as they are. Formulas"), "{}", out.output);
     // Formula cells on two sheets beside a changed value: `Sheet!A1` names.
