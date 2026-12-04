@@ -1158,11 +1158,12 @@ fn persist_target(
 /// shout on every turn.
 ///
 /// T40 P2: the write itself moved into the session, which now also writes
-/// mid-turn. This stays as the FINAL save so behaviour at turn end is
-/// unchanged, and it shares the session's once-per-process failure latch
-/// rather than keeping a second one.
+/// mid-turn. This stays as the FINAL save and shares the session's
+/// once-per-process failure latch rather than keeping a second one.
+/// v057 W1: the session skips it when the turn's own last write already
+/// holds the final state (see `Session::persist_after_turn`).
 fn save_after_turn(session: &mut Session, ui: &mut dyn temur::ui::Ui) {
-    session.persist_now(&mut |ev| ui.event(&ev));
+    session.persist_after_turn(&mut |ev| ui.event(&ev));
 }
 
 /// The `--help` / `-h` / `help` text (T49), written for the first ten

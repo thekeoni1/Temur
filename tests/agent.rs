@@ -9756,3 +9756,142 @@ fn a_presend_fold_at_a_recovery_retry_counts_against_its_own_bound() {
     assert_eq!(requests.borrow().len(), 18, "every scripted outcome used");
     assert_eq!(session.history().last().map(|m| texts_of(m)), Some(vec!["done"]));
 }
+
+// ---- v057 W1: one write at turn end ----
+
+/// The inode of the session file: a write replaces the file through a
+/// rename, so an unchanged inode means nothing was written.
+fn session_inode(path: &std::path::Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).unwrap().ino()
+}
+
+#[test]
+fn turn_end_save_is_skipped_after_the_final_write_of_a_text_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.json");
+    let (mut session, _seen) = watching_session(
+        dir.path(),
+        &path,
+        vec![msg(vec![text("done")], StopReason::EndTurn)],
+    );
+    session.turn("go", &mut |_| {}).unwrap();
+    let ino = session_inode(&path);
+    assert_eq!(temur::session_store::load(&path).unwrap().history.len(), 2);
+    session.persist_after_turn(&mut |_| {});
+    assert_eq!(session_inode(&path), ino, "no second write of the same state");
+    // The skip is once: a later save with nothing set writes again.
+    session.persist_after_turn(&mut |_| {});
+    assert_ne!(session_inode(&path), ino);
+}
+
+#[test]
+fn turn_end_save_is_skipped_after_the_final_write_of_a_tool_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.json");
+    let (mut session, seen) = watching_session(
+        dir.path(),
+        &path,
+        vec![rt(1, 10), msg(vec![text("done")], StopReason::EndTurn)],
+    );
+    session.turn("go", &mut |_| {}).unwrap();
+    // Mid-turn writes unchanged: the prompt before request 1, three
+    // messages before request 2.
+    assert_eq!(*seen.borrow(), vec![Some(1), Some(3)]);
+    let ino = session_inode(&path);
+    assert_eq!(temur::session_store::load(&path).unwrap().history.len(), 4);
+    session.persist_after_turn(&mut |_| {});
+    assert_eq!(session_inode(&path), ino);
+}
+
+#[test]
+fn turn_end_save_is_skipped_after_an_interrupted_tool_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.json");
+    let mut session = interrupt_session(
+        dir.path(),
+        vec![(
+            false,
+            Ok(msg(
+                // Two calls: the batch is the :2559 path only when a call
+                // is still pending when the token is set.
+                vec![
+                    tool_use("t1", "bash", serde_json::json!({"command": "sleep 30"})),
+                    tool_use("t2", "read", serde_json::json!({"filePath": "x.txt"})),
+                ],
+                StopReason::ToolUse,
+            )),
+        )],
+    );
+    session.set_persist_target(Some(persist_target(&path)));
+    let token = session.cancel_token();
+    let setter = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        token.set();
+    });
+    run_interrupted(&mut session, "go");
+    setter.join().unwrap();
+    let ino = session_inode(&path);
+    assert_eq!(temur::session_store::load(&path).unwrap().history.len(), 3);
+    session.persist_after_turn(&mut |_| {});
+    assert_eq!(session_inode(&path), ino);
+}
+
+#[test]
+fn turn_end_save_still_writes_after_a_provider_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.json");
+    let mut session = interrupt_session(
+        dir.path(),
+        vec![(
+            false,
+            Err(ProviderError::Api {
+                status: 401,
+                kind: "authentication_error".into(),
+                message: "invalid x-api-key".into(),
+            }),
+        )],
+    );
+    session.set_persist_target(Some(persist_target(&path)));
+    let err = session.turn("go", &mut |_| {}).unwrap_err();
+    let ino = session_inode(&path);
+    temur::agent::report_turn_error(&mut session, &err, "claude-sonnet-5");
+    session.persist_after_turn(&mut |_| {});
+    assert_ne!(session_inode(&path), ino, "the error entry is written");
+    assert_eq!(temur::session_store::load(&path).unwrap().errors.len(), 1);
+}
+
+#[test]
+fn turn_end_save_is_attempted_when_the_final_write_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    // The session file's parent is a regular file, so every write during
+    // the turn fails; it is removed before the turn-end save.
+    let blocker = dir.path().join("sessions");
+    std::fs::write(&blocker, "not a directory").unwrap();
+    let path = blocker.join("s.json");
+    let (mut session, _seen) = watching_session(
+        dir.path(),
+        &path,
+        vec![msg(vec![text("done")], StopReason::EndTurn)],
+    );
+    let mut notices_seen = vec![];
+    session
+        .turn("go", &mut |e| {
+            if let AgentEvent::Notice(n) = e {
+                notices_seen.push(n)
+            }
+        })
+        .unwrap();
+    assert!(
+        notices_seen.iter().any(|n| n.starts_with("session save failed")),
+        "the turn's writes failed: {notices_seen:?}"
+    );
+    assert!(!path.exists());
+    std::fs::remove_file(&blocker).unwrap();
+    session.persist_after_turn(&mut |_| {});
+    assert_eq!(
+        temur::session_store::load(&path).unwrap().history.len(),
+        2,
+        "the turn-end save was attempted and wrote the final state"
+    );
+}

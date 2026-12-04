@@ -169,6 +169,8 @@ pub fn report_turn_error(session: &mut Session, e: &AgentError, model: &str) -> 
         None => text.clone(),
         Some((cut, _)) => format!("{} (truncated)", &text[..cut]),
     };
+    // v057 W1: the errors list is in the file, so the turn-end save writes.
+    session.saved_at_turn_end = false;
     session.errors.push(crate::session_store::SessionError {
         history_len: session.history.len() as u64,
         model: model.to_string(),
@@ -313,6 +315,11 @@ pub struct Session {
     /// repeat at that rate: the condition is a property of the session, not
     /// of the write.
     trim_notified: bool,
+    /// v057 W1: this turn ended right after a persist that SUCCEEDED and
+    /// changed nothing since, so the file on disk already holds the final
+    /// state and [`Session::persist_after_turn`] skips its write. Cleared
+    /// at turn start and by both writers of the errors list.
+    saved_at_turn_end: bool,
     /// T61: the unattended continue-nudge fires at most once per session,
     /// not once per turn, so the latch lives here rather than beside the
     /// per-turn `nudges` counter. Deliberately NOT re-armed by `/clear`, a
@@ -746,6 +753,7 @@ impl Session {
             persist: None,
             save_failure_notified: false,
             trim_notified: false,
+            saved_at_turn_end: false,
             unattended_nudge_sent: false,
             errors,
         }
@@ -845,9 +853,11 @@ impl Session {
     /// notices are latched once per process (`save_failure_notified` and
     /// `trim_notified`) so neither a full disk nor an over-cap session
     /// shouts on every round-trip.
-    pub fn persist_now(&mut self, ui: &mut dyn FnMut(AgentEvent)) {
+    ///
+    /// v057 W1: returns whether the file was written.
+    pub fn persist_now(&mut self, ui: &mut dyn FnMut(AgentEvent)) -> bool {
         let Some(target) = self.persist.as_ref() else {
-            return;
+            return false;
         };
         let file = crate::session_store::SessionFileRef {
             version: crate::session_store::FORMAT_VERSION,
@@ -873,6 +883,7 @@ impl Session {
                         ui(AgentEvent::Notice(n));
                     }
                 }
+                true
             }
             Err(e) => {
                 if !self.save_failure_notified {
@@ -881,8 +892,22 @@ impl Session {
                         "session save failed: {e} — continuing; will retry next turn"
                     )));
                 }
+                false
             }
         }
+    }
+
+    /// The save after a turn (main.rs, REPL and one-shot alike). v057 W1:
+    /// skipped when the turn ended right after a successful write of the
+    /// same state (the final answer, or an interrupted tool batch), which
+    /// would write the same bytes again. Every other ending writes, as
+    /// before: a provider error (its entry in the errors list), a stop
+    /// that changed history with no write after it, or a failed write.
+    pub fn persist_after_turn(&mut self, ui: &mut dyn FnMut(AgentEvent)) {
+        if std::mem::take(&mut self.saved_at_turn_end) {
+            return;
+        }
+        self.persist_now(ui);
     }
 
     /// Install the key-file guard (T18), called once at startup right after
@@ -1719,6 +1744,7 @@ impl Session {
         user_input: &str,
         ui: &mut dyn FnMut(AgentEvent),
     ) -> Result<(), AgentError> {
+        self.saved_at_turn_end = false;
         self.history.push(RequestMessage {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -2556,7 +2582,9 @@ impl Session {
                             role: Role::User,
                             content: results,
                         });
-                        self.persist_now(ui);
+                        // v057 W1: nothing changes between this write and
+                        // the end of the turn.
+                        self.saved_at_turn_end = self.persist_now(ui);
                         ui(AgentEvent::Notice("turn interrupted".into()));
                         break;
                     }
@@ -2759,7 +2787,7 @@ impl Session {
                         role: Role::Assistant,
                         content,
                     });
-                    self.persist_now(ui);
+                    let final_saved = self.persist_now(ui);
                     if let Some(call) = prose_call {
                         // T31 (H1): a byte-identical repeat of the call
                         // just dispatched is NOT run again. Re-running it
@@ -3012,6 +3040,9 @@ impl Session {
                         )),
                         _ => {} // EndTurn / StopSequence: clean finish
                     }
+                    // v057 W1: every arm since that write only sent a
+                    // notice; each that changed history continued above.
+                    self.saved_at_turn_end = final_saved;
                     break;
                 }
             }
@@ -3058,6 +3089,7 @@ impl Session {
     /// warning that the server drops the tool definitions, which is not
     /// an error a turn ended on either.
     pub fn record_notice(&mut self, message: String) {
+        self.saved_at_turn_end = false;
         self.errors.push(crate::session_store::SessionError {
             history_len: self.history.len() as u64,
             model: self.cfg.model.clone(),
