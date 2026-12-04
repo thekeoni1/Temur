@@ -49,6 +49,22 @@ trap 'rm -rf "$HOST_XDG"' EXIT
 mkdir -p "$HOST_XDG/config" "$HOST_XDG/state"
 HOST_ISOLATION="XDG_CONFIG_HOME=$HOST_XDG/config XDG_STATE_HOME=$HOST_XDG/state"
 
+# v056 (G1): the container suites, one per tests/*.rs file. The list is
+# kept by hand, so it is compared with tests/*.rs both ways before any
+# build, and a listed suite with no test binary fails container_suites.
+CONTAINER_SUITES="sse_parser provider openai_compat request_golden tools agent live_conformance live_conformance_openai weak_model session_store skills tui sigint cli approval x_byte_identity xls"
+
+echo "== container suite list matches tests/*.rs =="
+printf '%s\n' $CONTAINER_SUITES | sort > "$HOST_XDG/suites.listed"
+for f in tests/*.rs; do basename "$f" .rs; done | sort > "$HOST_XDG/suites.files"
+if ! cmp -s "$HOST_XDG/suites.listed" "$HOST_XDG/suites.files"; then
+    echo "FAIL: the container suite list in scripts/check.sh and tests/*.rs differ"
+    comm -23 "$HOST_XDG/suites.listed" "$HOST_XDG/suites.files" | sed 's/^/  listed, no tests file: /'
+    comm -13 "$HOST_XDG/suites.listed" "$HOST_XDG/suites.files" | sed 's/^/  tests file, not listed: /'
+    exit 1
+fi
+echo "OK: $(wc -l < "$HOST_XDG/suites.files") suites"
+
 # --- shared checks, parameterized by binary/deps dir -------------------------
 
 container_suites() { # $1 = deps dir, $2 = label
@@ -56,9 +72,10 @@ container_suites() { # $1 = deps dir, $2 = label
     # CARGO_BIN_EXE path, so the bin dir is mounted read-only at that same
     # path inside the container.
     BINDIR=$(dirname "$1")
-    for suite in sse_parser provider openai_compat request_golden tools agent live_conformance live_conformance_openai weak_model session_store skills tui sigint cli approval x_byte_identity xls; do
+    for suite in $CONTAINER_SUITES; do
         TBIN=$(ls -t "$1/${suite}"-* 2>/dev/null | grep -v '\.d$' | head -1 || true)
-        [ -n "$TBIN" ] || continue
+        # v056 (G1): a listed suite with no test binary is a failure, not a skip.
+        [ -n "$TBIN" ] || { echo "FAIL($2): $suite has no test binary in $1"; exit 1; }
         echo "-- $suite ($(basename "$TBIN")) --"
         OUT=$(podman run --rm -v "$1":/suites:ro -v "$BINDIR":"$BINDIR":ro -v "$PROJ":"$PROJ":ro "$IMG" \
             "/suites/$(basename "$TBIN")" --test-threads=2) || { echo "FAIL($2): $suite in container"; echo "$OUT"; exit 1; }
