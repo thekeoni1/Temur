@@ -52,6 +52,9 @@ HOST_ISOLATION="XDG_CONFIG_HOME=$HOST_XDG/config XDG_STATE_HOME=$HOST_XDG/state"
 # v056 (G1): the container suites, one per tests/*.rs file. The list is
 # kept by hand, so it is compared with tests/*.rs both ways before any
 # build, and a listed suite with no test binary fails container_suites.
+# v057 (G2): "no test binary" means none from THIS build: the binary is
+# the one cargo reports for the suite, not the newest file in deps/, where
+# a suite cargo no longer builds leaves an old one behind.
 CONTAINER_SUITES="sse_parser provider openai_compat request_golden tools agent live_conformance live_conformance_openai weak_model session_store skills tui sigint cli approval x_byte_identity xls"
 
 echo "== container suite list matches tests/*.rs =="
@@ -67,15 +70,19 @@ echo "OK: $(wc -l < "$HOST_XDG/suites.files") suites"
 
 # --- shared checks, parameterized by binary/deps dir -------------------------
 
-container_suites() { # $1 = deps dir, $2 = label
+container_suites() { # $1 = deps dir, $2 = label, $3 = cargo's JSON messages for this build
     # The cli suite (T14) spawns the temur binary via its baked-in
     # CARGO_BIN_EXE path, so the bin dir is mounted read-only at that same
     # path inside the container.
     BINDIR=$(dirname "$1")
     for suite in $CONTAINER_SUITES; do
-        TBIN=$(ls -t "$1/${suite}"-* 2>/dev/null | grep -v '\.d$' | head -1 || true)
+        # v057 (G2): the executable cargo reported for this suite in this build.
+        TBIN=$(grep '"reason":"compiler-artifact"' "$3" | grep '"kind":\["test"\]' \
+            | sed -n 's/.*"target":{[^}]*"name":"\([^"]*\)".*"executable":"\([^"]*\)".*/\1 \2/p' \
+            | awk -v s="$suite" '$1 == s { print $2; exit }')
         # v056 (G1): a listed suite with no test binary is a failure, not a skip.
-        [ -n "$TBIN" ] || { echo "FAIL($2): $suite has no test binary in $1"; exit 1; }
+        [ -n "$TBIN" ] && [ "$(dirname "$TBIN")" = "$1" ] && [ -x "$TBIN" ] \
+            || { echo "FAIL($2): $suite has no test binary in this build"; exit 1; }
         echo "-- $suite ($(basename "$TBIN")) --"
         OUT=$(podman run --rm -v "$1":/suites:ro -v "$BINDIR":"$BINDIR":ro -v "$PROJ":"$PROJ":ro "$IMG" \
             "/suites/$(basename "$TBIN")" --test-threads=2) || { echo "FAIL($2): $suite in container"; echo "$OUT"; exit 1; }
@@ -259,6 +266,8 @@ cargo build --quiet
 
 echo "== tests (i686-gnu, run on host) =="
 cargo test --quiet
+# v057 (G2): what that build made, for container_suites (no rebuild).
+cargo test --quiet --no-run --message-format=json-render-diagnostics > "$HOST_XDG/tests.gnu.json"
 
 echo "== T37 harness-compare prompt drift =="
 tests/harness_compare_drift.sh
@@ -288,7 +297,7 @@ echo "== container: tls-probe =="
 podman run --rm -v "$(dirname "$GNU_BIN")":/app:ro "$IMG" /app/temur tls-probe
 
 echo "== container: test suites (gnu-debug) =="
-container_suites "$(dirname "$GNU_BIN")/deps" gnu
+container_suites "$(dirname "$GNU_BIN")/deps" gnu "$HOST_XDG/tests.gnu.json"
 
 echo "== container: mock REPL end-to-end (gnu-debug) =="
 mock_repl "$(dirname "$GNU_BIN")" "$IMG" gnu
@@ -325,7 +334,8 @@ echo "== build (i686-musl release) =="
 cargo build --quiet --release --target i686-unknown-linux-musl
 
 echo "== build test suites (i686-musl release, run in container below) =="
-cargo test --quiet --release --target i686-unknown-linux-musl --no-run
+cargo test --quiet --release --target i686-unknown-linux-musl --no-run \
+    --message-format=json-render-diagnostics > "$HOST_XDG/tests.musl.json"
 
 echo "== staticness (readelf) =="
 if readelf -l "$MUSL_BIN" | grep -q 'INTERP'; then
@@ -345,7 +355,7 @@ echo "== container: tls-probe (musl) =="
 podman run --rm -v "$(dirname "$MUSL_BIN")":/app:ro "$IMG" /app/temur tls-probe
 
 echo "== container: test suites (musl-release) =="
-container_suites "$(dirname "$MUSL_BIN")/deps" musl
+container_suites "$(dirname "$MUSL_BIN")/deps" musl "$HOST_XDG/tests.musl.json"
 
 echo "== container: mock REPL end-to-end (musl) =="
 mock_repl "$(dirname "$MUSL_BIN")" "$IMG" musl
