@@ -681,11 +681,12 @@ t13_fixture() {
     rm -f "$src"
 }
 
-# score_document <file> <needle>: PASS needs BOTH the file and the needle
+# score_document <file> <needle> [E]: PASS needs BOTH the file and the needle
 # in its read-back; either half missing is a FAIL that says which, and a
 # failed read-back quotes the parser's own sentence so the results file
 # records what the model actually left on disk. Sets T60_RES and
-# T60_NOTE, the task 10 shape.
+# T60_NOTE, the task 10 shape. The needle is a fixed string, or with a
+# third argument E an extended regex (v057 E3, task 12 only).
 score_document() {
     T60_RES=FAIL
     if [ "$TIMED_OUT" = "1" ]; then
@@ -694,7 +695,7 @@ score_document() {
         T60_NOTE="no $(basename "$1") in the work dir"
     else
         back=$(read_back "$1")
-        if printf '%s\n' "$back" | grep -qF -- "$2"; then
+        if printf '%s\n' "$back" | grep -q"${3:-F}" -- "$2"; then
             T60_RES=PASS
             T60_NOTE="read back $2"
         else
@@ -966,7 +967,10 @@ if wanted "$n"; then
 mkdir -p "$WORKROOT/task$n"
 run_task "$n" "$name" \
     'Summarise the three points below into a one-page document and save it as summary.pdf. Point 1: the Tinyq-Rollout finished on Tuesday, with the new build on every branch office machine. Point 2: support tickets fell by a third in the week after it. Point 3: the old build is switched off at the end of the month.'
-score_document "$WORKROOT/task$n/summary.pdf" 'Tinyq-Rollout'
+# v057 E3: a model that writes "Tinyq Rollout" kept the point; the hyphen
+# is not what the task tests. Task 12 results before v0.45.7 are not
+# comparable with later ones.
+score_document "$WORKROOT/task$n/summary.pdf" 'Tinyq[- ]Rollout' E
 T60_12_LINE="$name $T60_RES $T60_NOTE"
 archive_task "$n" "$T60_RES"
 echo "T60 (run $RUN): $T60_12_LINE"
