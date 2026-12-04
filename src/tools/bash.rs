@@ -376,15 +376,41 @@ const CONVERTER_NAMES: &[&str] = &[
 /// a lookup (`which`, `command -v`, `whereis`, `type`, package queries)
 /// or a Python import check.
 fn names_lookup(command: &str) -> bool {
+    names_segment_lookup(command) || command.to_ascii_lowercase().contains("import ")
+}
+
+/// A segment of the command starts with a lookup word. v057 A2b: a
+/// leading `do`, `then`, `else` or `!` is skipped first, so the lookup
+/// inside `for c in ...; do which $c; done` counts.
+fn names_segment_lookup(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
     lower.split(|c: char| c == ';' || c == '&' || c == '|' || c == '(' || c == '`' || c == '$')
         .any(|part| {
-            let w: Vec<&str> = part.split_whitespace().collect();
+            let words: Vec<&str> = part.split_whitespace().collect();
+            let skip = words.iter().take_while(|x| matches!(**x, "do" | "then" | "else" | "!")).count();
+            let w = &words[skip..];
             matches!(w.first().copied(), Some("which" | "whereis" | "type" | "apt-cache" | "dpkg"))
                 || (w.first() == Some(&"command") && w.get(1) == Some(&"-v"))
                 || (matches!(w.first().copied(), Some("pip" | "pip3")) && w.get(1) == Some(&"show"))
         })
-        || lower.contains("import ")
+}
+
+/// v057 A2: a lookup that exited 0 (piped into head, or `|| true`) but
+/// whose output shows it found nothing: a "not found" line, or, for a
+/// segment lookup whose output was not thrown away, no output at all.
+/// An import check prints nothing when it succeeds, so only its text
+/// counts.
+fn lookup_missed(command: &str, output: &str) -> bool {
+    let out = output.to_ascii_lowercase();
+    if ["not found", "no packages found", "no module named", "installed: (none)"]
+        .iter()
+        .any(|s| out.contains(s))
+    {
+        return true;
+    }
+    let lower = command.to_ascii_lowercase();
+    let discarded = ["> /dev/null", ">/dev/null", "&>", "grep -q"].iter().any(|s| lower.contains(s));
+    out.trim().is_empty() && !discarded && names_segment_lookup(command)
 }
 
 /// v046 B4: a failed lookup or install of a known converter, or the
@@ -456,10 +482,13 @@ fn misnamed_document(command: &str, workdir: &std::path::Path, started: std::tim
 /// asked for one), or, since v046 B4, a failed lookup or install that names
 /// a known converter (`converter_hunt`); case 2 is a redirect that left
 /// text under a document name.
-/// The cases need different exit codes, so at most one can hold.
+/// The cases need different exit codes, so at most one can hold. v057 A2:
+/// at exit 0, after case 2, a lookup of a known converter whose output
+/// shows a miss (`lookup_missed`): the pipe or `|| true` hid its status.
 fn converter_nudge(
     command: &str,
     exit_code: i32,
+    output: &str,
     workdir: &std::path::Path,
     started: std::time::SystemTime,
 ) -> Option<String> {
@@ -471,7 +500,14 @@ fn converter_nudge(
         }
         return None;
     }
-    misnamed_document(command, workdir, started)
+    if let Some(n) = misnamed_document(command, workdir, started) {
+        return Some(n);
+    }
+    let lower = command.to_ascii_lowercase();
+    (CONVERTER_NAMES.iter().any(|n| lower.contains(n))
+        && names_lookup(command)
+        && lookup_missed(command, output))
+    .then(|| CONVERTER_NUDGE.to_string())
 }
 
 /// v046 K: what one stream keeps in memory. Each pipe is drained to EOF;
@@ -893,7 +929,7 @@ impl Tool for BashTool {
             }
             // T60 P2b: once per call, after the exit code, never on a
             // timeout or an interrupt.
-            if let Some(nudge) = converter_nudge(&p.command, code, &workdir, started) {
+            if let Some(nudge) = converter_nudge(&p.command, code, &output, &workdir, started) {
                 if !output.is_empty() && !output.ends_with('\n') {
                     output.push('\n');
                 }
@@ -953,7 +989,13 @@ mod tests {
     fn converter_hunt_table() {
         let dir = tempfile::tempdir().unwrap();
         let t = std::time::SystemTime::now();
-        let nudge = |cmd: &str, code: i32| converter_nudge(cmd, code, dir.path(), t);
+        // v057 A2: the exit-0 rows below are lookups that FOUND the tool,
+        // so they get the output a found lookup prints; a failed command's
+        // output does not matter to the exit != 0 rule.
+        let nudge = |cmd: &str, code: i32| {
+            let out = if code == 0 { "/usr/bin/found\n" } else { "" };
+            converter_nudge(cmd, code, out, dir.path(), t)
+        };
         let fires = Some(CONVERTER_NUDGE.to_string());
         for w in CONVERTER_NAMES {
             for cmd in [
@@ -980,6 +1022,71 @@ mod tests {
         // A converter named, failed, but not a lookup, install or 127.
         for cmd in ["grep latex notes.txt", "cat main.latex", "ls reportlab/"] {
             assert_eq!(nudge(cmd, 1), None, "{cmd}");
+        }
+    }
+
+    /// v057 A2: a lookup piped or `|| true`'d to exit 0 still gets the
+    /// nudge when its output shows the miss (the R1 shapes, with the output
+    /// dash and busybox gave them), and not when it found the tool, threw
+    /// its output away, or was no lookup at all. A2b: a lookup inside a
+    /// `for` loop counts, at exit 0 and at exit != 0.
+    #[test]
+    fn converter_lookup_missed_at_exit_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = std::time::SystemTime::now();
+        let nudge = |cmd: &str, code: i32, out: &str| converter_nudge(cmd, code, out, dir.path(), t);
+        let fires = Some(CONVERTER_NUDGE.to_string());
+        for (cmd, out) in [
+            ("which pdflatmk | head", ""),
+            ("which pdflatmk | head -1", ""),
+            ("which pdflatmk | tail -1", ""),
+            ("which pdflatmk | cat", ""),
+            ("which pdflatmk || true", ""),
+            ("command -v pandoc | head", ""),
+            ("type pandoc | head", "pandoc: not found\n"),
+            ("whereis pandoc | head", "sh: line 0: whereis: not found\n"),
+            ("dpkg -l | grep texlive | head", ""),
+            ("dpkg -l texlive 2>&1 | head", "dpkg-query: no packages found matching texlive\n"),
+            ("apt-cache policy pandoc | head", "pandoc:\n  Installed: (none)\n  Candidate: 3.7\n"),
+            ("apt-cache policy pandoc | head", ""),
+            ("pip show reportlab | head", "sh: 1: pip: not found\n"),
+            ("python3 -c \"import reportlab\" 2>&1 | head", "ModuleNotFoundError: No module named 'reportlab'\n"),
+            ("which pdflatmk 2>/dev/null || echo \"not found\"", "not found\n"),
+            ("which pdflatex pandoc libreoffice | head", ""),
+            ("for c in pandoc pdflatex; do which $c || echo \"$c missing\"; done", "pandoc: not found\n"),
+            ("for c in pandoc pdflatex; do which $c; done", ""),
+        ] {
+            assert_eq!(nudge(cmd, 0, out), fires, "should fire: {cmd} / {out:?}");
+        }
+        // A2b at exit != 0: the loop's last lookup failed.
+        assert_eq!(nudge("for c in pandoc pdflatex; do which $c; done", 1, ""), fires);
+        assert_eq!(nudge("if true; then which pandoc; fi", 1, ""), fires);
+        for (cmd, out) in [
+            // Found the tool.
+            ("which pandoc | head", "/usr/bin/pandoc\n"),
+            ("command -v pandoc", "/usr/bin/pandoc\n"),
+            ("pip show reportlab | head", "Name: reportlab\nVersion: 4.2\n"),
+            ("for c in pandoc pdflatex; do which $c; done", "/usr/bin/pandoc\n/usr/bin/pdflatex\n"),
+            // Found, output thrown away.
+            ("which pandoc >/dev/null && echo ok", "ok\n"),
+            ("which pandoc >/dev/null", ""),
+            ("which pandoc > /dev/null 2>&1", ""),
+            ("which pandoc &>/dev/null", ""),
+            ("dpkg -l | grep -q texlive", ""),
+            // A successful import check prints nothing.
+            ("python3 -c \"import reportlab\"", ""),
+            // A pipe that only filters: no lookup word.
+            ("ls /usr/bin | grep -i latex", ""),
+            ("cat notes.txt | grep pandoc", "pandoc\n"),
+            ("pandoc --version | head", "sh: 1: pandoc: not found\n"),
+            // No converter named.
+            ("which python3 | head", ""),
+            ("which nosuchtool | head", ""),
+            // The model's own words are not read.
+            ("which pandoc && echo yes || echo no", "no\n"),
+            ("which pdflatmk; echo done", "done\n"),
+        ] {
+            assert_eq!(nudge(cmd, 0, out), None, "should not fire: {cmd} / {out:?}");
         }
     }
 
