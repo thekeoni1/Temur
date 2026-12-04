@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.45.7 - 2026-12-04
+
+- The hint that no document converter is installed now also follows a
+  lookup that exits 0 because it is piped or ends in `|| true`
+  (`which pdflatex | head`), when its output shows that nothing was
+  found.
+- Sessions: a turn that ends normally writes the session file once at
+  the end, not twice.
+
 ## v0.45.6 - 2026-12-03
 
 - In an interactive session, replacing an existing .xlsx workbook now

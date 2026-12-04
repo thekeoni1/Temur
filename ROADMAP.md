@@ -1002,6 +1002,9 @@ guard was never the issue.
   skipping the write when the serialized bytes are unchanged.
   Measured in v0.45.6: about 15 ms per tool round-trip near the 4 MiB
   cap and about 42 ms over it, on the host. Left as is.
+  Fixed in v0.45.7 for the turn-end pair only: a turn that ends
+  normally writes the session file once at the end. The writes per
+  round-trip stay as they are.
 
 ### Queued from T40 (2026-08-27)
 
@@ -1664,7 +1667,7 @@ size bounds queued under T75, were fixed in v0.45.2: edit and write
 replace a text file through a temporary copy and a rename, edit refuses
 a text file over 4 MiB, and grep skips a text file over 32 MiB.
 
-Queued:
+Queued, all since fixed:
 - .xls: v0.45.2 refuses an .xls over 8 MiB, which bounds an ordinary
   file only. A pre-scan of the workbook's records for its cell span,
   before calamine lays it out, would bound a small .xls whose cells sit
