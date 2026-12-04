@@ -5668,15 +5668,15 @@ fn write_guard_leaves_a_workbook_this_session_created_alone() {
 fn counting_approver(
     ctx: &mut ToolCtx,
 ) -> (
-    std::rc::Rc<std::cell::Cell<u32>>,
+    std::rc::Rc<std::cell::Cell<u64>>,
     std::rc::Rc<std::cell::Cell<temur::tools::ApprovalAnswer>>,
 ) {
     use temur::tools::{ApprovalAnswer, ApprovalRequest};
-    let asked = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let answer = std::rc::Rc::new(std::cell::Cell::new(ApprovalAnswer::AllowOnce));
     let (n, a) = (std::rc::Rc::clone(&asked), std::rc::Rc::clone(&answer));
     ctx.approver = Some(Box::new(move |_: &ApprovalRequest| {
-        n.set(n.get() + 1);
+        n.set(n.get().checked_add(1).expect("approval count overflowed u64"));
         a.get()
     }));
     (asked, answer)
