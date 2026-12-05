@@ -107,7 +107,14 @@ always 8080, and a non-default `PORT` prints the `base_url` to set),
 `CONTAINER_NAME` (default `temur-llama`), `REASONING` (`off`, the
 default, passes `--reasoning off`; `on` passes `--reasoning on`; `server`
 passes neither and leaves the model's own default; any other value
-fails before the server starts), `MEMINFO` (the meminfo file
+fails before the server starts),
+`SLOTS` (`1`, the default, passes `-np 1`: one server slot, so the
+request that follows a context fold reuses the prompt the server
+already holds instead of evaluating it again; `server` passes no
+`-np` and leaves llama.cpp's own choice of several slots sharing one
+cache of `CTX` tokens, which is what two sessions on one server need;
+any other value fails before the server starts, because an explicit
+count splits `CTX` evenly between the slots), `MEMINFO` (the meminfo file
 the RAM warning reads; default `/proc/meminfo`), `CHAT_TEMPLATE_FILE`
 (serve a `.jinja` chat template INSTEAD of the model's bundled one).
 
@@ -902,7 +909,8 @@ prompt cache none of this is measured. On that server the time from the
 first probe request to the session's first chat request had a median of
 about 0.3 to 2.4 seconds by model, 2.8 seconds at most. On a CPU-only
 server that probe could hold the server for over a minute, and the first
-turn timed out.
+turn timed out. `scripts/serve.sh` starts one slot by default; none of
+this was measured on one slot.
 
 Since 0.41.0 the session's second request carries one small tool
 definition. Measured on 2026-11-25 on a CPU-only server, cold, on the
