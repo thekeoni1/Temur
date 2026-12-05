@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.45.8 - 2026-12-05
+
+- `scripts/serve.sh` now starts the local server with one slot, so the
+  first request after a context fold reuses the prompt the server
+  already holds instead of evaluating all of it again. `SLOTS=server`
+  brings back llama.cpp's own slot count, for example to serve two
+  sessions at once. A server that is already running keeps its slots
+  until it is restarted.
+
 ## v0.45.7 - 2026-12-04
 
 - The hint that no document converter is installed now also follows a

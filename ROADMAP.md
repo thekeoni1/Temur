@@ -1634,6 +1634,28 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   `\text \mathrm \textbf \textit \mathbf` unwrap to their argument, `~`
   becomes a space; `\frac` and friends stay honest source by design.
 
+### Faster context folds on local models (v0.45.8, 2026-12-05)
+
+- Done: `scripts/serve.sh` starts the local server with one slot
+  (`-np 1`; `SLOTS=server` restores llama.cpp's own count). With
+  several slots, the first request after a fold could go to another
+  slot and evaluate its whole prompt again; with one slot it reuses
+  the head the fold kept.
+- Stopped: sending the summary request with the conversation's tool
+  list and tool_choice "none", so that it shares the cached prefix.
+  The chat template of the default local model drops parts of earlier
+  assistant turns once a new user message follows, so the shared
+  prefix ends early and the saving is small. The summary request plus
+  the tool list also leaves too little room for the summary at the
+  default window of 8192, and tool_choice "none" did not change the
+  rendered prompt on the pinned server.
+- Queued: fewer folds, by trimming large tool results harder before a
+  fold.
+- Queued: measure one slot with a shared cache (`--kv-unified`) against
+  one slot without it.
+- Queued (planning to rule): whether scripts/weak_model_eval.sh
+  should default to one slot to match serve.sh.
+
 ### T76: edit changes an .xlsx in place (as built, 2026-12-01)
 
 T76 follows v0.44.0 and changes the harness and the tool texts. The
@@ -3056,6 +3078,8 @@ marker was not exercised.
 - F6: serve.sh runs llama-server without --parallel while COMPARISON
   measures with --parallel 1; count it as a defect only after an OOM is
   reproduced THROUGH serve.sh.
+  Overtaken in v0.45.8: serve.sh passes `-np 1`, matching the
+  `--parallel 1` that COMPARISON measures with.
 - The RUNBOOK ship record should carry the SHA256SUMS lines, one sha256 per
   published asset, so a soak compares against the release machine's own
   record. The v0.35.0 ship record listed byte counts only.
