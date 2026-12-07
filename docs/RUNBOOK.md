@@ -18966,3 +18966,145 @@ The operator's word, "push and delete", was typed in the cut session.
 - No dogfood or soak of the published v0.45.7 asset has run yet. ARM
   is verified at build level only.
 - x86_64 stays over 10,000,000 bytes; no size claim is made for it.
+
+## v0.45.8 ship record
+
+2026-12-07. **Faster context folds on local models, shipped at tag
+`v0.45.8`.** A PATCH release: `scripts/serve.sh` now starts the local
+server with one slot, so the request that follows a context fold reuses
+the prompt the server already holds instead of evaluating all of it
+again. `SLOTS=server` brings back llama.cpp's own slot count. The range
+is `28c001a..dc0e9ae`, 3 commits: the serve.sh default (`6dc32e6`),
+the docs (`620ac7d`), and the bump (`dc0e9ae`). Main was fast-forwarded
+to them and they were pushed together with the tag. The branch itself
+was not pushed. 8 files changed, 69 insertions and 14 deletions.
+
+- **No product code change:** nothing under `src/` or `tests/` changed.
+  The binaries differ from v0.45.7's only by the version.
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+- **No prompt change:** no tool description, result text, summary
+  request or question text changed.
+- **Why:** with several slots, the first request after a fold could go
+  to another slot and evaluate its whole prompt again; with one slot it
+  reuses the prompt the server already holds. Several slots share one
+  cache of `CTX` tokens, which two sessions on one server need, so
+  `SLOTS=server` keeps that option. An explicit count is refused,
+  because llama.cpp splits `CTX` evenly between the slots it is given.
+- **Not taken:** sending the summary request with the conversation's
+  tool list was examined and stopped. The shared prefix ends early, so
+  the saving is small, and the tool list leaves too little room for the
+  summary at the default window.
+
+The CHANGELOG's v0.45.8 item ships as written in `620ac7d`:
+
+- `scripts/serve.sh` now starts the local server with one slot, so the
+  first request after a context fold reuses the prompt the server
+  already holds instead of evaluating all of it again. `SLOTS=server`
+  brings back llama.cpp's own slot count, for example to serve two
+  sessions at once. A server that is already running keeps its slots
+  until it is restarted.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**. Its timing is not reported. No server was running before or
+after the eval. A one-slot functional gate also passed. The release
+binaries are byte-identical to the ones evaluated.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.7 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,693,772 | 8.69 | 8,693,772 | 0 | 1,306,228 under |
+| x86_64 | 10,301,704 | 10.30 | 10,301,704 | 0 | 301,704 over |
+| aarch64 | 8,370,384 | 8.37 | 8,370,384 | 0 | 1,629,616 under |
+| armv7 | 8,041,000 | 8.04 | 8,041,000 | 0 | 1,959,000 under |
+
+The README gives exact sizes: 8,693,772 bytes on i686 and 10,301,704
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 306,228 bytes under the 9,000,000 check.
+The bump changed no size.
+
+### Gates
+
+Logs are in `~/v058-logs/`. The report is `~/v058-report.md`.
+
+- `scripts/check.sh` at `6dc32e6`, in a pty, exited 0, with "OK: 17
+  suites" and 54 test-result lines summing to 3,488 passed and 0
+  failed.
+- `scripts/bump_version.sh 0.45.8` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and the README
+  pin lines. Nothing was reverted.
+- `release.sh` at `dc0e9ae`, in a pty, exited 0. check.sh ran on both
+  paths, with 54 test-result lines summing to 3,488 passed and 0
+  failed. The size check printed `OK(size): ... is 8693772 bytes,
+  306228 under the limit of 9000000 bytes`, and 4/4 artifacts were
+  gated. The metadata drift check matched all 4 profiles, and the
+  installer test passed against a local server, which was stopped after
+  the test.
+- The final `release.sh` at the tag exited 0. Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `7b6c1fdb...`).
+
+### Tag, publication and live verification
+
+The operator's word, "push and delete", was typed in the session that
+finished the cut, after the session that began it ended.
+
+- Annotated tag `v0.45.8` points at `dc0e9ae`, tag object
+  `0cbff4dd5e8976efb77c39c3562722dc4fc02507`. The message is
+  `temur v0.45.8 - faster context folds`.
+- `git push origin main v0.45.8`: main `28c001a..dc0e9ae`, plus the new
+  tag. The remote carries 63 tags. CI on `dc0e9ae` ran twice (run
+  47833035058). Attempt 1 failed in the test job: in the agent suite,
+  1 of 235 tests failed,
+  `turn_end_save_is_skipped_after_an_interrupted_tool_batch`, which
+  found 1 history entry where it expected 3. The release-gate job
+  passed. The failed job was rerun once, and attempt 2 passed, with
+  that test passing. The commits change nothing under `src/` or
+  `tests/`; the test came in v0.45.7, whose CI passed it. Attempt 1's
+  conclusion was failure; the run's conclusion after attempt 2 is
+  success.
+- The release was created with `gh release create`, its title equal to
+  the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.45.8`, release id
+  472353651.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.45.8 section body (368 bytes).
+- The CHANGELOG is dated 2026-12-05. The tag was made and the release
+  published on 2026-12-07 (published 2026-12-07T13:40:14Z, UTC).
+- The README one-liner, run into a fresh HOME, downloaded the x86_64
+  asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.45.8`.
+- `SHA256SUMS` downloaded from the release is byte-identical to the
+  staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `d773f3c1f95b3ab5b37db22fa4920c41a2c50e7b7ade5ab9bda6a10f6a9048c3` |
+| x86_64-unknown-linux-musl | `c1dc7b851ce406f066ea4e8cbc84d95046afc44ee9bc85b159ce9cba49455269` |
+| aarch64-unknown-linux-musl | `52fde7c6d26e64ae949ad499848ffbd6edb74e24069c32d3cb490b808ca1e143` |
+| armv7-unknown-linux-musleabihf | `1402689033fcc0bc4eea541a0514132ff8dafa131ec56064068b834d3cc654c5` |
+| SHA256SUMS (428 bytes) | `7b6c1fdbc8dd8fd1e577c03bf4e1f7e14cc9f61e71e15943bd8daf1f5635e442` |
+
+### What this release does NOT establish
+
+- The eval figure is one CPU run, 9/9. No other score is claimed. No
+  figure for the time saved per fold, or per session, is published.
+- The behaviour change is in `scripts/serve.sh` only. A server started
+  another way, or one already running, keeps the slots it was started
+  with.
+- Two sessions on one server started with the default share its one
+  slot. `SLOTS=server` is the setting for that case; how the two
+  settings compare there is not measured.
+- One slot with a shared cache (`--kv-unified`) is not compared with
+  one slot without it; that is queued in ROADMAP.
+- Folds still happen as before. Sending the summary request with the
+  tool list was not done, and fewer folds are not part of this release.
+- That the test above is free of timing flakes. Why attempt 1 failed
+  is not established; a fix to the test is queued.
+- No dogfood or soak of the published v0.45.8 asset has run yet. ARM
+  is verified at build level only.
+- x86_64 stays over 10,000,000 bytes; no size claim is made for it.
