@@ -191,7 +191,10 @@ impl Ui for ReplUi {
                     match item {
                         ReplayItem::User(t) => println!("> {t}"),
                         ReplayItem::Assistant(t) => println!("{t}"),
-                        ReplayItem::Tool { name } => println!("  ⚙ {name}"),
+                        ReplayItem::Tool { name, is_error } => {
+                            let mark = if *is_error { "✗" } else { "⚙" };
+                            println!("  {mark} {name}");
+                        }
                     }
                 }
                 println!("  [!] {notice}");

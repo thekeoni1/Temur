@@ -2414,7 +2414,10 @@ impl Session {
                                     )));
                                     match self.registry.execute(&name, v, &mut self.tool_ctx) {
                                         Ok(out) => (out.output, out.title, false),
-                                        Err(e) => (e.to_string(), name.clone(), true),
+                                        Err(e) => {
+                                            let title = self.registry.redact(failure_title(&e));
+                                            (e.to_string(), title, true)
+                                        }
                                     }
                                 }
                                 _ => {
@@ -2431,14 +2434,19 @@ impl Session {
                                              Raw arguments as received (first 500 chars):\n{echoed}\n\
                                              Re-issue the tool call with complete, valid JSON arguments."
                                         ),
-                                        name.clone(),
+                                        // Not the raw arguments: they are
+                                        // what failed, and may hold anything.
+                                        "not run: its arguments were not valid JSON".to_string(),
                                         true,
                                     )
                                 }
                             },
                             None => match self.registry.execute(&name, input, &mut self.tool_ctx) {
                                 Ok(out) => (out.output, out.title, false),
-                                Err(e) => (e.to_string(), name.clone(), true),
+                                Err(e) => {
+                                    let title = self.registry.redact(failure_title(&e));
+                                    (e.to_string(), title, true)
+                                }
                             },
                         };
                         // T36: hash the result CONTENT the model sees:
@@ -3200,6 +3208,29 @@ impl Session {
         if let Some(advisory) = self.cost_advisory() {
             ui(AgentEvent::Notice(advisory));
         }
+    }
+}
+
+/// The most characters of an error a failed call's transcript line shows.
+const FAILURE_TITLE_CHARS: usize = 120;
+
+/// What a failed call's transcript line shows after its name, where a
+/// successful call shows its argument: the error's first line, without
+/// the advice the model is given, cut to [`FAILURE_TITLE_CHARS`]. The
+/// model still gets the whole error as the result. The caller redacts it
+/// like any other tool output.
+fn failure_title(e: &crate::tools::ToolError) -> String {
+    use crate::tools::ToolError;
+    let text = match e {
+        ToolError::InvalidInput(s) => format!("invalid arguments: {s}"),
+        ToolError::Failed(s) => s.clone(),
+    };
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("failed");
+    if line.chars().count() > FAILURE_TITLE_CHARS {
+        let cut: String = line.chars().take(FAILURE_TITLE_CHARS - 1).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        line.to_string()
     }
 }
 

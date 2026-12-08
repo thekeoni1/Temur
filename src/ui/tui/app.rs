@@ -56,7 +56,8 @@ pub struct ToolCell {
     pub title: Option<String>,
     pub is_error: bool,
     /// T10: rebuilt from saved history (`SessionLoaded`). Replay knows only
-    /// the tool NAME — no title, no output — so these render as `⚙ name`
+    /// the tool NAME and whether its saved result is an error — no title, no
+    /// output — so these render as `⚙ name` (`✗ name` when failed)
     /// one-liners even for tools that render block-form live. Always
     /// completed (`title` set), so FIFO pairing never touches them.
     pub replay: bool,
@@ -313,11 +314,11 @@ impl App {
                         ReplayItem::Assistant(t) => {
                             self.cells.push(Cell::AssistantText(t.clone()))
                         }
-                        ReplayItem::Tool { name } => {
+                        ReplayItem::Tool { name, is_error } => {
                             self.cells.push(Cell::Tool(ToolCell {
                                 name: name.clone(),
                                 title: Some(name.clone()),
-                                is_error: false,
+                                is_error: *is_error,
                                 replay: true,
                             }))
                         }

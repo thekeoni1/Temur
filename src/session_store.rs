@@ -808,8 +808,10 @@ pub enum ReplayItem {
     User(String),
     /// Assistant prose (one item per text block).
     Assistant(String),
-    /// A tool the assistant called — name only.
-    Tool { name: String },
+    /// A tool the assistant called: its name, and whether the saved result
+    /// that answers it is an error (an interrupted call included), so a
+    /// resumed transcript draws it with the same mark the live one did.
+    Tool { name: String, is_error: bool },
 }
 
 /// Flatten a saved history into displayable backscroll.
@@ -819,9 +821,24 @@ pub enum ReplayItem {
 /// blocks are skipped (same as live rendering, which only shows an
 /// indicator), and tool-result user messages — including the synthesized
 /// `[interrupted by user]` markers — produce nothing: the `tool_use` they
-/// answer already produced its `Tool` item. Pure; the UIs decide how each
+/// answer already produced its `Tool` item. Only a result's `is_error`
+/// flag is carried over, onto that item. Pure; the UIs decide how each
 /// item renders.
 pub fn replay_items(history: &[RequestMessage]) -> Vec<ReplayItem> {
+    // The ids whose saved result is an error. A call with no saved result
+    // counts as not failed, which is how it was drawn before.
+    let failed: std::collections::HashSet<&str> = history
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                is_error: true,
+                ..
+            } => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect();
     let mut out = Vec::new();
     for m in history {
         match m.role {
@@ -846,9 +863,10 @@ pub fn replay_items(history: &[RequestMessage]) -> Vec<ReplayItem> {
                         ContentBlock::Text { text } => {
                             out.push(ReplayItem::Assistant(text.clone()))
                         }
-                        ContentBlock::ToolUse { name, .. } => {
-                            out.push(ReplayItem::Tool { name: name.clone() })
-                        }
+                        ContentBlock::ToolUse { id, name, .. } => out.push(ReplayItem::Tool {
+                            name: name.clone(),
+                            is_error: failed.contains(id.as_str()),
+                        }),
                         _ => {} // thinking (both kinds), results, unknown: skipped
                     }
                 }

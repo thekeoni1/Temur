@@ -1932,8 +1932,8 @@ fn session_loaded_rebuilds_transcript_title_and_usage() {
         items: vec![
             ReplayItem::User("older prompt".into()),
             ReplayItem::Assistant("older answer".into()),
-            ReplayItem::Tool { name: "bash".into() },
-            ReplayItem::Tool { name: "read".into() },
+            ReplayItem::Tool { name: "bash".into(), is_error: false },
+            ReplayItem::Tool { name: "read".into(), is_error: false },
             ReplayItem::User("second prompt".into()),
         ],
         notice: "resumed session: 5 messages, ~70 tokens in / 30 out".into(),
@@ -1975,11 +1975,11 @@ fn frame_resume_backscroll_tool_heavy_with_interrupt_shape() {
         items: vec![
             ReplayItem::User("go build it".into()),
             ReplayItem::Assistant("Starting with the *tests*.".into()),
-            ReplayItem::Tool { name: "bash".into() },
-            ReplayItem::Tool { name: "edit".into() },
-            ReplayItem::Tool { name: "grep".into() },
+            ReplayItem::Tool { name: "bash".into(), is_error: false },
+            ReplayItem::Tool { name: "edit".into(), is_error: false },
+            ReplayItem::Tool { name: "grep".into(), is_error: false },
             ReplayItem::User("and the interrupted one".into()),
-            ReplayItem::Tool { name: "bash".into() },
+            ReplayItem::Tool { name: "bash".into(), is_error: true },
         ],
         notice: "resumed session: 7 messages, ~70 tokens in / 30 out".into(),
     });
@@ -2005,9 +2005,14 @@ fn frame_resume_backscroll_tool_heavy_with_interrupt_shape() {
         .filter(|(_, r)| r.contains('⚙'))
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(gear_rows.len(), 4, "{body}");
+    assert_eq!(gear_rows.len(), 3, "{body}");
     assert_eq!(gear_rows[1], gear_rows[0] + 1, "grouped: {body}");
     assert_eq!(gear_rows[2], gear_rows[1] + 1, "grouped: {body}");
+    // The interrupted call's saved result is an error: it replays with the
+    // failure mark, as it was drawn live, not the success gear.
+    let failed_rows: Vec<&String> = rows.iter().filter(|r| r.contains('✗')).collect();
+    assert_eq!(failed_rows.len(), 1, "{body}");
+    assert!(failed_rows[0].contains("   ✗ bash"), "{body}");
 }
 
 /// The resume flow through the REAL runtime: SessionLoaded + advisory
@@ -2044,7 +2049,7 @@ fn headless_resume_backscroll_renders_in_final_frame_body() {
         items: vec![
             ReplayItem::User("resume me".into()),
             ReplayItem::Assistant("previous answer".into()),
-            ReplayItem::Tool { name: "write".into() },
+            ReplayItem::Tool { name: "write".into(), is_error: false },
         ],
         notice: "resumed session: 3 messages, ~70 tokens in / 30 out".into(),
     });

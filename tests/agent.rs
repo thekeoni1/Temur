@@ -212,6 +212,102 @@ fn tool_failure_becomes_is_error_result_not_crash() {
         .any(|e| matches!(e, AgentEvent::ToolEnd { is_error: true, .. })));
 }
 
+/// Dogfood v0.45.8 F3: a failed call's transcript line showed only its
+/// name ("x read: read"). It now shows the error's first line, short, the
+/// way a successful call shows its argument; the model still gets it all.
+fn failed_tool_end_title(events: &[AgentEvent]) -> String {
+    events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolEnd { title, is_error: true, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .expect("a failed ToolEnd")
+}
+
+#[test]
+fn a_failed_tool_call_shows_its_error_not_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_with(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use("tu_1", "read", serde_json::json!({"wrongParam": true}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("ok")], StopReason::EndTurn),
+        ],
+    );
+    let events = collect_events(&mut session, "go");
+    let title = failed_tool_end_title(&events);
+    assert!(title.starts_with("invalid arguments: "), "{title}");
+    assert_ne!(title, "read");
+    // The short form drops the advice; the model's result keeps it.
+    assert!(!title.contains("Please rewrite"), "{title}");
+    let second = &requests.borrow()[1];
+    match &second.messages.last().unwrap().content[0] {
+        ContentBlock::ToolResult { content, .. } => {
+            assert!(content.contains("Please rewrite"), "{content}")
+        }
+        other => panic!("expected tool_result, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_failed_tool_title_is_one_short_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = format!("{}/{}", dir.path().display(), "n".repeat(300));
+    let (mut session, _) = session_with(
+        dir.path(),
+        vec![
+            msg(vec![tool_use("tu_1", "read", serde_json::json!({"filePath": long}))], StopReason::ToolUse),
+            msg(vec![text("ok")], StopReason::EndTurn),
+        ],
+    );
+    let title = failed_tool_end_title(&collect_events(&mut session, "go"));
+    assert!(!title.contains('\n'), "{title}");
+    assert!(title.chars().count() <= 120, "{} chars: {title}", title.chars().count());
+    assert!(title.ends_with('…'), "{title}");
+}
+
+#[test]
+fn a_failed_tool_title_is_redacted_like_tool_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "placeholder-not-a-real-key-1234";
+    let missing = dir.path().join(key);
+    let (mut session, _) = session_with(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use("tu_1", "read", serde_json::json!({"filePath": missing}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("ok")], StopReason::EndTurn),
+        ],
+    );
+    session.set_redaction_key(Some(key.into()));
+    let title = failed_tool_end_title(&collect_events(&mut session, "go"));
+    assert!(!title.contains(key), "{title}");
+    assert!(title.contains("[redacted]"), "{title}");
+}
+
+#[test]
+fn a_call_with_unparsable_arguments_says_so_without_echoing_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, _) = session_with(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use_incomplete("tu_1", "bash", r#"{"command": "echo secret-ish"#)],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("ok")], StopReason::EndTurn),
+        ],
+    );
+    let title = failed_tool_end_title(&collect_events(&mut session, "go"));
+    assert_eq!(title, "not run: its arguments were not valid JSON");
+}
+
 #[test]
 fn pause_turn_resends_without_user_message() {
     let dir = tempfile::tempdir().unwrap();

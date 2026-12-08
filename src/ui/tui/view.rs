@@ -101,7 +101,8 @@ fn transcript_lines(app: &App, width: usize) -> Vec<Line<'static>> {
                             ("⚙", dim())
                         };
                         // Replay cells (T10) carry a name but no real title:
-                        // render `⚙ name` alone, the REPL backscroll shape.
+                        // render `⚙ name` (or `✗ name`) alone, the REPL
+                        // backscroll shape.
                         let text = if t.replay {
                             format!("   {mark} {}", t.name)
                         } else {

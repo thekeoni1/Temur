@@ -831,8 +831,8 @@ fn replay_flattens_interleaved_history_and_is_documented_lossy() {
         vec![
             ReplayItem::User("do the thing".into()),
             ReplayItem::Assistant("I'll read the file.".into()),
-            ReplayItem::Tool { name: "read".into() },
-            ReplayItem::Tool { name: "bash".into() },
+            ReplayItem::Tool { name: "read".into(), is_error: false },
+            ReplayItem::Tool { name: "bash".into(), is_error: false },
             ReplayItem::Assistant("done".into()),
             ReplayItem::User("thanks".into()),
         ]
@@ -846,8 +846,9 @@ fn replay_flattens_interleaved_history_and_is_documented_lossy() {
 #[test]
 fn replay_handles_interrupt_markers_and_empty_history() {
     use temur::session_store::ReplayItem;
-    // The T6 interrupted-turn shape: the tool_use replays as a Tool item;
-    // its synthesized "[interrupted by user]" answer replays as nothing.
+    // The T6 interrupted-turn shape: the tool_use replays as a Tool item
+    // marked failed, because its synthesized "[interrupted by user]" answer
+    // is an error; the answer itself replays as nothing.
     let history = vec![
         user_text("go"),
         assistant(vec![ContentBlock::ToolUse {
@@ -863,7 +864,7 @@ fn replay_handles_interrupt_markers_and_empty_history() {
         store::replay_items(&history),
         vec![
             ReplayItem::User("go".into()),
-            ReplayItem::Tool { name: "bash".into() },
+            ReplayItem::Tool { name: "bash".into(), is_error: true },
         ]
     );
     // Empty history: no items, no panic — the caller renders notice-only.
@@ -873,6 +874,47 @@ fn replay_handles_interrupt_markers_and_empty_history() {
         data: "opaque".into(),
     }])];
     assert!(store::replay_items(&odd).is_empty());
+}
+
+#[test]
+fn replay_marks_each_tool_by_its_own_saved_result() {
+    use temur::session_store::ReplayItem;
+    // Two calls in one batch, answered out of order: the failed one is
+    // matched by id, not by position, and the other keeps the success mark.
+    let call = |id: &str, name: &str| ContentBlock::ToolUse {
+        id: id.into(),
+        name: name.into(),
+        input: serde_json::json!({}),
+        input_raw: None,
+        provider_state: None,
+    };
+    let history = vec![
+        user_text("go"),
+        assistant(vec![call("t1", "read"), call("t2", "grep")]),
+        RequestMessage {
+            role: Role::User,
+            content: vec![
+                ContentBlock::ToolResult {
+                    tool_use_id: "t2".into(),
+                    content: "match".into(),
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: "file not found".into(),
+                    is_error: true,
+                },
+            ],
+        },
+    ];
+    assert_eq!(
+        store::replay_items(&history),
+        vec![
+            ReplayItem::User("go".into()),
+            ReplayItem::Tool { name: "read".into(), is_error: true },
+            ReplayItem::Tool { name: "grep".into(), is_error: false },
+        ]
+    );
 }
 
 // ------------------------------------------------------------------- config

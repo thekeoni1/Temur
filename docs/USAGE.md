@@ -65,8 +65,9 @@ What each kind of line means:
 - `  → write` announces a tool call starting.
 - `  ✓ write: /home/dev/demo/greet.sh` is that tool call finishing;
   the text after the name is the tool's own one-line summary of what it
-  did. A failed call shows `✗` instead, and failure is not fatal: the
-  error text goes back to the model, which adjusts and retries.
+  did. A failed call shows `✗` instead, followed by the first line of
+  its error, and failure is not fatal: the whole error text goes back
+  to the model, which adjusts and retries.
 - Unprefixed text is the assistant's reply (the TUI renders it as
   markdown; the plain REPL prints it raw).
 - `  (turn: ... session: ...)` closes every turn with token usage:
@@ -1550,7 +1551,8 @@ esac
 
 Chaining: `--continue -p` resumes this directory's default session and
 runs one more turn on top of it. The resumed backscroll (the `> `
-prompt echoes, prior replies, `⚙` tool one-liners, and the
+prompt echoes, prior replies, `⚙` tool one-liners (`✗` for a call
+whose saved result is an error, an interrupted one included), and the
 `[!] resumed session` summary) goes to stderr, so stdout is still only
 the new turn's answer. Real run, continuing the session from the
 previous example:

@@ -185,7 +185,9 @@ Two folds carry the TUI side:
   semantics first (transcript, title claim, usage totals), then
   rebuilds the transcript from the replayed items: user prompts as
   user blocks, assistant text as markdown-rendered prose, tools as
-  `⚙ name` one-liners, then the resume summary as a notice cell.
+  `⚙ name` one-liners (`✗ name` when the saved result is an error,
+  an interrupted call included), then the resume summary as a notice
+  cell.
   Advisory notices (mismatches, the dropped-prompt rule, the
   cross-project cwd warning) arrive AFTER the event, so they appear in
   the rebuilt transcript. The title is claimed by the first replayed

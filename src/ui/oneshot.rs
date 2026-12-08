@@ -116,8 +116,9 @@ impl<O: Write, E: Write> Ui for OneShotUi<O, E> {
                         ReplayItem::Assistant(t) => {
                             let _ = writeln!(self.err, "{t}");
                         }
-                        ReplayItem::Tool { name } => {
-                            let _ = writeln!(self.err, "  ⚙ {name}");
+                        ReplayItem::Tool { name, is_error } => {
+                            let mark = if *is_error { "✗" } else { "⚙" };
+                            let _ = writeln!(self.err, "  {mark} {name}");
                         }
                     }
                 }
