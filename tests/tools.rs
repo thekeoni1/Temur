@@ -3590,7 +3590,7 @@ fn xlsx_writing_keeps_the_write_tools_own_rules() {
     // v047 write guard: the first write over the existing workbook is
     // refused once; the next proceeds as before.
     let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap_err().to_string();
-    assert!(err.ends_with(" is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path."), "{err}");
+    assert!(err.ends_with(" is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."), "{err}");
     let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap();
     assert!(out.output.starts_with("Replaced "), "{}", out.output);
     assert!(out.output.contains("the previous document is at"), "{}", out.output);
@@ -5597,7 +5597,7 @@ fn write_guard_refuses_the_first_write_over_an_existing_workbook_once() {
     let err = run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "a,1\n"})).unwrap_err().to_string();
     assert_eq!(
         err,
-        "plan.xlsx is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path."
+        "Nothing was written: plan.xlsx is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."
     );
     assert_eq!(std::fs::read(&p).unwrap(), original);
     assert!(!prev.exists());
@@ -5625,7 +5625,7 @@ fn write_guard_covers_the_spreadsheet_tool() {
     let err = run(&reg, &mut ctx, "spreadsheet", book.clone()).unwrap_err().to_string();
     assert_eq!(
         err,
-        "./plan.xlsx is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path."
+        "Nothing was written: ./plan.xlsx is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."
     );
     assert_eq!(std::fs::read(&p).unwrap(), original);
     assert!(!prev.exists());
@@ -5660,7 +5660,7 @@ fn write_guard_leaves_a_workbook_this_session_created_alone() {
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": "new.xlsx"})).unwrap();
     let err = run(&reg, &mut fresh, "write", json!({"filePath": "new.xlsx", "content": "d,4\n"})).unwrap_err().to_string();
-    assert!(err.starts_with("new.xlsx is an existing workbook: "), "{err}");
+    assert!(err.starts_with("Nothing was written: new.xlsx is an existing workbook. "), "{err}");
 }
 
 /// v056 (K3 A1): an approver that counts its questions and gives the
@@ -5682,7 +5682,7 @@ fn counting_approver(
     (asked, answer)
 }
 
-const PLAN_GUARD_TEXT: &str = "plan.xlsx is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path.";
+const PLAN_GUARD_TEXT: &str = "Nothing was written: plan.xlsx is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows.";
 
 /// v056 (K3 A1): in an interactive session the first write over an
 /// existing workbook is refused before any question, and the retry is
@@ -5768,12 +5768,26 @@ fn write_guard_interactive_new_workbook_is_asked_once() {
     assert_eq!(asked.get(), 2);
 }
 
-/// v056 (K3 A1): read-first still comes first. An unread existing
-/// workbook is asked about as before and refused by read-first, which
-/// does not use up the guard: after a read, the guard refuses with no
-/// question.
+/// Dogfood fixes p2 (P1, 2026-12-08): read-first is decided before the
+/// question. An unread existing workbook is refused by read-first with no
+/// question (v0.45.8 asked first, then refused whatever the answer); the
+/// refusal does not use up the guard: after a read, the guard refuses with
+/// no question and the retry is asked once, like the v0.45.6 ask-once pin.
+/// Same for spreadsheet.
 #[test]
-fn write_guard_interactive_read_first_still_first() {
+fn write_guard_interactive_read_first_refuses_before_asking() {
+    read_first_refused_then_asked_once("write", json!({"filePath": "plan.xlsx", "content": "a,1\n"}));
+}
+
+#[test]
+fn write_guard_interactive_spreadsheet_read_first_refuses_before_asking() {
+    read_first_refused_then_asked_once(
+        "spreadsheet",
+        json!({"filePath": "plan.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []}),
+    );
+}
+
+fn read_first_refused_then_asked_once(tool: &str, input: serde_json::Value) {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
@@ -5781,15 +5795,71 @@ fn write_guard_interactive_read_first_still_first() {
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     let (asked, _answer) = counting_approver(&mut ctx);
-    let input = json!({"filePath": "plan.xlsx", "content": "a,1\n"});
+    let err = run(&reg, &mut ctx, tool, input.clone()).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!("{} exists but has not been read in this session. Read it first, or use edit for targeted changes.", p.display()),
+        "{tool}"
+    );
+    assert_eq!(asked.get(), 0, "{tool}: no question for a call read-first refuses");
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let err = run(&reg, &mut ctx, tool, input.clone()).unwrap_err().to_string();
+    assert_eq!(err, PLAN_GUARD_TEXT, "{tool}");
+    assert_eq!(asked.get(), 0, "{tool}: the guard refuses with no question");
+    assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}");
+    run(&reg, &mut ctx, tool, input).unwrap();
+    assert_eq!(asked.get(), 1, "{tool}: one question in all");
+    assert_ne!(std::fs::read(&p).unwrap(), original, "{tool}: replaced");
+}
+
+/// Dogfood fixes p2 (P1): the same order for write on an unread existing
+/// text file: refused by read-first with no question; after a read the
+/// write is asked once and goes through.
+#[test]
+fn write_read_first_refuses_an_unread_text_file_before_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("notes.txt");
+    std::fs::write(&p, "old\n").unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (asked, _answer) = counting_approver(&mut ctx);
+    let input = json!({"filePath": "notes.txt", "content": "new\n"});
     let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
     assert!(err.contains("has not been read in this session"), "{err}");
-    assert_eq!(asked.get(), 1, "asked as before; read-first refuses inside the tool");
-    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
-    let err = run(&reg, &mut ctx, "write", input).unwrap_err().to_string();
-    assert_eq!(err, PLAN_GUARD_TEXT);
-    assert_eq!(asked.get(), 1, "the guard refuses with no question");
-    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert_eq!(asked.get(), 0, "no question for a call read-first refuses");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "old\n");
+    run(&reg, &mut ctx, "read", json!({"filePath": "notes.txt"})).unwrap();
+    run(&reg, &mut ctx, "write", input).unwrap();
+    assert_eq!(asked.get(), 1, "asked once");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "new\n");
+}
+
+/// Dogfood fixes p2 (P1): only read-first moved. A failure before it
+/// still comes after the question, as before: the T18 key guard (write
+/// and spreadsheet), and arguments that do not parse.
+#[test]
+fn checks_before_read_first_still_fail_after_the_question() {
+    let (dir, _key, _normal, mut ctx) = guarded_ctx();
+    let reg = Registry::standard();
+    let (asked, _answer) = counting_approver(&mut ctx);
+    let err = run(&reg, &mut ctx, "write", json!({"filePath": "secrets/api.key", "content": "x\n"})).unwrap_err();
+    assert_denied(err, "write over a key");
+    assert_eq!(asked.get(), 1, "write: asked, then the key guard refuses");
+    let xl = dir.path().join("secrets").join("k.xlsx");
+    std::fs::write(&xl, "not a workbook").unwrap();
+    let err = run(
+        &reg,
+        &mut ctx,
+        "spreadsheet",
+        json!({"filePath": "secrets/k.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}]}),
+    )
+    .unwrap_err();
+    assert_denied(err, "spreadsheet under the secrets dir");
+    assert_eq!(asked.get(), 2, "spreadsheet: asked, then the key guard refuses");
+    std::fs::write(dir.path().join("plain.txt"), "old\n").unwrap();
+    let err = run(&reg, &mut ctx, "write", json!({"filePath": "plain.txt"})).unwrap_err().to_string();
+    assert!(!err.contains("has not been read"), "{err}");
+    assert_eq!(asked.get(), 3, "unparsable arguments: asked, then refused as before");
 }
 
 /// v056 (K3 A1): after "allow for this session" there is no question, and

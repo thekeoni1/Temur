@@ -11,12 +11,21 @@ struct Params {
 
 /// The checks `execute` makes before the v047 workbook guard, in order:
 /// resolve the path, the T18 key guard, the symlink checks, whether the
-/// path exists, read-first. Shared with [`WriteTool::refusal_before_ask`]
-/// so the two cannot drift. It takes `&ToolCtx` and only reads the file
-/// system (metadata, link targets), so it changes nothing: it is run once
-/// before the question and once more by `execute`.
-fn before_guard(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
-    let path = resolve_path(ctx, &p.file_path);
+/// path exists ([`before_read_first`]), then read-first
+/// ([`read_first`]). Shared with [`WriteTool::refusal_before_ask`] so the
+/// two cannot drift. It takes `&ToolCtx` and only reads the file system
+/// (metadata, link targets), so it changes nothing: it is run once before
+/// the question and once more by `execute`.
+fn before_guard(file_path: &str, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
+    let (path, existed) = before_read_first(file_path, ctx)?;
+    read_first(&path, existed, ctx)?;
+    Ok((path, existed))
+}
+
+/// The checks in [`before_guard`] up to read-first: resolve the path, the
+/// T18 key guard, the symlink checks, whether the path exists.
+fn before_read_first(file_path: &str, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
+    let path = resolve_path(ctx, file_path);
     // T18: writes deny too (overwriting a key is destruction and a
     // poisoning vector), and the check runs before create_dir_all so
     // nothing is ever created under a secrets dir.
@@ -49,16 +58,20 @@ fn before_guard(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool),
         }
     }
     let existed = path.exists();
-    // T19 read-first enforcement: the write prompt has always promised
-    // this failure; for weak models the promise must be real. New files
-    // are unaffected.
-    if existed && !ctx.was_read(&path) {
+    Ok((path, existed))
+}
+
+/// T19 read-first enforcement: the write prompt has always promised this
+/// failure; for weak models the promise must be real. New files are
+/// unaffected.
+fn read_first(path: &std::path::Path, existed: bool, ctx: &ToolCtx) -> Result<(), ToolError> {
+    if existed && !ctx.was_read(path) {
         return Err(ToolError::failed(format!(
             "{} exists but has not been read in this session. Read it first, or use edit for targeted changes.",
             path.display()
         )));
     }
-    Ok((path, existed))
+    Ok(())
 }
 
 pub struct WriteTool;
@@ -87,26 +100,30 @@ impl Tool for WriteTool {
         })
     }
 
-    /// v056 (K3 A1): the v047 workbook guard, decided before the registry
-    /// asks. Runs `execute`'s own checks up to the guard, through the same
-    /// function; if one of them would fail, there is no refusal here and
-    /// `execute` gives that failure after the question, as before.
+    /// Decided before the registry asks, through `execute`'s own checks in
+    /// `execute`'s order (dogfood fixes p2, P1, 2026-12-08):
+    /// - a check before read-first that would fail (the T18 key guard, a
+    ///   dangling or looping link, arguments that do not parse): no
+    ///   refusal here; the user is asked and `execute` gives that failure,
+    ///   as before;
+    /// - read-first: refused here, before the question. `execute` would
+    ///   refuse the call whatever the answer, so asking first only cost a
+    ///   question whose yes changed nothing (v0.45.8 dogfood: replacing an
+    ///   unread workbook asked 2-3 times);
+    /// - the v047 workbook guard (v056, K3 A1): refused here, as before.
     fn refusal_before_ask(&self, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
-        // Cheap test first, so a large non-workbook content is never copied.
-        let named_xlsx = input
-            .get("filePath")
-            .and_then(Value::as_str)
-            .and_then(|f| std::path::Path::new(f).extension())
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
-        if !named_xlsx {
+        // `execute`'s parse succeeds exactly when both fields are strings
+        // (`Params` ignores other keys), so this is the same test without
+        // copying the content (parsing from &Value added about 22 KB to
+        // the i686 binary, v056 G; a clone would copy every write's body).
+        let file_path = input.get("filePath").and_then(Value::as_str)?;
+        if !input.get("content").is_some_and(Value::is_string) {
             return None;
         }
-        // execute's own parse, on a copy: the same result, and no second
-        // serde path (parsing from &Value added about 22 KB to the i686
-        // binary, v056 G).
-        let p: Params = parse_input(input.clone()).ok()?;
-        let (path, existed) = before_guard(&p, ctx).ok()?;
+        let (path, existed) = before_read_first(file_path, ctx).ok()?;
+        if let Err(e) = read_first(&path, existed, ctx) {
+            return Some(e);
+        }
         let xlsx = path
             .extension()
             .and_then(|e| e.to_str())
@@ -114,12 +131,12 @@ impl Tool for WriteTool {
         if !(xlsx && existed) {
             return None;
         }
-        ctx.xlsx_replace_guard(&path, &p.file_path).err()
+        ctx.xlsx_replace_guard(&path, file_path).err()
     }
 
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
         let p: Params = parse_input(input)?;
-        let (path, existed) = before_guard(&p, ctx)?;
+        let (path, existed) = before_guard(&p.file_path, ctx)?;
         // T30 (T29 queue finding 6, measured 2026-08-12): a weak model
         // grepped, read three files, then wrote 8 bytes over the 30-byte
         // file holding the answer and reported success. The read-first

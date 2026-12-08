@@ -56,10 +56,19 @@ struct SeriesIn {
 
 /// The checks `execute` makes before the v047 workbook guard, in order:
 /// resolve the path, the .xlsx-name check, the T18 key guard, whether the
-/// path exists, read-first. Shared with
-/// [`SpreadsheetTool::refusal_before_ask`] so the two cannot drift. It
-/// takes `&ToolCtx` and only reads the file system, so it changes nothing.
+/// path exists ([`before_read_first`]), then read-first ([`read_first`]).
+/// Shared with [`SpreadsheetTool::refusal_before_ask`] so the two cannot
+/// drift. It takes `&ToolCtx` and only reads the file system, so it
+/// changes nothing.
 fn before_guard(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
+    let (path, existed) = before_read_first(p, ctx)?;
+    read_first(&path, existed, ctx)?;
+    Ok((path, existed))
+}
+
+/// The checks in [`before_guard`] up to read-first: resolve the path, the
+/// .xlsx-name check, the T18 key guard, whether the path exists.
+fn before_read_first(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
     let path = resolve_path(ctx, &p.file_path);
     // T60 P2b: this tool wrote a workbook to summary.pdf in three eval
     // runs across two binaries, and the model reported a PDF. Only a
@@ -79,15 +88,19 @@ fn before_guard(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool),
     // created, so nothing lands under a secrets directory.
     ctx.guard.check(&path)?;
     let existed = path.exists();
-    // T19 read-first: overwriting a workbook this session has not read
-    // is the same destruction it is for any other file.
-    if existed && !ctx.was_read(&path) {
+    Ok((path, existed))
+}
+
+/// T19 read-first: overwriting a workbook this session has not read is
+/// the same destruction it is for any other file.
+fn read_first(path: &std::path::Path, existed: bool, ctx: &ToolCtx) -> Result<(), ToolError> {
+    if existed && !ctx.was_read(path) {
         return Err(ToolError::failed(format!(
             "{} exists but has not been read in this session. Read it first, or use edit for targeted changes.",
             path.display()
         )));
     }
-    Ok((path, existed))
+    Ok(())
 }
 
 pub struct SpreadsheetTool;
@@ -158,16 +171,26 @@ impl Tool for SpreadsheetTool {
         })
     }
 
-    /// v056 (K3 A1): the v047 workbook guard, decided before the registry
-    /// asks, through the same checks `execute` makes first; if one of them
-    /// would fail, there is no refusal here and `execute` gives that
-    /// failure after the question, as before.
+    /// Decided before the registry asks, through `execute`'s own checks in
+    /// `execute`'s order (dogfood fixes p2, P1, 2026-12-08):
+    /// - a check before read-first that would fail (arguments that do not
+    ///   parse, a name that is not .xlsx, the T18 key guard): no refusal
+    ///   here; the user is asked and `execute` gives that failure, as
+    ///   before;
+    /// - read-first: refused here, before the question. `execute` would
+    ///   refuse the call whatever the answer, so asking first only cost a
+    ///   question whose yes changed nothing (v0.45.8 dogfood: replacing an
+    ///   unread workbook asked 2-3 times);
+    /// - the v047 workbook guard (v056, K3 A1): refused here, as before.
     fn refusal_before_ask(&self, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
         // execute's own parse, on a copy: the same result, and no second
         // serde path (parsing from &Value added about 22 KB to the i686
         // binary, v056 G).
         let p: Params = parse_input(input.clone()).ok()?;
-        let (path, existed) = before_guard(&p, ctx).ok()?;
+        let (path, existed) = before_read_first(&p, ctx).ok()?;
+        if let Err(e) = read_first(&path, existed, ctx) {
+            return Some(e);
+        }
         if !existed {
             return None;
         }

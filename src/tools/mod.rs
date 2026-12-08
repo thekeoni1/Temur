@@ -434,7 +434,7 @@ impl ToolCtx {
         }
         self.xlsx_replace_refused.insert(canon);
         Err(ToolError::failed(format!(
-            "{shown} is an existing workbook: to change cells, use edit on the text read shows; to replace the whole workbook, call this tool again with the same path."
+            "Nothing was written: {shown} is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."
         )))
     }
 
