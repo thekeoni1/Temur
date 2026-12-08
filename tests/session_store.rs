@@ -840,7 +840,10 @@ fn replay_flattens_interleaved_history_and_is_documented_lossy() {
     // Lossy by design: tool outputs and arguments are nowhere in the replay.
     let flat = format!("{items:?}");
     assert!(!flat.contains("big file contents"));
-    assert!(!flat.contains("/a") && !flat.contains("ls"));
+    // The `is_error: false` every Tool item now carries contains "ls"
+    // itself; take it out before looking for the command.
+    let flat = flat.replace("is_error: false", "");
+    assert!(!flat.contains("/a") && !flat.contains("ls"), "{flat}");
 }
 
 #[test]
