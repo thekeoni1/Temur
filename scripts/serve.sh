@@ -44,11 +44,15 @@
 #                      on"; server: pass neither, the model's own default
 #         SLOTS        1 (default): pass "-np 1", one server slot, so the
 #                      request after a context fold reuses the prompt
-#                      head the server already holds; server: pass no
-#                      -np, llama.cpp's own choice (several slots sharing
-#                      one CTX-token cache), e.g. for two sessions on one
-#                      server. Any other value fails: an explicit count N
-#                      splits CTX into N slots of CTX/N tokens each.
+#                      head the server already holds (system prompt and
+#                      tools; the fold's own summary request starts from
+#                      zero); server: pass no -np, llama.cpp's own choice
+#                      (several slots sharing one CTX-token cache), e.g.
+#                      for two sessions on one server. No other value is
+#                      accepted. Why a number is refused: llama.cpp would
+#                      split CTX evenly between that many slots. A
+#                      running server keeps its slots: start warns when
+#                      SLOTS differs; stop, then start, applies it.
 #         MEMINFO      meminfo file read by the RAM fit warning (default
 #                      /proc/meminfo; a knob so the check is testable)
 #         CHAT_TEMPLATE_FILE  path to a .jinja chat template to serve the
@@ -184,6 +188,29 @@ mount_source() { # $1 = destination inside the container
         "$CONTAINER_NAME" 2>/dev/null || true
 }
 
+# The slot layout of the running container, read back from its args:
+# "1" for -np 1, "server" when no -np (or --parallel) was passed, else
+# the count it was given. Empty when the args cannot be read.
+running_slots() {
+    args=$(podman inspect --format '{{range .Args}}{{.}} {{end}}' "$CONTAINER_NAME" 2>/dev/null) || return 0
+    [ -n "$args" ] || return 0
+    printf '%s\n' "$args" | awk '{
+        for (i = 1; i < NF; i++)
+            if ($i == "-np" || $i == "--parallel") { print $(i + 1); exit }
+        print "server"
+    }'
+}
+
+# What status prints for a slot layout from running_slots.
+slots_label() { # $1 = running_slots output
+    case "$1" in
+        1) echo "-np 1 (one slot)" ;;
+        server) echo "server default (no -np; llama.cpp's own slot count)" ;;
+        "") echo "unknown (container args unreadable)" ;;
+        *) echo "-np $1" ;;
+    esac
+}
+
 summary() {
     echo "  container: $CONTAINER_NAME ($(podman ps --filter "name=$CONTAINER_NAME" --format '{{.Status}}'))"
     echo "  image    : $(podman inspect --format '{{.ImageName}}' "$CONTAINER_NAME")"
@@ -218,7 +245,7 @@ start_cmd() { # $1 (optional) = model name resolved via select_model
     case "$SLOTS" in
         1) SLOTS_ARG="-np 1" ;;
         server) SLOTS_ARG="" ;;
-        *) echo "FAIL: SLOTS must be 1 or server, not: $SLOTS (a count N splits CTX into N slots of CTX/N tokens)"; exit 1 ;;
+        *) echo "FAIL: SLOTS must be 1 or server, not: $SLOTS (a number is refused because llama.cpp would split CTX evenly between that many slots)"; exit 1 ;;
     esac
     command -v podman >/dev/null 2>&1 || { echo "FAIL: podman not found"; exit 1; }
     # NEVER auto-pull (offline_demo.sh precedent): missing image => print
@@ -314,6 +341,16 @@ start_cmd() { # $1 (optional) = model name resolved via select_model
             echo "  a running server keeps its template; switch with:  $0 stop  then re-run this command"
             exit 1
         fi
+        # Dogfood v0.45.8 F1: a running server keeps its slot count too.
+        # SLOTS changes only how a NEW server is started, so a different
+        # value here is not applied; say so instead of a bare OK. A WARN,
+        # not a FAIL like the model and template checks: the server still
+        # answers as the model asked for, only fewer or more at a time.
+        running_slots=$(running_slots)
+        if [ -n "$running_slots" ] && [ "$running_slots" != "$SLOTS" ]; then
+            echo "WARN: SLOTS=$SLOTS not applied: $CONTAINER_NAME is already running with slots $(slots_label "$running_slots")"
+            echo "  a running server keeps its slot count; to change it:  $0 stop  then re-run this command"
+        fi
         echo "OK: already running"
         summary
         exit 0
@@ -407,6 +444,7 @@ status_cmd() {
     if probe "http://127.0.0.1:$PORT/health"; then
         echo "OK: healthy"
         summary
+        echo "  slots    : $(slots_label "$(running_slots)")"
         exit 0
     fi
     echo "FAIL: container $CONTAINER_NAME is running but /health does not answer on http://127.0.0.1:$PORT"

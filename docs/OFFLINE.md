@@ -72,7 +72,7 @@ form detached, so the server and temur share one terminal:
 ```sh
 scripts/serve.sh start           # lone .gguf in MODELS_DIR auto-selected
 scripts/serve.sh start qwen3.5-4b  # pick by name from MODELS_DIR
-scripts/serve.sh status          # health + summary (shows the mounted model)
+scripts/serve.sh status          # health + summary (model, slots)
 scripts/serve.sh stop            # idempotent teardown
 ```
 
@@ -109,12 +109,16 @@ default, passes `--reasoning off`; `on` passes `--reasoning on`; `server`
 passes neither and leaves the model's own default; any other value
 fails before the server starts),
 `SLOTS` (`1`, the default, passes `-np 1`: one server slot, so the
-request that follows a context fold reuses the prompt the server
-already holds instead of evaluating it again; `server` passes no
-`-np` and leaves llama.cpp's own choice of several slots sharing one
-cache of `CTX` tokens, which is what two sessions on one server need;
-any other value fails before the server starts, because an explicit
-count splits `CTX` evenly between the slots), `MEMINFO` (the meminfo file
+request that follows a context fold reuses the prompt head the server
+already holds, the system prompt and tool definitions, and evaluates
+the rest again; the fold's own summary request is evaluated from zero.
+`server` passes no `-np` and leaves llama.cpp's own choice of several
+slots sharing one cache of `CTX` tokens, which is what two sessions on
+one server need. No other value is accepted. A number is refused
+before the server starts because llama.cpp would split `CTX` evenly
+between that many slots. A running server keeps its slots: `start`
+warns when `SLOTS` differs, and `stop` then `start` applies it),
+`MEMINFO` (the meminfo file
 the RAM warning reads; default `/proc/meminfo`), `CHAT_TEMPLATE_FILE`
 (serve a `.jinja` chat template INSTEAD of the model's bundled one).
 
