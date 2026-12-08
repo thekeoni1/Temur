@@ -1655,6 +1655,15 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   one slot without it.
 - Queued (planning to rule): whether scripts/weak_model_eval.sh
   should default to one slot to match serve.sh.
+- Queued (test bug, found in the v0.45.8 dogfood fixes, 2026-12-08):
+  `cli::a_small_window_prints_the_auto_compact_notice_at_startup`
+  fails whenever a server answers on 127.0.0.1:8080. Its config names
+  no `base_url`, so startup asks the default local endpoint for the
+  model's window, and a live server adds "this model supports 262144"
+  to the notice the test compares. It fails at `2d3c951` too. Make it
+  self-contained: it must not reach a real :8080, for example by
+  naming a `base_url` nothing listens on. Until then, run the gates
+  with :8080 free.
 
 ### T76: edit changes an .xlsx in place (as built, 2026-12-01)
 

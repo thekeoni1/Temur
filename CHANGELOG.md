@@ -2,6 +2,33 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- `scripts/serve.sh start` now warns when `SLOTS` differs from the slots
+  of a server that is already running, and says to stop and start it to
+  apply the change. `scripts/serve.sh status` shows the slots.
+- When a local server takes too long to start answering, the error now
+  says it may be busy with another session, and that `SLOTS=server` lets
+  two sessions run at once.
+- A failed tool call's line in the transcript now shows its error
+  instead of repeating the tool's name. When a session is resumed, a
+  failed or interrupted tool call is marked as failed.
+- Replacing a file this session has not read is now refused before the
+  approval question, by both `write` and `spreadsheet`. Before, temur
+  asked first and then refused the call whatever the answer.
+- When temur refuses to replace an existing workbook the first time, the
+  message now starts with "Nothing was written:".
+- In an unattended run (`-p`, or piped input), the one continue message
+  after a turn ends now follows only a successful `write`, `edit` or
+  `spreadsheet` call, or a reply that ends on a question. A `bash` call
+  no longer counts, so a turn that only looked at files through `bash`
+  and then answered ends with its answer.
+- Correction to v0.45.8: the first request after a context fold reuses
+  only the start of the prompt the server already holds, the system
+  prompt and tool definitions (3,090 tokens with the default local model
+  and tools), not all of it. The rest is evaluated again, and the fold's
+  own summary request is evaluated from the start.
+
 ## v0.45.8 - 2026-12-05
 
 - `scripts/serve.sh` now starts the local server with one slot, so the
