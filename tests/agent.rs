@@ -9376,8 +9376,11 @@ fn the_unattended_nudge_quotes_the_prompt_after_a_compaction() {
             rt(3, 100),
             rt(4, 800), // crosses
             summary_response("WORK SO FAR"),
+            // Ends on a question: since dogfood fixes p2 (P4) the bash
+            // calls above do not count as a change, so the question is
+            // what earns the nudge here.
             msg_with_usage(
-                vec![text("Done.")],
+                vec![text("Done. Should I check every line?")],
                 StopReason::EndTurn,
                 serde_json::json!({"input_tokens": 100, "output_tokens": 0}),
             ),

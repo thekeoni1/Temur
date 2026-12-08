@@ -1780,13 +1780,25 @@ impl Session {
         // recovered from prose? A turn that promised work is only suspect
         // when it never actually did any.
         let mut any_tool_dispatched = false;
-        // T61 (Ruling 1): did any tool that CHANGES something run this turn,
-        // structured or recovered from prose? The narrowed trigger: a turn
-        // that mutated and then asserted is the completion-claim shape and
-        // is told to prove it, while a read-only answer is left alone, so a
-        // plain question keeps costing one request and one answer. Mutating
-        // is the T46 approval classification, never a name list.
-        let mut any_mutating_dispatched = false;
+        // T61 (Ruling 1): did this turn CHANGE something, structured or
+        // recovered from prose? The narrowed trigger: a turn that changed a
+        // file and then asserted is the completion-claim shape and is told
+        // to prove it, while a read-only answer is left alone, so a plain
+        // question keeps costing one request and one answer.
+        //
+        // Dogfood fixes p2 (P4, 2026-12-08): only a SUCCESSFUL write, edit
+        // or spreadsheet call (`Registry::writes_file`, the T46 approval
+        // site `Registry`) counts. Until then any call with an approval
+        // site counted, bash included, whether or not it succeeded. In the
+        // v0.45.8 dogfood, read-only answers that had used bash to look
+        // (grep, python3 summing a PDF's text) were nudged after a complete
+        // answer and spent 6-8 minutes re-checking (sessA task 1: three
+        // more folds; two1a/b). The cost: a task whose only change goes
+        // through bash (sed -i, a compiler, mv) and then claims it is done
+        // is no longer nudged unless it ends on a question; the eval in the
+        // p2 report names those cells. A failed or refused write changed
+        // nothing and does not count either.
+        let mut any_file_written = false;
         // T36: per-turn futile-call state. The map is fingerprint ->
         // hash of the result the model last saw for it; the counter is
         // how many dispatches this turn returned a byte-identical result
@@ -2336,12 +2348,6 @@ impl Session {
                         break;
                     }
                     any_tool_dispatched = true;
-                    if calls
-                        .iter()
-                        .any(|(_, name, _, _)| self.registry.mutates(name))
-                    {
-                        any_mutating_dispatched = true;
-                    }
 
                     // Doom-loop guard on identical consecutive calls.
                     // Fingerprint format unchanged by T4.
@@ -2570,6 +2576,10 @@ impl Session {
                             futile_by_result += 1;
                         }
                         futile_count = futile_by_input + futile_by_result;
+                        // T61 / p2 P4: a file this call wrote.
+                        if !is_error && self.registry.writes_file(&name) {
+                            any_file_written = true;
+                        }
                         ui(AgentEvent::ToolEnd {
                             name,
                             title,
@@ -2775,10 +2785,19 @@ impl Session {
                         // therefore prove it) or have ended on a question
                         // (which nobody will answer). A read-only turn that
                         // states its answer is finished, and is left alone.
+                        //
+                        // Dogfood fixes p2 (P4): "changed" is now a
+                        // successful write, edit or spreadsheet call. bash
+                        // dropped out because its reads (grep, python3) made
+                        // read-only answers look changed: the v0.45.8
+                        // dogfood spent 6-8 minutes re-checking after
+                        // complete answers (sessA task 1, two1a/b). It
+                        // costs the nudge for a turn whose only change went
+                        // through bash; see `any_file_written`.
                         unattended_stop = self.cfg.unattended
                             && self.cfg.unattended_nudge
                             && !self.unattended_nudge_sent
-                            && (any_mutating_dispatched || text.trim_end().ends_with('?'));
+                            && (any_file_written || text.trim_end().ends_with('?'));
                     }
                     // T66 P2: both notices below read `content`, which the
                     // history takes next, so they are worked out first.
@@ -2828,10 +2847,6 @@ impl Session {
                         // a dispatch like any other, so a later promise in
                         // the same turn is not "stopped without starting".
                         any_tool_dispatched = true;
-                        // T61: and it mutates like any other, if it does.
-                        if self.registry.mutates(&call.name) {
-                            any_mutating_dispatched = true;
-                        }
                         // No tool_use id exists, so the result goes back as
                         // PLAIN USER TEXT, wire-legal on both providers,
                         // request-body goldens untouched. No ToolEnd event:
@@ -2843,6 +2858,11 @@ impl Session {
                             .execute(&call.name, call.args, &mut self.tool_ctx)
                         {
                             Ok(out) => {
+                                // T61 / p2 P4: and it writes a file like
+                                // any other call, if it does and succeeded.
+                                if self.registry.writes_file(&name) {
+                                    any_file_written = true;
+                                }
                                 ui(AgentEvent::Notice(format!(
                                     "prose-call recovery: executed the {name} tool call the model wrote as plain text"
                                 )));

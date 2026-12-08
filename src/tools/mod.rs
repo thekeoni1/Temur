@@ -910,17 +910,20 @@ impl Registry {
             .collect()
     }
 
-    /// T61: does the named tool mutate? The T46 approval classification is
-    /// the one source of that fact: a tool whose approval site is not `None`
-    /// is one that changes something outside the session, which is why the
-    /// site exists. Read by the agent loop to tell a turn that CHANGED
-    /// something from a turn that only looked. An unregistered name mutates
-    /// nothing, having run nothing.
-    pub fn mutates(&self, name: &str) -> bool {
+    /// T61, narrowed in dogfood fixes p2 (P4, 2026-12-08): does the named
+    /// tool write a file? Every tool the REGISTRY asks about (write, edit,
+    /// spreadsheet) does, so the approval site is the discriminator, never
+    /// a name list, as in [`Registry::acknowledges`]. Read by the agent
+    /// loop, for successful calls only, to tell a turn that CHANGED
+    /// something from a turn that only looked. bash (`ApprovalSite::Tool`)
+    /// is not counted: it cannot be told apart from a read (grep, python3
+    /// summing a file) without parsing the command. An unregistered name
+    /// writes nothing, having run nothing.
+    pub fn writes_file(&self, name: &str) -> bool {
         self.tools
             .iter()
             .find(|t| t.name() == name)
-            .is_some_and(|t| t.approval_site() != ApprovalSite::None)
+            .is_some_and(|t| t.approval_site() == ApprovalSite::Registry)
     }
 
     /// T64 P1b follow-up (Ruling T64-14): does this tool's result only

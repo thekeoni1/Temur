@@ -1572,10 +1572,9 @@ $ echo $?
 ```
 
 (Everything except the line `The script printed: "Hello, dev!".` is
-stderr.) This run predates the unattended nudge; today the same turn,
-which ran `bash` and ended in prose, would also show the
-`[!] unattended:` line and one more turn (see "The unattended nudge"
-below). `--resume <key> -p` works the same way against any saved
+stderr.) This run predates the unattended nudge. The same turn today
+would not get it either: it ran only `bash` and ended in prose (see
+"The unattended nudge" below). `--resume <key> -p` works the same way against any saved
 session. `-p` is mutually exclusive with `--tui` and with the `init`
 and `doctor` subcommands. `--allow-mutations` combines with `-p` and
 with interactive runs, and is rejected on a subcommand, which runs no
@@ -1631,10 +1630,15 @@ The notice on stderr says it fired:
   [!] unattended: the turn ended without a tool call; one continue nudge sent
 ```
 
-Two conditions narrow it. The turn must have dispatched a mutating tool
-(`write`, `edit`, `bash`, `spreadsheet`), or the model's reply must end
-on a question mark. A read-only turn that ends in prose gets nothing,
-because a session that only looked at files has no result to prove.
+Two conditions narrow it. The turn must have written a file with a
+`write`, `edit` or `spreadsheet` call that succeeded, or the model's
+reply must end on a question mark. A turn that only looked gets
+nothing, because it has no result to prove. That includes a turn that
+used `bash` to look (a `grep`, a script that sums a file): temur cannot
+tell such a command from one that changes something, so `bash` does not
+count. A turn whose only change went through `bash` (`sed -i`, a
+compiler, `mv`) and that ends in prose gets no nudge either. A write
+that failed or was refused changed nothing and does not count.
 
 It fires at most once per session. The latch survives `/clear`,
 compaction and a provider switch, because the model has already been

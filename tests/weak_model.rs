@@ -1613,6 +1613,86 @@ fn an_unattended_turn_that_asks_a_question_is_told_to_finish_it() {
     assert_eq!(unattended_notices(&events).len(), 1, "{:?}", notices(&events));
 }
 
+/// Dogfood fixes p2 (P4): the v0.45.8 sessA task 1 / two1 shape. The
+/// turn LOOKED through bash (a grep, a python3 sum) and then answered in
+/// full. bash no longer counts as a change, so the answer ends the turn:
+/// one request for the call, one for the answer, no nudge.
+#[test]
+fn an_unattended_answer_that_only_looked_through_bash_is_not_nudged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.log"), "E2001 a\nE2001 b\nW1 c\n").unwrap();
+    let (mut session, requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use("tu_1", "bash", serde_json::json!({"command": "grep -c E2001 app.log"}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("E2001 appears 2 times.")], StopReason::EndTurn),
+            msg(vec![text("UNUSED: a nudge was sent")], StopReason::EndTurn),
+        ],
+    );
+    let events = collect_events(&mut session, "how often does E2001 occur in app.log");
+    assert_eq!(requests.borrow().len(), 2, "{:?}", notices(&events));
+    assert!(unattended_notices(&events).is_empty(), "{:?}", notices(&events));
+    assert!(!user_texts(&session).iter().any(|t| t.starts_with(UNATTENDED_NUDGE)));
+}
+
+/// Dogfood fixes p2 (P4): a write that was refused changed nothing, so a
+/// claim after it is not nudged as a change (the refusal is in the
+/// model's context as an error result).
+#[test]
+fn an_unattended_claim_after_a_refused_write_is_not_nudged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "old\n").unwrap();
+    let (mut session, requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use("tu_1", "write", serde_json::json!({"filePath": "notes.txt", "content": "new\n"}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+            msg(vec![text("UNUSED: a nudge was sent")], StopReason::EndTurn),
+        ],
+    );
+    let events = collect_events(&mut session, "replace notes.txt");
+    assert_eq!(requests.borrow().len(), 2, "{:?}", notices(&events));
+    assert!(unattended_notices(&events).is_empty(), "{:?}", notices(&events));
+    assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "old\n");
+}
+
+/// Dogfood fixes p2 (P4): a successful edit is a change, so the claim
+/// after it is still nudged, as T61 measured it should be.
+#[test]
+fn an_unattended_claim_after_a_successful_edit_is_nudged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "old\n").unwrap();
+    let (mut session, requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use("tu_0", "read", serde_json::json!({"filePath": "notes.txt"}))],
+                StopReason::ToolUse,
+            ),
+            msg(
+                vec![tool_use(
+                    "tu_1",
+                    "edit",
+                    serde_json::json!({"filePath": "notes.txt", "oldString": "old", "newString": "new"}),
+                )],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+            msg(vec![text("Checked.")], StopReason::EndTurn),
+        ],
+    );
+    let events = collect_events(&mut session, "change old to new in notes.txt");
+    assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "new\n");
+    assert_eq!(requests.borrow().len(), 4, "{:?}", notices(&events));
+    assert_eq!(unattended_notices(&events).len(), 1, "{:?}", notices(&events));
+}
+
 #[test]
 fn an_interactive_session_never_sees_the_unattended_nudge() {
     // The same script with somebody reading. The question is addressed to a
@@ -1823,9 +1903,16 @@ fn the_unattended_notice_is_emitted_once_and_verbatim() {
     // and then asserted the result without running the compiler over it.
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("plus_comm.v"), "Theorem plus_comm.\nAdmitted.\n").unwrap();
+    // The file is read first: since dogfood fixes p2 (P4) only a write
+    // that succeeds counts as a change, and read-first refuses an unread
+    // file.
     let (mut session, _requests) = session_unattended(
         dir.path(),
         vec![
+            msg(
+                vec![tool_use("tu_0", "read", serde_json::json!({"filePath": "plus_comm.v"}))],
+                StopReason::ToolUse,
+            ),
             msg(
                 vec![tool_use(
                     "tu_1",
