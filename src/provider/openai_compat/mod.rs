@@ -398,12 +398,29 @@ fn transport_error_to_provider(e: TransportError, base_url: &str) -> ProviderErr
         // failure. Control returns and the session stays intact. The
         // "network: " prefix and the T21/T43 wording stay; T63 P3 appends
         // the endpoint.
-        TransportError::Timeout { phase, .. } => ProviderError::Network(format!(
-            "timed out waiting for {phase} from the server (endpoint {})",
-            crate::provider::endpoint_label(base_url)
-        )),
+        TransportError::Timeout { phase, .. } => {
+            let mut msg = format!(
+                "timed out waiting for {phase} from the server (endpoint {})",
+                crate::provider::endpoint_label(base_url)
+            );
+            // Dogfood v0.45.8 F2: on a one-slot local server, a second
+            // session's request waits for the slot, and this is the bound
+            // it hits. Only the text changes; the bound and its design
+            // (transport.rs, CHAT_RESPONSE_HEAD_TIMEOUT_SECS) do not.
+            if phase == ureq::Timeout::SendBody.to_string()
+                && crate::provider::is_local_endpoint(base_url)
+            {
+                msg.push_str(LOCAL_BUSY_HINT);
+            }
+            ProviderError::Network(msg)
+        }
     }
 }
+
+/// Appended to the response-head timeout of a local endpoint (F2).
+pub const LOCAL_BUSY_HINT: &str = ". The server may be busy with another session: \
+     a server started by scripts/serve.sh has one slot and answers one session at a time; \
+     SLOTS=server lets two sessions run at once (serve.sh stop, then start)";
 
 #[cfg(test)]
 mod endpoint_error_tests {
@@ -436,10 +453,31 @@ mod endpoint_error_tests {
         )
         .to_string();
         assert_eq!(timeout, "network: timed out waiting for connect from the server (endpoint 127.0.0.1:8080)");
+        // F2: the response-head timeout of a local endpoint says why a
+        // local server may not answer; the connect timeout above does not.
+        let head = transport_error_to_provider(
+            TransportError::Timeout { phase: ureq::Timeout::SendBody.to_string(), retryable: false },
+            base,
+        )
+        .to_string();
+        assert_eq!(
+            head,
+            format!(
+                "network: timed out waiting for send body from the server (endpoint 127.0.0.1:8080){LOCAL_BUSY_HINT}"
+            )
+        );
+        assert!(head.contains("busy with another session") && head.contains("SLOTS=server"), "{head}");
+        // A hosted endpoint keeps the old text.
+        let hosted = transport_error_to_provider(
+            TransportError::Timeout { phase: ureq::Timeout::SendBody.to_string(), retryable: false },
+            "https://api.example.com/v1",
+        )
+        .to_string();
+        assert_eq!(hosted, "network: timed out waiting for send body from the server (endpoint api.example.com:443)");
         let interrupted =
             transport_error_to_provider(TransportError::Io("interrupted by user".into()), base).to_string();
         assert_eq!(interrupted, "network: interrupted by user");
-        for m in [&refused, &other, &timeout] {
+        for m in [&refused, &other, &timeout, &head] {
             assert!(!m.contains("secret") && !m.contains("token"), "{m}");
         }
     }
