@@ -1655,15 +1655,19 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   one slot without it.
 - Queued (planning to rule): whether scripts/weak_model_eval.sh
   should default to one slot to match serve.sh.
-- Queued (test bug, found in the v0.45.8 dogfood fixes, 2026-12-08):
-  `cli::a_small_window_prints_the_auto_compact_notice_at_startup`
-  fails whenever a server answers on 127.0.0.1:8080. Its config names
-  no `base_url`, so startup asks the default local endpoint for the
-  model's window, and a live server adds "this model supports 262144"
-  to the notice the test compares. It fails at `2d3c951` too. Make it
-  self-contained: it must not reach a real :8080, for example by
-  naming a `base_url` nothing listens on. Until then, run the gates
-  with :8080 free.
+- Done (v0.46.1, test bug found in the v0.45.8 dogfood fixes,
+  2026-12-08): `cli::a_small_window_prints_the_auto_compact_notice_at_startup`
+  failed whenever a server answered on 127.0.0.1:8080, because its
+  config named no `base_url` and a live server added "this model
+  supports 262144" to the notice. `windowed_config` now names
+  `http://127.0.0.1:0/v1`; nothing can listen on port 0, so the four
+  tests that use it no longer reach :8080. Three other cli tests still
+  send requests to :8080 when a server answers there:
+  `absent_max_tokens_parameter_starts_exactly_as_before`,
+  `existing_config_startup_is_unchanged` and
+  `model_save_persists_across_restart`. They pass against a stub that
+  answers chat requests with HTTP 500; against a real server they are
+  not measured.
 
 ### Fixes after v0.46.0 (v0.46.1, unreleased)
 

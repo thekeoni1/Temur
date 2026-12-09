@@ -1404,16 +1404,25 @@ fn a_bad_cost_advisory_step_is_a_startup_error_naming_the_field() {
 // ------------------------------------------ T41: the auto prompt profile
 
 /// A keyless openai-compat config with a window, and an optional explicit
-/// prompt_profile. Startup on such a config needs no credential and no
-/// network, so these runs reach the notice and quit on EOF.
+/// prompt_profile. Startup on such a config needs no credential, so these
+/// runs reach the notice and quit on EOF. A window below 20480 on the auto
+/// profile still makes startup ask the server for the model's trained
+/// size, and that answer changes the notice's wording. So the base_url is
+/// one nothing can answer: port 0. No socket can listen on TCP port 0
+/// (binding port 0 asks the kernel for any free port), so a connect there
+/// is refused at once. Without a base_url the probe went to the default
+/// 127.0.0.1:8080, and a server running there failed the notice test.
 fn windowed_config(window: u64, prompt_profile: Option<&str>) -> String {
     let pp = prompt_profile
         .map(|p| format!(r#""prompt_profile":"{p}","#))
         .unwrap_or_default();
     format!(
-        r#"{{"provider":"openai-compat",{pp}"openai_compat":{{"model":"m","context_window":{window}}}}}"#
+        r#"{{"provider":"openai-compat",{pp}"openai_compat":{{"base_url":"{UNANSWERED_BASE_URL}","model":"m","context_window":{window}}}}}"#
     )
 }
+
+/// A base URL nothing can answer; see [`windowed_config`].
+const UNANSWERED_BASE_URL: &str = "http://127.0.0.1:0/v1";
 
 const AUTO_COMPACT_LINE: &str =
     "prompt profile: compact (context_window 12288 is below 20480; \
