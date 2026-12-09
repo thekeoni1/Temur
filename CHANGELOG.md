@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- `scripts/serve.sh` now starts the local server with `--cache-ram 0`,
+  which turns off llama.cpp's host prompt cache. The pinned llama.cpp
+  build allows that cache 8192 MiB by default, and in our test runs the
+  default filled a 10 GB Linux VM. `CACHE_RAM=server` brings back
+  llama.cpp's default, and `CACHE_RAM=N` sets N MiB. `start` warns when
+  a running server's size differs, and `status` shows it.
+
 ## v0.46.0 - 2026-12-09
 
 - `scripts/serve.sh start` now warns when `SLOTS` differs from the slots

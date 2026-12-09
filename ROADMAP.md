@@ -1665,6 +1665,13 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   naming a `base_url` nothing listens on. Until then, run the gates
   with :8080 free.
 
+### Fixes after v0.46.0 (v0.46.1, unreleased)
+
+- Done: `scripts/serve.sh` passes `--cache-ram 0` by default (the
+  `CACHE_RAM` knob; `server` keeps llama.cpp's 8192 MiB default, `N`
+  sets N MiB); `start` warns when it differs from a running server's,
+  and `status` shows it.
+
 ### Dogfood fixes from v0.45.8 (v0.46.0, 2026-12-09)
 
 - Done: `scripts/serve.sh start` warns when `SLOTS` differs from the

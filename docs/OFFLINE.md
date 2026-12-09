@@ -64,7 +64,8 @@ startup:
 DEPRECATED: --mmap and --no-mmap are deprecated. use --load-mode mmap instead
 ```
 
-`scripts/serve.sh` passes neither flag.
+`scripts/serve.sh` passes `--cache-ram 0` by default (its `CACHE_RAM`
+knob, below) and does not pass `--no-mmap`.
 
 **One window** (checkout only): `scripts/serve.sh` runs the container
 form detached, so the server and temur share one terminal:
@@ -118,6 +119,13 @@ one server need. No other value is accepted. A number is refused
 before the server starts because llama.cpp would split `CTX` evenly
 between that many slots. A running server keeps its slots: `start`
 warns when `SLOTS` differs, and `stop` then `start` applies it),
+`CACHE_RAM` (`0`, the default, passes `--cache-ram 0` and turns off
+llama.cpp's host prompt cache, which this build allows 8192 MiB by
+default; `server` passes no `--cache-ram` and leaves that default; a
+whole number passes `--cache-ram` with that many MiB. Any other value,
+`-1` included, fails before the server starts. A running server keeps
+its cache size: `start` warns when `CACHE_RAM` differs, `status` shows
+it, and `stop` then `start` applies it),
 `MEMINFO` (the meminfo file
 the RAM warning reads; default `/proc/meminfo`), `CHAT_TEMPLATE_FILE`
 (serve a `.jinja` chat template INSTEAD of the model's bundled one).

@@ -53,6 +53,16 @@
 #                      split CTX evenly between that many slots. A
 #                      running server keeps its slots: start warns when
 #                      SLOTS differs; stop, then start, applies it.
+#         CACHE_RAM    0 (default): pass "--cache-ram 0", turning off
+#                      llama.cpp's host prompt cache, which the pinned
+#                      build allows 8192 MiB by default; in the v0.45.8
+#                      dogfood runs that default filled a 10 GB WSL VM.
+#                      server: pass no --cache-ram, llama.cpp's own
+#                      default; a whole number N: pass "--cache-ram N"
+#                      (MiB). No other value is accepted (llama.cpp's
+#                      own -1, no limit, included). A running server
+#                      keeps its cache size: start warns when CACHE_RAM
+#                      differs; stop, then start, applies it.
 #         MEMINFO      meminfo file read by the RAM fit warning (default
 #                      /proc/meminfo; a knob so the check is testable)
 #         CHAT_TEMPLATE_FILE  path to a .jinja chat template to serve the
@@ -76,6 +86,8 @@ CTX="${CTX:-8192}"
 REASONING="${REASONING:-off}"
 # Server slots: one by default (see the header).
 SLOTS="${SLOTS:-1}"
+# Host prompt cache size in MiB: off by default (see the header).
+CACHE_RAM="${CACHE_RAM:-0}"
 PORT="${PORT:-8080}"
 BIND="${BIND:-127.0.0.1}"
 # CONTAINER_NAME, not NAME: WSL exports NAME=<hostname> into login shells,
@@ -201,6 +213,29 @@ running_slots() {
     }'
 }
 
+# The host prompt cache size of the running container, read back from
+# its args: the N of --cache-ram N (or -cram N), "server" when neither
+# was passed. Empty when the args cannot be read.
+running_cache_ram() {
+    args=$(podman inspect --format '{{range .Args}}{{.}} {{end}}' "$CONTAINER_NAME" 2>/dev/null) || return 0
+    [ -n "$args" ] || return 0
+    printf '%s\n' "$args" | awk '{
+        for (i = 1; i < NF; i++)
+            if ($i == "--cache-ram" || $i == "-cram") { print $(i + 1); exit }
+        print "server"
+    }'
+}
+
+# What status prints for a cache size from running_cache_ram.
+cache_ram_label() { # $1 = running_cache_ram output
+    case "$1" in
+        0) echo "--cache-ram 0 (host prompt cache off)" ;;
+        server) echo "server default (no --cache-ram; llama.cpp's own size)" ;;
+        "") echo "unknown (container args unreadable)" ;;
+        *) echo "--cache-ram $1 (MiB)" ;;
+    esac
+}
+
 # What status prints for a slot layout from running_slots.
 slots_label() { # $1 = running_slots output
     case "$1" in
@@ -246,6 +281,16 @@ start_cmd() { # $1 (optional) = model name resolved via select_model
         1) SLOTS_ARG="-np 1" ;;
         server) SLOTS_ARG="" ;;
         *) echo "FAIL: SLOTS must be 1 or server, not: $SLOTS (a number is refused because llama.cpp would split CTX evenly between that many slots)"; exit 1 ;;
+    esac
+    case "$CACHE_RAM" in
+        server) CACHE_RAM_ARG="" ;;
+        *[!0-9]*) echo "FAIL: CACHE_RAM must be server or a whole number of MiB (0 turns the host prompt cache off), not: $CACHE_RAM"; exit 1 ;;
+        *)
+            # Leading zeros dropped, so 0, 00 and 08 compare as numbers
+            # against a running server's value.
+            CACHE_RAM=$(printf '%s' "$CACHE_RAM" | sed 's/^0*//')
+            CACHE_RAM=${CACHE_RAM:-0}
+            CACHE_RAM_ARG="--cache-ram $CACHE_RAM" ;;
     esac
     command -v podman >/dev/null 2>&1 || { echo "FAIL: podman not found"; exit 1; }
     # NEVER auto-pull (offline_demo.sh precedent): missing image => print
@@ -351,6 +396,12 @@ start_cmd() { # $1 (optional) = model name resolved via select_model
             echo "WARN: SLOTS=$SLOTS not applied: $CONTAINER_NAME is already running with slots $(slots_label "$running_slots")"
             echo "  a running server keeps its slot count; to change it:  $0 stop  then re-run this command"
         fi
+        # The same for the host prompt cache size: a WARN, as for SLOTS.
+        running_cache_ram=$(running_cache_ram)
+        if [ -n "$running_cache_ram" ] && [ "$running_cache_ram" != "$CACHE_RAM" ]; then
+            echo "WARN: CACHE_RAM=$CACHE_RAM not applied: $CONTAINER_NAME is already running with cache-ram $(cache_ram_label "$running_cache_ram")"
+            echo "  a running server keeps its cache size; to change it:  $0 stop  then re-run this command"
+        fi
         echo "OK: already running"
         summary
         exit 0
@@ -368,11 +419,11 @@ start_cmd() { # $1 (optional) = model name resolved via select_model
         TMPL_MOUNT="-v $CHAT_TEMPLATE_FILE:$TMPL_DEST:ro"
         TMPL_ARG="--chat-template-file $TMPL_DEST"
     fi
-    # shellcheck disable=SC2086  # $TMPL_*, $SLOTS_ARG and $REASONING_ARG are deliberately word-split
+    # shellcheck disable=SC2086  # $TMPL_*, $SLOTS_ARG, $CACHE_RAM_ARG and $REASONING_ARG are deliberately word-split
     podman run -d --name "$CONTAINER_NAME" -p "$BIND:$PORT:8080" \
         -v "$MODEL_GGUF":/model.gguf:ro $TMPL_MOUNT "$LLAMA_IMAGE" \
-        -m /model.gguf -a "$MODEL_ALIAS" -c "$CTX" $SLOTS_ARG --jinja $TMPL_ARG $REASONING_ARG --host 0.0.0.0 --port 8080 >/dev/null
-    echo "server starting (ctx $CTX, slots $SLOTS, --jinja${CHAT_TEMPLATE_FILE:+, template $CHAT_TEMPLATE_FILE}, reasoning $REASONING, alias $MODEL_ALIAS); waiting on /health"
+        -m /model.gguf -a "$MODEL_ALIAS" -c "$CTX" $SLOTS_ARG $CACHE_RAM_ARG --jinja $TMPL_ARG $REASONING_ARG --host 0.0.0.0 --port 8080 >/dev/null
+    echo "server starting (ctx $CTX, slots $SLOTS, cache-ram $CACHE_RAM, --jinja${CHAT_TEMPLATE_FILE:+, template $CHAT_TEMPLATE_FILE}, reasoning $REASONING, alias $MODEL_ALIAS); waiting on /health"
 
     # ~60s budget for model load, probed from the HOST through the
     # published port. On timeout, fail closed: never leave a dead
@@ -445,6 +496,7 @@ status_cmd() {
         echo "OK: healthy"
         summary
         echo "  slots    : $(slots_label "$(running_slots)")"
+        echo "  cache-ram: $(cache_ram_label "$(running_cache_ram)")"
         exit 0
     fi
     echo "FAIL: container $CONTAINER_NAME is running but /health does not answer on http://127.0.0.1:$PORT"
