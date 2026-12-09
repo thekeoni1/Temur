@@ -1665,6 +1665,26 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   naming a `base_url` nothing listens on. Until then, run the gates
   with :8080 free.
 
+### Dogfood fixes from v0.45.8 (v0.46.0, 2026-12-09)
+
+- Done: `scripts/serve.sh start` warns when `SLOTS` differs from the
+  slots of a server that is already running; `status` shows the slots.
+- Done: the response-head timeout of a local server says it may be
+  busy with another session and names `SLOTS=server`.
+- Done: a failed tool call's transcript line shows its error, and a
+  resumed session marks failed or interrupted calls as failed.
+- Done: `write` and `spreadsheet` refuse to replace a file this session
+  has not read before asking for approval, not after; the first
+  workbook refusal starts with "Nothing was written:".
+- Done: in an unattended run, the one continue message follows only a
+  successful `write`, `edit` or `spreadsheet` call, or a reply ending
+  on a question; a `bash` call no longer counts.
+- Done: the CHANGELOG carries a correction to the v0.45.8 fold claim:
+  only the start of the prompt (system prompt and tool definitions) is
+  reused after a fold.
+- Measured: Terminal-Bench subset of 16 tasks, 2 runs each, before 3/32
+  and after 6/32 on the default local model. Not a release figure.
+
 ### T76: edit changes an .xlsx in place (as built, 2026-12-01)
 
 T76 follows v0.44.0 and changes the harness and the tool texts. The

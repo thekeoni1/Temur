@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.46.0 - 2026-12-09
 
 - `scripts/serve.sh start` now warns when `SLOTS` differs from the slots
   of a server that is already running, and says to stop and start it to
