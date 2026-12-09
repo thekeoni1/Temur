@@ -19108,3 +19108,156 @@ finished the cut, after the session that began it ended.
 - No dogfood or soak of the published v0.45.8 asset has run yet. ARM
   is verified at build level only.
 - x86_64 stays over 10,000,000 bytes; no size claim is made for it.
+
+## v0.46.0 ship record
+
+2026-12-09. **Dogfood fixes from v0.45.8, shipped at tag `v0.46.0`.** A
+MINOR release: it fixes what the v0.45.8 dogfood runs found and corrects
+one claim in the v0.45.8 notes. The range is `2d3c951..8f0e14a`, 9
+commits:
+
+- p1: `18243a7` (F3, F4), `929587c` (F2), `6e0d57e` (F1, F5), `4ecda19`
+  (test)
+- p2: `f51bdaf` (P1, P5), `1e89024` (P4), `5778766` (C1, Q1)
+- the docs (`530ee01`) and the bump (`8f0e14a`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branches were not pushed. 25 files changed, 725 insertions and
+157 deletions; under `src/` and `tests/`, 15 files, 584 insertions and
+122 deletions.
+
+- **Product code changes:**
+  - Tool results: `write` and `spreadsheet` refuse to replace an unread
+    file before the approval question. The first workbook refusal
+    starts with "Nothing was written:".
+  - Unattended runs: the continue message follows only a successful
+    `write`, `edit` or `spreadsheet` call, or a reply ending on a
+    question.
+  - Errors and the transcript: the local-server timeout error names
+    `SLOTS=server`. Failed calls show their error in the transcript,
+    and a resumed session marks them failed.
+  - `scripts/serve.sh` warns when `SLOTS` is not applied.
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+- **Correction to v0.45.8:** the v0.45.8 notes said the first request
+  after a fold reuses the prompt the server already holds. It reuses
+  only the start of that prompt, the system prompt and tool
+  definitions (3,090 tokens with the default local model and tools).
+  The rest is evaluated again, and the fold's own summary request is
+  evaluated from the start.
+  - The CHANGELOG's v0.46.0 section carries the correction.
+  - On 2026-12-09, after v0.46.0 was published, the v0.45.8 release
+    notes got one appended paragraph starting "Correction:".
+  - The CHANGELOG's v0.45.8 entry and the v0.45.8 ship record above
+    were left as published.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1180 s (19m40s). The four tasks outside the nine
+(resume-feedback, memo-docx, summary-pdf, pdf-section) also passed.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192, `--reasoning off`.
+  `READBACK_BIN` was the gate build's tools test binary.
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256 (`8d403718...`).
+- One flag differs from v0.45.8's run: the server also got
+  `--cache-ram 0`, because llama.cpp's default 8 GiB host prompt cache
+  can exhaust the 10 GB build VM. It affects memory, not the scoring.
+- No server was running before or after the eval.
+- The release binaries are byte-identical to the ones evaluated.
+
+### Sizes
+
+| asset | bytes | MB | v0.45.8 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,699,700 | 8.70 | 8,693,772 | +5,928 | 1,300,300 under |
+| x86_64 | 10,300,880 | 10.30 | 10,301,704 | -824 | 300,880 over |
+| aarch64 | 8,368,664 | 8.37 | 8,370,384 | -1,720 | 1,631,336 under |
+| armv7 | 8,055,728 | 8.06 | 8,041,000 | +14,728 | 1,944,272 under |
+
+The README gives exact sizes: 8,699,700 bytes on i686 and 10,300,880
+bytes on x86_64, equal to the gated assets. The "under 10 MB on 32-bit"
+line stands. The i686 asset is 300,300 bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0460/`. The test-result sums below
+strip ANSI codes and the \x0e/\x0f bytes.
+
+- **Local server stopped:** every gate ran with the local llama-server
+  stopped and nothing listening on 127.0.0.1:8080. The reason is
+  `cli::a_small_window_prints_the_auto_compact_notice_at_startup`,
+  which fails while a server answers there. A fix to the test is
+  queued in ROADMAP.
+- **Bump:** `scripts/bump_version.sh 0.46.0` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and the README
+  pin lines. Nothing was reverted.
+- **release.sh at `8f0e14a`:** in a pty, exited 0.
+  - check.sh ran on both paths, with "OK: 17 suites" and 54 test-result
+    lines summing to 3,521 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8699700 bytes, 300300
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - `scripts/metadata_drift.sh` matched all 4 profiles.
+  - `scripts/install_test.sh` passed 6/6 against file:// mirrors, with
+    no server.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256
+  `9a1c4b1b...`).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.0` points at `8f0e14a`, tag object
+  `14c9494cb5814ac34e83a8dd0f16a4ec2c2e584a`. The message is
+  `temur v0.46.0 - dogfood fixes from v0.45.8`.
+- **Push:** `git push origin main v0.46.0` moved main
+  `2d3c951..8f0e14a` and added the tag. The remote carries 64 tags.
+- **CI:** run 48409579674 on `8f0e14a` passed in one attempt, with
+  both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.0`, release id
+  475879782.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.46.0 section body (1,557 bytes).
+- **Dates:** the CHANGELOG is dated 2026-12-09. The release was
+  published 2026-12-09T22:00:16Z (UTC).
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.0`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+- **v0.45.8 notes:** edited on 2026-12-09 with `gh release edit v0.45.8
+  --notes-file`. The body went from 368 to 650 bytes. Its first 368
+  bytes are unchanged, followed by a blank line, the correction line
+  and a newline. The body GitHub returns is byte-identical to the
+  file sent.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `8d4037184f83ff5036e8fb030424a82b4d110e1b8055c015bbcb09051d6618b9` |
+| x86_64-unknown-linux-musl | `50347a9b178798bf559d7d2bc4e287063fca4b612b1440ea685c72b905fa1781` |
+| aarch64-unknown-linux-musl | `05e55e396314515032e944e455fc48a2a909be67536fd23496e4094163af1e9b` |
+| armv7-unknown-linux-musleabihf | `e9bf1fa15abba44b6eb014f575e863d0cdde6dda8127b281f822e27abc2beca5` |
+| SHA256SUMS (428 bytes) | `9a1c4b1bf9ca79ff65c9386471da4543e8ed992e02430154ea6bd086acc4d2e9` |
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release.
+- **Terminal-Bench:** the subset figures in ROADMAP (before 3/32, after
+  6/32) are a development measurement on the default local model, two
+  runs per task. They are not a release figure and not a benchmark
+  claim.
+- **Unattended runs:** that the new continue rule helps on any task
+  set other than the one measured.
+- **Fold savings:** no figure for the time saved per fold is published.
+  The correction narrows the v0.45.8 claim and makes no new one.
+- **The queued test:** it still needs :8080 free. Until it is fixed,
+  gates run with the local server stopped.
+- **Assets:** no dogfood or soak of the published v0.46.0 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
