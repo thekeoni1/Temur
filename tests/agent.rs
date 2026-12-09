@@ -9914,8 +9914,10 @@ fn turn_end_save_is_skipped_after_an_interrupted_tool_batch() {
             Ok(msg(
                 // Two calls: the batch is the :2559 path only when a call
                 // is still pending when the token is set.
+                // The bash call creates `started` and then sleeps, so the
+                // token below is set while that call runs and t2 is pending.
                 vec![
-                    tool_use("t1", "bash", serde_json::json!({"command": "sleep 30"})),
+                    tool_use("t1", "bash", serde_json::json!({"command": ": > started; sleep 30"})),
                     tool_use("t2", "read", serde_json::json!({"filePath": "x.txt"})),
                 ],
                 StopReason::ToolUse,
@@ -9924,8 +9926,18 @@ fn turn_end_save_is_skipped_after_an_interrupted_tool_batch() {
     );
     session.set_persist_target(Some(persist_target(&path)));
     let token = session.cancel_token();
+    // Set the token only once the bash call has started, never on a fixed
+    // delay. A token set before the turn checks it after the response
+    // (a slow machine past a 100 ms sleep) ends the turn there instead,
+    // with no write after the prompt's: 1 entry, not 3 (CI run
+    // 47833035058). The deadline only bounds a hang if bash never starts.
+    let started = dir.path().join("started");
     let setter = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !started.exists() {
+            assert!(std::time::Instant::now() < deadline, "the bash call never started");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         token.set();
     });
     run_interrupted(&mut session, "go");
