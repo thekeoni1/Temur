@@ -1669,7 +1669,7 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   answers chat requests with HTTP 500; against a real server they are
   not measured.
 
-### Fixes after v0.46.0 (v0.46.1, unreleased)
+### Fixes after v0.46.0 (v0.46.1, 2026-12-09)
 
 - Done: `scripts/serve.sh` passes `--cache-ram 0` by default (the
   `CACHE_RAM` knob; `server` keeps llama.cpp's 8192 MiB default, `N`

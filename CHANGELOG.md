@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.46.1 - 2026-12-09
 
 - `scripts/serve.sh` now starts the local server with `--cache-ram 0`,
   which turns off llama.cpp's host prompt cache. The pinned llama.cpp
