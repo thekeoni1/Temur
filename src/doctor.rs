@@ -280,9 +280,12 @@ fn run_with_sandbox_probe(
         max_tokens_check(&mut r, &format!("profile \"{name}\" "), p)?;
     }
 
-    // The definitions the two probes below both send, built ONCE: the
-    // build enumerates every skill directory, and doing that twice per
-    // doctor run bought nothing.
+    // The definitions the checks below send, built once and shared so
+    // every probe sends the same set. Building them enumerates the skill
+    // directories (the `skill` tool rides only when one is installed,
+    // D22); `session_system_prompt` enumerates them again for its skills
+    // section each time it is called, so a doctor run enumerates more
+    // than once.
     let defs = session_tool_definitions(&cfg, &active);
 
     // Prompt floor (T41). The ACTIVE selection only, same reason as the
