@@ -1675,6 +1675,12 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   `CACHE_RAM` knob; `server` keeps llama.cpp's 8192 MiB default, `N`
   sets N MiB); `start` warns when it differs from a running server's,
   and `status` shows it.
+- Done: `turn_end_save_is_skipped_after_an_interrupted_tool_batch` no
+  longer fails at random (`6c26a08`, test-only). It set the cancel
+  token after a fixed 100 ms wait, so the cancel could arrive before
+  bash started; the bash call now creates a "started" file and the
+  token is set once it exists. Under load, 300 runs each: before 4/300
+  failed, after 0/300.
 
 ### Dogfood fixes from v0.45.8 (v0.46.0, 2026-12-09)
 

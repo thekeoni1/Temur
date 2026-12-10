@@ -19261,3 +19261,175 @@ strip ANSI codes and the \x0e/\x0f bytes.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.1 ship record
+
+2026-12-09. **Fixes after v0.46.0, shipped at tag `v0.46.1`.** A PATCH
+release: `scripts/serve.sh` turns off llama.cpp's host prompt cache by
+default, one test no longer fails at random, and one no longer fails
+when a local server answers on :8080. The range is
+`d6c358e..aea4e37`, 5 commits:
+
+- fixes: `d1e842f` (serve.sh `CACHE_RAM`), `6c26a08` (test), `2fe2cce`
+  (test)
+- the docs (`d7f06c4`) and the bump (`aea4e37`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 10 files changed, 128 insertions and 27
+deletions; under `src/` and `tests/`, 2 files, 26 insertions and 5
+deletions, all in `tests/`.
+
+- **No product code change:** no file under `src/` changed since
+  v0.46.0, so the shipped binary's code is v0.46.0's with a new version
+  string. The asset sizes are unchanged.
+- **`scripts/serve.sh`:** starts the server with `--cache-ram 0`.
+  `CACHE_RAM=server` restores llama.cpp's 8192 MiB default and
+  `CACHE_RAM=N` sets N MiB; `start` warns when a running server's size
+  differs, and `status` shows it.
+- **Tests:** `turn_end_save_is_skipped_after_an_interrupted_tool_batch`
+  waits for bash to start before cancelling (before 4/300 failed under
+  load, after 0/300). `windowed_config` names `http://127.0.0.1:0/v1`,
+  so the four tests that use it no longer reach :8080.
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1073 s (17m53s). Of the four tasks outside the nine,
+memo-docx, summary-pdf and pdf-section passed; resume-feedback (D22)
+failed.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192, `--reasoning off`.
+  `READBACK_BIN` was the gate build's tools test binary.
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256 (`25d3b023...`).
+- **D22:** it FAILED at v0.46.1 and PASSED at v0.46.0, one run each.
+  No `src/` file changed between the two, so the product code is the
+  same as v0.46.0's. The transcript shows a `glob`, a successful `read`
+  of `sample-resume.pdf`, then five `skill` calls naming skills that do
+  not exist (resume, feedback, listings, markdown, code), then the stop
+  after 5 consecutive failed batches. The grader's line: "read the pdf
+  but never cited it". The cause is not measured. It was not rerun.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 17 of 18 samples.
+
+### Cache-ram default
+
+Two separate facts, from two different servers:
+
+- **serve.sh's default reached a server.** At `aea4e37`, with
+  `CACHE_RAM` unset, `scripts/serve.sh start`, `status` and `stop`
+  all exited 0, and `status` printed:
+  `  cache-ram: --cache-ram 0 (host prompt cache off)`.
+  After `stop`, `pgrep -x llama-server` counted 0.
+- **The eval's own server ran with `--cache-ram 0`.** The eval does
+  not use serve.sh: it starts its own server in a `--network none` pod,
+  and gets the flag through `EVAL_SERVER_FLAGS`. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`. The eval does not exercise serve.sh's default.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.0 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,699,700 | 8.70 | 8,699,700 | 0 | 1,300,300 under |
+| x86_64 | 10,300,880 | 10.30 | 10,300,880 | 0 | 300,880 over |
+| aarch64 | 8,368,664 | 8.37 | 8,368,664 | 0 | 1,631,336 under |
+| armv7 | 8,055,728 | 8.06 | 8,055,728 | 0 | 1,944,272 under |
+
+The README gives exact sizes: 8,699,700 bytes on i686 and 10,300,880
+bytes on x86_64, equal to the gated assets. The i686 asset is 300,300
+bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0461/`. The test-result sums below
+strip ANSI codes, ESC ( B and the \x0e/\x0f bytes. `git rev-parse HEAD`
+was logged at the start of every gate and eval run.
+
+- **Local server stopped:** every gate ran with the local llama-server
+  stopped and nothing listening on 127.0.0.1:8080. Three cli tests still
+  send requests to :8080 when a server answers there
+  (`absent_max_tokens_parameter_starts_exactly_as_before`,
+  `existing_config_startup_is_unchanged` and
+  `model_save_persists_across_restart`, named in ROADMAP); against a
+  real server they are not measured.
+- **Bump:** `scripts/bump_version.sh 0.46.1` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and 6 README
+  pin lines. Nothing was reverted.
+- **release.sh at `aea4e37`:** in a pty, exited 0.
+  - check.sh ran on both paths, with "OK: 17 suites" and 54 test-result
+    lines summing to 3,521 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8699700 bytes, 300300
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - `scripts/metadata_drift.sh` matched all 4 profiles.
+  - `scripts/install_test.sh` passed 6/6 against file:// mirrors, with
+    no server.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256
+  `6770b0ca...`).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.1` points at `aea4e37`, tag object
+  `7bc322f6cb733accf32f2a9934393d4572f8fd6b`. The message is
+  `temur v0.46.1 - serve.sh host cache off by default`.
+- **Push:** `git push origin main v0.46.1` moved main
+  `d6c358e..aea4e37` and added the tag. The remote carries 65 tags.
+- **CI:** run 48464590460 on `aea4e37` passed in one attempt, with
+  both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.1`, release id
+  476135473.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.46.1 section body (409 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG is dated 2026-12-09 (local date). The
+  release was published 2026-12-10T03:34:54Z (UTC).
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.1`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `25d3b02319a39e82984c51a6b99f1e73b6239fb2229c9f6435df294a06f2fef9` |
+| x86_64-unknown-linux-musl | `8a9949290a62470dca3fc1b3ebdf2615d2702ef40dea8360cd87f031713372bd` |
+| aarch64-unknown-linux-musl | `7db6621b2151b5018210596142a7879552f8f0ff2df04bd36a5c6beb0deab69f` |
+| armv7-unknown-linux-musleabihf | `54a7da442c3bf9d1397b67ad7fdd85500e93a31ca8e66a7a792a7f6a7faa2264` |
+| SHA256SUMS (428 bytes) | `6770b0ca42c3c80f4e7a670120da1fe1a2628b557ee2024c6a235cc8de51fa16` |
+
+### Corrections
+
+- **Planning:** the kickoff assumed the eval talks to a serve.sh
+  server on :8080. It does not: `scripts/weak_model_eval.sh` starts its
+  own server in its own pod. Planning ruled a separate serve.sh
+  start/status/stop check, and the record states the two servers
+  separately (above).
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release.
+- **D22 variance:** one failed run against one passed run, with the
+  same product code, says nothing about the rate at which this task
+  fails, nor about the cause of the skill-name calls.
+- **Cache-ram:** that `--cache-ram 0` changes speed or scores. It was
+  adopted for memory on the 10 GB VM; no speed or score comparison was
+  run for this release.
+- **The three cli tests:** against a real server on :8080 they are not
+  measured. Until they are fixed, gates run with the local server
+  stopped.
+- **The flake fix:** 0/300 under load shows the failure did not occur
+  in 300 runs; it is not a proof that it cannot.
+- **Assets:** no dogfood or soak of the published v0.46.1 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
