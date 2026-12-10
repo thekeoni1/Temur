@@ -1669,6 +1669,26 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   answers chat requests with HTTP 500; against a real server they are
   not measured.
 
+### Queued from the v0.46.1 eval (2026-12-10)
+
+- **Qwen3.5-4B guessed skill names when no skills were installed.**
+  In the v0.46.1 eval run of D22 (resume-feedback), Qwen3.5-4B globbed,
+  read `sample-resume.pdf`, then called `skill` five times with made-up
+  names (resume, feedback, listings, markdown, code). Each failed with
+  "skill '<name>' not found in any skill directory"
+  (`src/tools/skill.rs:181`), and the session stopped with "every tool
+  call failed in 5 consecutive batches". The v0.46.0 run of the same
+  task passed, and no file under `src/` changed between v0.46.0 and
+  v0.46.1. No skills were installed in the eval container, so the system
+  prompt had no `<available_skills>` block
+  (`skills::system_prompt_section` returns nothing for an empty list),
+  but the `skill` tool is registered anyway and its description tells
+  the model to take a name from `<available_skills>`. The not-found
+  error names only the requested skill, not the installed ones. Not
+  known: how often this happens (one fail, one pass) or why the model
+  reached for `skill` at all. Candidate, not a plan: when no skills are
+  installed, the error (or the tool description) could say so.
+
 ### Fixes after v0.46.0 (v0.46.1, 2026-12-09)
 
 - Done: `scripts/serve.sh` passes `--cache-ram 0` by default (the
