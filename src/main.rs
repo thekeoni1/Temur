@@ -765,7 +765,7 @@ fn repl(
     session_cfg.unattended_nudge = cfg.unattended_nudge_enabled();
     session_cfg.system = Some(system);
     let registry =
-        Registry::standard_with_skills(skill_dirs).with_profile(current_prompt_profile);
+        Registry::for_session(skill_dirs, &installed_skills).with_profile(current_prompt_profile);
     let mut session = match seed {
         Some(seed) => Session::resume(provider, registry, session_cfg, seed),
         None => Session::new(provider, registry, session_cfg),

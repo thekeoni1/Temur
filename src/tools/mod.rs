@@ -887,10 +887,29 @@ impl Registry {
     /// The standard set plus the `skill` tool, which loads instruction files
     /// from the given resolved skill directories. Registered last so the
     /// stable prompt-cache prefix (standard tools) is unaffected.
+    ///
+    /// This builder registers the tool whatever the directories hold. A
+    /// session is built with [`Registry::for_session`], which applies the
+    /// installed-skills rule.
     pub fn standard_with_skills(skill_dirs: Vec<PathBuf>) -> Self {
         let mut r = Self::standard();
         r.tools.push(Box::new(skill::SkillTool::new(skill_dirs)));
         r
+    }
+
+    /// The registry a session sends: the standard set, plus the `skill`
+    /// tool (last) if and only if at least one skill is installed.
+    /// `installed` is the enumeration of `skill_dirs` that also feeds
+    /// `skills::system_prompt_section`, so the tool and the
+    /// `<available_skills>` list it points at appear together or not at
+    /// all. With no skills, a `skill` tool only invites calls with made-up
+    /// names (D22).
+    pub fn for_session(skill_dirs: Vec<PathBuf>, installed: &[crate::skills::SkillInfo]) -> Self {
+        if installed.is_empty() {
+            Self::standard()
+        } else {
+            Self::standard_with_skills(skill_dirs)
+        }
     }
 
     /// Tool definitions in deterministic (registration) order — stable order

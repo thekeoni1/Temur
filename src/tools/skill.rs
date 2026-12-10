@@ -133,10 +133,12 @@ impl Tool for SkillTool {
                     "description": "The name of the skill to load (its directory name), exactly as listed in <available_skills>."
                 },
                 // T34 interop (2026-08-17/18): this was `["string", "number"]`,
-                // and that union type broke real servers. SkillTool is
+                // and that union type broke real servers. SkillTool was then
                 // registered unconditionally (mod.rs `standard_with_skills`,
                 // sole call site main.rs), so the union rode in EVERY tools
-                // array temur sends. llama.cpp renders chat templates on every
+                // array temur sent. Since D22 it is registered only when at
+                // least one skill is installed (mod.rs `for_session`), but
+                // then it rides in every request of that session. llama.cpp renders chat templates on every
                 // request when no specialized handler matches, and the shipped
                 // Hermes-2-Pro template's `json_to_python_type()` macro opens
                 // with a dict lookup keyed on the schema's "type"; a list key

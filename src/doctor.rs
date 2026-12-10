@@ -471,9 +471,10 @@ fn max_tokens_check(
 /// decides which description set goes on the wire and therefore what the
 /// server has to render.
 ///
-/// Skill directories affect only what the `skill` tool can later LOAD, not
-/// its schema, so a machine with no skills installed still probes with the
-/// same definitions as one that has them.
+/// The `skill` tool rides only when at least one skill is installed, by the
+/// same rule as startup ([`crate::tools::Registry::for_session`] over the
+/// same enumeration), so a machine with no skills installed probes without
+/// it, as its sessions run without it.
 fn session_tool_definitions(
     cfg: &Config,
     p: &crate::config::ResolvedProfile,
@@ -486,7 +487,8 @@ fn session_tool_definitions(
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let skill_dirs =
         crate::skills::skill_dirs(skill_override.as_deref(), &cwd, home.as_deref());
-    crate::tools::Registry::standard_with_skills(skill_dirs)
+    let installed = crate::skills::enumerate(&skill_dirs);
+    crate::tools::Registry::for_session(skill_dirs, &installed)
         .with_profile(p.prompt_profile)
         .definitions()
 }
@@ -1845,6 +1847,25 @@ mod tests {
         )
     }
 
+    /// A skills directory holding one skill. The `skill` tool is registered
+    /// only when a skill is installed (D22), so a test that checks the
+    /// probes carry it installs one here instead of relying on the machine.
+    fn one_skill_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("demo");
+        std::fs::create_dir_all(&s).unwrap();
+        std::fs::write(s.join("SKILL.md"), "---\nname: demo\ndescription: d\n---\n# Demo\n")
+            .unwrap();
+        d
+    }
+
+    /// `config` with its `skills_dir` set to `dir`.
+    fn with_skills_dir(config: &str, dir: &Path) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(config).unwrap();
+        v["skills_dir"] = serde_json::Value::String(dir.display().to_string());
+        v.to_string()
+    }
+
     #[test]
     fn model_check_pass_when_served() {
         let base = canned_server(r#"{"data":[{"id":"served-a"},{"id":"served-b"}]}"#);
@@ -2725,9 +2746,9 @@ mod tests {
         assert!(!out.contains("renders temur's tool definitions"), "{out}");
     }
 
-    /// T34: what goes out is what a session would send. Ties P1 to P2: the
-    /// `skill` tool rides every request, and its "section" type is the
-    /// schema that made a shipped template throw.
+    /// T34: what goes out is what a session would send. Ties P1 to P2: with
+    /// a skill installed the `skill` tool rides every request, and its
+    /// "section" type is the schema that made a shipped template throw.
     #[test]
     fn tools_drop_probe_sends_the_real_registry_schemas() {
         let (base, posts) = canned_server_with_completions_ex(
@@ -2736,7 +2757,9 @@ mod tests {
             "HTTP/1.1 200 OK",
             USAGE_31,
         );
-        let (healthy, out) = doctor_over(&keyless_config(&base, "m"), false);
+        let skills = one_skill_dir();
+        let (healthy, out) =
+            doctor_over(&with_skills_dir(&keyless_config(&base, "m"), skills.path()), false);
         assert!(healthy, "{out}");
         let bodies = posts.lock().unwrap().clone();
         // T41 put a THIRD POST on the wire (the prompt-floor probe), and
@@ -2759,7 +2782,7 @@ mod tests {
         let skill = tools
             .iter()
             .find(|t| t["function"]["name"] == "skill")
-            .expect("the skill tool is registered unconditionally");
+            .expect("the skill tool is registered when a skill is installed");
         assert_eq!(
             skill["function"]["parameters"]["properties"]["section"]["type"],
             "string",
@@ -2832,7 +2855,9 @@ mod tests {
     #[test]
     fn tools_drop_probe_announces_what_it_is_about_to_send() {
         let base = canned_server_with_completions(LLAMA_MODELS, USAGE_10, USAGE_31);
-        let (_healthy, out) = doctor_over(&keyless_config(&base, "m"), false);
+        let skills = one_skill_dir();
+        let (_healthy, out) =
+            doctor_over(&with_skills_dir(&keyless_config(&base, "m"), skills.path()), false);
         let expected = crate::tools::Registry::standard_with_skills(vec![]).definitions();
         assert!(
             out.contains(&format!(
@@ -2886,7 +2911,11 @@ mod tests {
             "HTTP/1.1 200 OK",
             USAGE_3900,
         );
-        let (healthy, out) = doctor_over(&windowed_keyless(&base, 10000, None), false);
+        let skills = one_skill_dir();
+        let (healthy, out) = doctor_over(
+            &with_skills_dir(&windowed_keyless(&base, 10000, None), skills.path()),
+            false,
+        );
         assert!(healthy, "{out}");
         let bodies = posts.lock().unwrap().clone();
         let floor = bodies
@@ -2935,7 +2964,19 @@ mod tests {
 
     #[test]
     fn tool_call_probe_passes_on_a_call_through_the_interface() {
-        let (healthy, out, base, bodies) = doctor_with_stream(Some(SSE_NATIVE));
+        // `doctor_with_stream` inlined, with one skill installed so the
+        // tools compared below include the `skill` tool (D22).
+        let (base, posts) = canned_server_with_stream(
+            LLAMA_MODELS,
+            USAGE_10,
+            "HTTP/1.1 200 OK",
+            USAGE_31,
+            Some(("HTTP/1.1 200 OK", SSE_NATIVE)),
+        );
+        let skills = one_skill_dir();
+        let (healthy, out) =
+            doctor_over(&with_skills_dir(&keyless_config(&base, "m"), skills.path()), false);
+        let bodies = posts.lock().unwrap().clone();
         assert!(healthy, "{out}");
         assert!(
             out.contains(&format!(

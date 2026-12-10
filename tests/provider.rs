@@ -969,9 +969,18 @@ fn one_shot_post_server(
     (format!("http://127.0.0.1:{port}/v1"), handle)
 }
 
-/// The definitions a real session sends, exactly as doctor builds them.
+/// The definitions a real session sends, exactly as doctor builds them,
+/// for a machine with one skill installed (the `skill` tool is registered
+/// only then, D22).
 fn session_defs() -> Vec<temur::provider::ToolDef> {
-    temur::tools::Registry::standard_with_skills(vec![]).definitions()
+    let dir = tempfile::tempdir().unwrap();
+    let skill_dir = dir.path().join("demo");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(skill_dir.join("SKILL.md"), "---\nname: demo\ndescription: d\n---\n# Demo\n")
+        .unwrap();
+    let dirs = vec![dir.path().to_path_buf()];
+    let installed = temur::skills::enumerate(&dirs);
+    temur::tools::Registry::for_session(dirs, &installed).definitions()
 }
 
 #[test]
@@ -1006,7 +1015,7 @@ fn tools_drop_probe_body_differs_only_by_the_tools_array() {
     let skill = tools
         .iter()
         .find(|t| t["function"]["name"] == "skill")
-        .expect("skill tool is registered unconditionally");
+        .expect("skill tool is registered when a skill is installed");
     assert_eq!(skill["function"]["parameters"]["properties"]["section"]["type"], "string");
 }
 

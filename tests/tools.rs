@@ -120,9 +120,10 @@ fn no_tool_schema_declares_a_union_type() {
             _ => {}
         }
     }
+    // One skill installed: the `skill` tool is registered only then (D22).
+    let skills = one_skill_dir();
     for profile in [PromptProfile::Full, PromptProfile::Compact] {
-        let reg = Registry::standard_with_skills(vec![std::path::PathBuf::from("/nonexistent")])
-            .with_profile(profile);
+        let reg = session_registry(skills.path()).with_profile(profile);
         let defs = reg.definitions();
         // The tool this pin exists for must actually be in the set walked.
         assert!(defs.iter().any(|d| d.name == "skill"), "skill tool missing");
@@ -199,10 +200,6 @@ fn every_array_schema_declares_its_items() {
 /// end to end in tests/skills.rs.)
 #[test]
 fn skill_section_schema_is_a_string_and_the_execute_path_still_takes_numbers() {
-    let defs = Registry::standard_with_skills(vec![]).definitions();
-    let skill = defs.iter().find(|d| d.name == "skill").unwrap();
-    assert_eq!(skill.input_schema["properties"]["section"]["type"], "string");
-
     let dir = tempfile::tempdir().unwrap();
     let skill_dir = dir.path().join("demo");
     std::fs::create_dir_all(&skill_dir).unwrap();
@@ -211,6 +208,10 @@ fn skill_section_schema_is_a_string_and_the_execute_path_still_takes_numbers() {
         "---\nname: demo\ndescription: d\n---\n# Top\nintro\n## Setup\nsetup body\n",
     )
     .unwrap();
+    let defs = session_registry(dir.path()).definitions();
+    let skill = defs.iter().find(|d| d.name == "skill").unwrap();
+    assert_eq!(skill.input_schema["properties"]["section"]["type"], "string");
+
     let reg = Registry::standard_with_skills(vec![dir.path().to_path_buf()]);
     let mut ctx = ctx_in(dir.path());
     let as_number = reg
@@ -6381,4 +6382,60 @@ fn a_symlink_loop_is_refused_with_its_reason() {
     let err = run(&reg, &mut ctx, "write", json!({"filePath": a.to_str().unwrap(), "content": "x"})).unwrap_err().to_string();
     assert!(err.starts_with(&format!("{} is a symbolic link write cannot follow (", a.display())), "{err}");
     assert!(err.ends_with("); nothing was written."), "{err}");
+}
+
+/// A skills directory holding one skill named `demo`.
+fn one_skill_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let skill_dir = dir.path().join("demo");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(skill_dir.join("SKILL.md"), "---\nname: demo\ndescription: d\n---\n# Demo\n")
+        .unwrap();
+    dir
+}
+
+/// The registry a session over `skill_dir` gets, built as startup builds
+/// it: from the enumeration that also feeds the system prompt's skills list.
+fn session_registry(skill_dir: &std::path::Path) -> Registry {
+    let dirs = vec![skill_dir.to_path_buf()];
+    let installed = temur::skills::enumerate(&dirs);
+    Registry::for_session(dirs, &installed)
+}
+
+/// D22: with no skill installed the `skill` tool is not registered. Its
+/// description points at an `<available_skills>` list the system prompt
+/// leaves out in that case, and a weak model then guesses names.
+#[test]
+fn no_skill_installed_means_no_skill_tool() {
+    let empty = tempfile::tempdir().unwrap();
+    for dirs in [vec![], vec![empty.path().to_path_buf()], vec![std::path::PathBuf::from("/nonexistent")]] {
+        let installed = temur::skills::enumerate(&dirs);
+        assert!(installed.is_empty());
+        for profile in [PromptProfile::Full, PromptProfile::Compact] {
+            let defs = Registry::for_session(dirs.clone(), &installed)
+                .with_profile(profile)
+                .definitions();
+            assert!(!defs.iter().any(|d| d.name == "skill"), "{dirs:?}");
+            let standard: Vec<String> =
+                Registry::standard().definitions().into_iter().map(|d| d.name).collect();
+            let got: Vec<String> = defs.into_iter().map(|d| d.name).collect();
+            assert_eq!(got, standard, "exactly the standard set, in order");
+        }
+    }
+}
+
+/// D22: with at least one skill installed the `skill` tool is registered,
+/// and LAST, so the standard tools keep their prompt-cache prefix.
+#[test]
+fn one_skill_installed_means_the_skill_tool_rides_last() {
+    let skills = one_skill_dir();
+    for profile in [PromptProfile::Full, PromptProfile::Compact] {
+        let defs = session_registry(skills.path()).with_profile(profile).definitions();
+        assert_eq!(defs.last().map(|d| d.name.as_str()), Some("skill"));
+        assert_eq!(defs.iter().filter(|d| d.name == "skill").count(), 1);
+        let standard: Vec<String> =
+            Registry::standard().definitions().into_iter().map(|d| d.name).collect();
+        let head: Vec<String> = defs[..defs.len() - 1].iter().map(|d| d.name.clone()).collect();
+        assert_eq!(head, standard, "the standard set first, unchanged");
+    }
 }
