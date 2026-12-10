@@ -1688,6 +1688,7 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   known: how often this happens (one fail, one pass) or why the model
   reached for `skill` at all. Candidate, not a plan: when no skills are
   installed, the error (or the tool description) could say so.
+  Done in v0.46.2 (see Fixes after v0.46.1).
 - **Asked for resume feedback, the model overwrote the resume.** In the
   skill-gate GPU measurement of D22 (task 10, "can you read my resume
   and give me feedback?"), arm A run 16 (v0.46.1) globbed, read
@@ -1713,6 +1714,15 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   reviewed should be refused or warned about. Candidate, not a plan:
   `write` over an existing document could go to a new path by default
   and leave the original where the user put it.
+
+### Fixes after v0.46.1 (v0.46.2, 2026-12-10)
+
+- Done: the `skill` tool is registered only when at least one skill is
+  installed (`a27f557`), so a session with no skills no longer offers
+  the model a tool that points at an `<available_skills>` block it never
+  sees. GPU, Qwen3.5-4B, task 10, 40 runs each: runs that called
+  `skill` 4/40 before, 0/40 after; runs stopped by the failed-batch
+  rule 2/40 before, 0/40 after (skill-gate report).
 
 ### Fixes after v0.46.0 (v0.46.1, 2026-12-09)
 

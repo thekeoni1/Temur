@@ -34,8 +34,8 @@ and [docs/COMPARISON.md](docs/COMPARISON.md).
   order of 90 MB. temur's release binary has no interpreter and no
   shared libraries, so it loads on old x86 machines, armv7 industrial
   controllers, OpenWrt-class devices, `FROM scratch` containers, and
-  rescue/initramfs environments. The v0.46.1 binaries measure
-  8,699,700 bytes on i686 and 10,300,880 bytes on x86_64: the PDF,
+  rescue/initramfs environments. The v0.46.2 binaries measure
+  8,700,340 bytes on i686 and 10,301,712 bytes on x86_64: the PDF,
   spreadsheet and document parsers are compiled in, the price of
   reading documents with nothing installed.
 - Offline is a first-class mode. The OpenAI-compatible provider runs

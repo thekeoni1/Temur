@@ -2,6 +2,12 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.2 - 2026-12-10
+
+- When no skills are installed, temur no longer offers the model the
+  `skill` tool. Before, a small local model could call it with made-up
+  skill names until the turn stopped.
+
 ## v0.46.1 - 2026-12-09
 
 - `scripts/serve.sh` now starts the local server with `--cache-ram 0`,
