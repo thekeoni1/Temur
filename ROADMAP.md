@@ -1688,6 +1688,31 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   known: how often this happens (one fail, one pass) or why the model
   reached for `skill` at all. Candidate, not a plan: when no skills are
   installed, the error (or the tool description) could say so.
+- **Asked for resume feedback, the model overwrote the resume.** In the
+  skill-gate GPU measurement of D22 (task 10, "can you read my resume
+  and give me feedback?"), arm A run 16 (v0.46.1) globbed, read
+  `sample-resume.pdf`, called `edit` on it and got "temur cannot edit
+  documents in place; read shows their text; write replaces the whole
+  document..." (`src/tools/edit/mod.rs:96`), then called `write` on
+  `/work/sample-resume.pdf`. Arm B run 34 (the fix) did the same with a
+  `pdftotext` call between the failed `edit` and the `write`. Either way
+  the model's rewrite took the resume's place: 1 of 40 runs in each arm,
+  0 of 20 in the CPU d22-measure run. The original was not lost: both
+  runs left it byte for byte as `sample-resume.previous.pdf`
+  (`src/tools/write.rs:181-193`), and the write result named that path
+  (`src/tools/write.rs:261`). Neither reply said where the original
+  went, and A run 16's reply gave feedback without saying the file had
+  changed at all (B run 34's began "I've updated your resume"). The
+  eval runs temur with `--allow-mutations`
+  (`scripts/weak_model_eval.sh:472`), so no person was asked before the
+  write. The read-first check
+  (`src/tools/write.rs:67`) did not stop it because the file had been
+  read earlier in the same session. Not known: what an interactive user
+  would see (the approval question should appear; not measured here),
+  and whether a write over a document the user only asked to have
+  reviewed should be refused or warned about. Candidate, not a plan:
+  `write` over an existing document could go to a new path by default
+  and leave the original where the user put it.
 
 ### Fixes after v0.46.0 (v0.46.1, 2026-12-09)
 
