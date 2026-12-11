@@ -93,7 +93,7 @@ impl Tool for EditTool {
             .is_some_and(crate::tools::office::writes_as_document);
         if is_document {
             return Err(ToolError::failed(format!(
-                "{}: temur cannot edit documents in place; read shows their text; write replaces the whole document with one built from your content",
+                "{}: temur cannot edit documents in place; read shows their text; write builds a new document from your content and saves it beside this one, which stays unchanged",
                 path.display()
             )));
         }

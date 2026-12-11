@@ -290,13 +290,20 @@ pub struct ToolCtx {
     /// T65 P1 (review finding 1, Ruling T65-4): per canonical path, the file
     /// as temur's last successful document write left it. It answers one
     /// question, [`ToolCtx::is_own_document_write`]: are the bytes on disk
-    /// temur's own output, or a version somebody else wrote? A document
-    /// moves aside to its `.previous` copy only for the second, so the copy
-    /// holds the last version temur did not write itself and a session of
-    /// iterating on a document cannot rotate the user's original away.
+    /// temur's own output, or a version somebody else wrote? temur writes
+    /// over only the first; for the second the write goes to a new path
+    /// beside the document and the document stays as it is (overwrite-p1,
+    /// [`ToolCtx::document_write_target`]), so a session of iterating on a
+    /// document never touches the user's original.
     /// Starts empty, like `read_paths`, and for the same reason: after
     /// `--continue` nothing on disk is known to be temur's.
     own_document_writes: std::collections::HashMap<PathBuf, DocumentStamp>,
+    /// overwrite-p1 (option a): per canonical requested path, the new path
+    /// a document write over somebody else's document was saved to
+    /// ([`ToolCtx::document_write_target`]), so a later write in the session
+    /// to the same requested path lands on the same new file. Starts empty,
+    /// like `own_document_writes`, and for the same reason.
+    document_redirects: std::collections::HashMap<PathBuf, PathBuf>,
     /// v047 write guard: canonical paths of existing `.xlsx` workbooks whose
     /// first write or spreadsheet call this session refused with a pointer
     /// to edit. The next such call to the same path proceeds. Lives here
@@ -346,6 +353,7 @@ impl ToolCtx {
             read_paths: std::collections::HashSet::new(),
             last_reads: std::collections::HashMap::new(),
             own_document_writes: std::collections::HashMap::new(),
+            document_redirects: std::collections::HashMap::new(),
             xlsx_replace_refused: std::collections::HashSet::new(),
             created_workbooks: std::collections::HashSet::new(),
             shown: std::collections::HashMap::new(),
@@ -407,7 +415,8 @@ impl ToolCtx {
     /// one whose length or modification time has changed since (a save from
     /// Excel or Word is the case that matters), and for one with no
     /// modification time at all, where nothing would show that it had
-    /// changed. Those all move aside as they did before T65 P1.
+    /// changed. Those are all left as they are, and the write goes beside
+    /// them ([`ToolCtx::document_write_target`]).
     pub fn is_own_document_write(&self, path: &std::path::Path) -> bool {
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let Some(stamp) = self.own_document_writes.get(&canon) else {
@@ -416,6 +425,42 @@ impl ToolCtx {
         stamp.mtime.is_some()
             && std::fs::metadata(&canon)
                 .is_ok_and(|m| m.len() == stamp.len && m.modified().ok() == stamp.mtime)
+    }
+
+    /// overwrite-p1 (option a): where a document write to the existing
+    /// document `path` goes. `None` when `path` is temur's own last write
+    /// of it in this session, which is replaced directly (T65 P1).
+    /// Otherwise the file at `path` is left alone and the write goes to a
+    /// new path beside it: the one an earlier write to `path` in this
+    /// session went to, if that file is still temur's own or is gone;
+    /// else the first of `<stem>.edited.<ext>`, `<stem>.edited-2.<ext>`,
+    /// ... that nothing occupies (a dangling link occupies its name) or
+    /// that is temur's own write. The new path is guard-checked here.
+    pub fn document_write_target(&mut self, path: &std::path::Path) -> Result<Option<PathBuf>, ToolError> {
+        if self.is_own_document_write(path) {
+            return Ok(None);
+        }
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let free = |p: &std::path::Path| std::fs::symlink_metadata(p).is_err();
+        if let Some(earlier) = self.document_redirects.get(&canon) {
+            if free(earlier) || self.is_own_document_write(earlier) {
+                let earlier = earlier.clone();
+                self.guard.check(&earlier)?;
+                return Ok(Some(earlier));
+            }
+        }
+        for n in 1u32..=999 {
+            let candidate = office::edited_copy_path(path, n);
+            if free(&candidate) || self.is_own_document_write(&candidate) {
+                self.guard.check(&candidate)?;
+                self.document_redirects.insert(canon, candidate.clone());
+                return Ok(Some(candidate));
+            }
+        }
+        Err(ToolError::failed(format!(
+            "Nothing was written: {} is an existing document, and every name for a new copy beside it is taken; write to a new path instead.",
+            path.display()
+        )))
     }
 
     /// v047 write guard, for write on a `.xlsx` path and for spreadsheet:
@@ -434,7 +479,7 @@ impl ToolCtx {
         }
         self.xlsx_replace_refused.insert(canon);
         Err(ToolError::failed(format!(
-            "Nothing was written: {shown} is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."
+            "Nothing was written: {shown} is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."
         )))
     }
 

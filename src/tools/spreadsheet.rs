@@ -255,40 +255,43 @@ impl Tool for SpreadsheetTool {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ToolError::failed(e.to_string()))?;
         }
-        // T64 P0a, as sharpened by T65 P1: the existing workbook moves
-        // aside first, as in write, UNLESS it is temur's own last write of
-        // that path in this session, which temur replaces directly. Both
-        // tools stamp the same map, so a write and a spreadsheet call on
-        // one path are one lineage and the copy keeps the workbook temur
-        // did not write itself.
-        let own = existed && ctx.is_own_document_write(&path);
-        let previous = if existed && !own {
-            let prev = office::previous_copy_path(&path);
-            ctx.guard.check(&prev)?;
-            office::move_aside(&path, &prev)?;
-            Some(prev)
+        // overwrite-p1 (option a), as in write: an existing workbook that is
+        // not temur's own last write of that path is left untouched and the
+        // new one is saved beside it; temur's own is replaced directly (T65
+        // P1). Both tools stamp the same maps, so a write and a spreadsheet
+        // call on one path are one lineage and land on the same new file.
+        let redirect = if existed {
+            ctx.document_write_target(&path)?
         } else {
             None
         };
-        if let Err(e) = office::write_workbook(&path, &sheets, &charts) {
-            // T65 P1: nothing moved aside, and what is on disk is temur's
-            // own, so the retry replaces it directly. (This writer builds
-            // in memory and saves last, so the file is usually untouched.)
+        let target = redirect.clone().unwrap_or_else(|| path.clone());
+        let target_existed = if redirect.is_some() { target.exists() } else { existed };
+        let own = target_existed && ctx.is_own_document_write(&target);
+        if let Err(e) = office::write_workbook(&target, &sheets, &charts) {
+            // T65 P1: what is on disk is temur's own, so the retry replaces
+            // it directly. (This writer builds in memory and saves last, so
+            // the file is usually untouched.)
             if own {
-                ctx.record_document_write(&path);
+                ctx.record_document_write(&target);
             }
-            return Err(match &previous {
-                Some(prev) => office::put_back(&path, prev, e),
+            return Err(match &redirect {
+                Some(_) => {
+                    if !target_existed {
+                        let _ = std::fs::remove_file(&target);
+                    }
+                    ToolError::failed(format!("{e}; {} was NOT changed", path.display()))
+                }
                 None => e,
             });
         }
-        ctx.record_read(&path);
-        ctx.record_document_write(&path);
-        if !existed {
-            ctx.record_created_workbook(&path);
+        ctx.record_read(&target);
+        ctx.record_document_write(&target);
+        if !target_existed {
+            ctx.record_created_workbook(&target);
         }
 
-        let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
         let sheet_count = sheets.len();
         let chart_count = charts.len();
         let counts = format!(
@@ -296,29 +299,16 @@ impl Tool for SpreadsheetTool {
             if sheet_count == 1 { "" } else { "s" },
             if chart_count == 1 { "" } else { "s" }
         );
-        let output = if let Some(prev) = &previous {
-            format!(
-                "Replaced {} {counts}; the previous document is at {}",
-                path.display(),
-                prev.display()
-            )
+        let output = if redirect.is_some() {
+            super::write::saved_beside(&path, &target, &counts)
         } else if own {
-            // T65 P1: the copy still holds the user's workbook unless the
-            // user deleted it, and temur's own writes never recreate it.
-            let prev = office::previous_copy_path(&path);
-            if prev.exists() {
-                format!(
-                    "Replaced {} {counts}; the original is still at {}",
-                    path.display(),
-                    prev.display()
-                )
-            } else {
-                format!("Replaced {} {counts}", path.display())
-            }
+            format!("Replaced {} {counts}", target.display())
         } else {
             format!("Created {} {counts}", path.display())
         };
-        Ok(ToolOutput { title: p.file_path, output })
+        // The transcript line names the file actually written.
+        let title = if redirect.is_some() { target.display().to_string() } else { p.file_path };
+        Ok(ToolOutput { title, output })
     }
 }
 

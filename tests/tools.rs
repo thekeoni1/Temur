@@ -3583,18 +3583,18 @@ fn xlsx_writing_keeps_the_write_tools_own_rules() {
         .to_string();
     assert!(err.contains("has not been read in this session"), "{err}");
 
-    // And an overwrite keeps the previous workbook beside it (T64 P0a),
-    // which since T65 P1 is the rule for a document this session did not
-    // write itself: the fresh session, once it has read the file, is that
-    // shape. The session that wrote the workbook replaces its own output.
+    // And a write over a workbook this session did not write leaves it and
+    // saves beside it (overwrite-p1, option a): the fresh session, once it
+    // has read the file, is that shape. The session that wrote the workbook
+    // replaces its own output.
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
     // v047 write guard: the first write over the existing workbook is
     // refused once; the next proceeds as before.
     let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap_err().to_string();
-    assert!(err.ends_with(" is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."), "{err}");
+    assert!(err.ends_with(" is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."), "{err}");
     let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap();
-    assert!(out.output.starts_with("Replaced "), "{}", out.output);
-    assert!(out.output.contains("the previous document is at"), "{}", out.output);
+    assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, "), "{}", out.output);
+    assert!(dir.path().join("rules.edited.xlsx").exists());
 }
 
 #[test]
@@ -4604,7 +4604,8 @@ fn an_edit_with_nothing_to_change_says_to_continue() {
 
 // --------------------------------------------------------- T64 P0a
 // F9 and F10: edit says why it cannot change a file, and a write over an
-// existing document keeps the previous one beside it.
+// existing document leaves it and saves beside it (overwrite-p1, which
+// replaced T64 P0a's move-aside).
 
 #[test]
 fn edit_names_the_real_reason_it_cannot_read_a_file() {
@@ -4666,7 +4667,7 @@ fn edit_on_a_document_says_what_temur_can_do_instead() {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("temur cannot edit documents in place; read shows their text; write replaces the whole document with one built from your content"),
+            err.contains("temur cannot edit documents in place; read shows their text; write builds a new document from your content and saves it beside this one, which stays unchanged"),
             "{err}"
         );
         assert_eq!(std::fs::read(p).unwrap(), before, "{}", p.display());
@@ -4679,79 +4680,183 @@ fn edit_on_a_document_says_what_temur_can_do_instead() {
     assert!(err.contains("has not been read in this session"), "{err}");
 }
 
+/// overwrite-p1 (option a): the result text of a document write that left
+/// `original` alone and saved the content to `new`.
+fn saved_beside(original: &std::path::Path, new: &std::path::Path, counts: &str) -> String {
+    format!(
+        "{} was NOT changed. Your content was saved as a new file, {} {counts}. Tell the user the new version is at {} and the original is unchanged at {}.",
+        original.display(),
+        new.display(),
+        new.display(),
+        original.display()
+    )
+}
+
+fn dir_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn a_write_over_a_document_keeps_the_previous_one_beside_it() {
+fn a_write_over_a_document_leaves_the_original_and_saves_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
-    for (name, previous, v1, v2, v3) in [
-        ("book.xlsx", "book.previous.xlsx", "a,1\n", "b,2\n", "c,3\n"),
-        ("notes.docx", "notes.previous.docx", "# One\n", "# Two\n", "# Three\n"),
-        ("report.pdf", "report.previous.pdf", "one\n", "two\n", "three\n"),
+    for (name, edited, v1, v2, v3) in [
+        ("book.xlsx", "book.edited.xlsx", "a,1\n", "b,2\n", "c,3\n"),
+        ("notes.docx", "notes.edited.docx", "# One\n", "# Two\n", "# Three\n"),
+        ("report.pdf", "report.edited.pdf", "one\n", "two\n", "three\n"),
     ] {
         let p = dir.path().join(name);
         let fp = p.to_str().unwrap();
-        let prev = dir.path().join(previous);
+        let new = dir.path().join(edited);
 
-        // A new document moves nothing aside.
+        // A new document goes to the path asked for.
         let out = run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": v1})).unwrap();
         assert!(out.output.starts_with("Created "), "{}", out.output);
-        assert!(!prev.exists(), "{name}");
+        assert!(!new.exists(), "{name}");
         let first = std::fs::read(&p).unwrap();
 
         // Read-first still governs a document in a fresh session, and a
-        // refused write moves nothing.
+        // refused write writes nothing anywhere.
         let mut fresh = ctx_in(dir.path());
         let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v2}))
             .unwrap_err()
             .to_string();
         assert!(err.contains("has not been read in this session"), "{err}");
-        assert!(!prev.exists(), "{name}");
-        assert_eq!(std::fs::read(&p).unwrap(), first, "{name}");
+        assert!(!new.exists(), "{name}");
 
-        // A read through office::extract arms the write, and the write keeps
-        // the old bytes under the .previous name, byte-identical.
         run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
         // v047 write guard: a workbook's first write is refused once and
-        // moves nothing; a .docx or .pdf is not guarded.
+        // writes nothing; a .docx or .pdf is not guarded.
         if name.ends_with(".xlsx") {
             assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v2})).is_err());
-            assert!(!prev.exists(), "{name}");
-            assert_eq!(std::fs::read(&p).unwrap(), first, "{name}");
+            assert!(!new.exists(), "{name}");
         }
+        // The fresh session did not write this file, so it stays as it is,
+        // byte for byte, and the content goes to the new path.
         let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v2})).unwrap();
-        assert_eq!(std::fs::read(&prev).unwrap(), first, "{name}");
-        assert!(out.output.starts_with(&format!("Replaced {} (", p.display())), "{}", out.output);
-        assert!(
-            out.output.ends_with(&format!("; the previous document is at {}", prev.display())),
-            "{}",
-            out.output
-        );
+        assert_eq!(std::fs::read(&p).unwrap(), first, "{name}");
+        let n = std::fs::metadata(&new).unwrap().len();
+        assert_eq!(out.output, saved_beside(&p, &new, &format!("({n} bytes)")));
+        assert_eq!(out.title, new.display().to_string());
+        let second = std::fs::read(&new).unwrap();
+        assert_ne!(second, first, "{name}");
 
-        // T65 P1: the third write is over temur's own output, so nothing
-        // rotates: the copy still holds the version temur did not write,
-        // and the result line says the original is still there.
+        // A later write to the same requested path goes to the same new
+        // path, over temur's own copy, and still leaves the original.
         let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v3})).unwrap();
-        assert_eq!(std::fs::read(&prev).unwrap(), first, "{name}");
-        assert!(
-            out.output.ends_with(&format!("; the original is still at {}", prev.display())),
-            "{}",
-            out.output
-        );
+        assert_eq!(std::fs::read(&p).unwrap(), first, "{name}");
+        let n = std::fs::metadata(&new).unwrap().len();
+        assert_eq!(out.output, saved_beside(&p, &new, &format!("({n} bytes)")));
+        assert_ne!(std::fs::read(&new).unwrap(), second, "{name}");
     }
-    let mut names: Vec<String> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
     assert_eq!(
-        names,
-        ["book.previous.xlsx", "book.xlsx", "notes.docx", "notes.previous.docx", "report.pdf", "report.previous.pdf"]
+        dir_names(dir.path()),
+        ["book.edited.xlsx", "book.xlsx", "notes.docx", "notes.edited.docx", "report.edited.pdf", "report.pdf"]
     );
 }
 
+/// overwrite-p1 (option a): a name somebody else's file holds is skipped,
+/// and so is one a dangling link holds; the -N count goes on from 2.
 #[test]
-fn a_document_write_that_fails_puts_the_previous_document_back() {
+fn the_new_path_steps_past_names_that_are_not_temurs_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let p = dir.path().join("report.pdf");
+    std::fs::copy(office_fixture("synth-plain.pdf"), &p).unwrap();
+    let taken = dir.path().join("report.edited.pdf");
+    std::fs::write(&taken, "the user's own edited copy").unwrap();
+    let dangling = dir.path().join("report.edited-2.pdf");
+    std::os::unix::fs::symlink(dir.path().join("nowhere.pdf"), &dangling).unwrap();
+    let original = std::fs::read(&p).unwrap();
+
+    run(&reg, &mut ctx, "read", json!({"filePath": p.to_str().unwrap()})).unwrap();
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": p.to_str().unwrap(), "content": "new\n"})).unwrap();
+    let new = dir.path().join("report.edited-3.pdf");
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&p, &new, &format!("({n} bytes)")));
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert_eq!(std::fs::read(&taken).unwrap(), b"the user's own edited copy");
+    assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+    assert!(!dir.path().join("nowhere.pdf").exists());
+}
+
+/// overwrite-p1 (option a): the copy temur saved is the user's once they
+/// change it. The next write leaves it too and takes the next name.
+#[test]
+fn an_edited_copy_changed_outside_temur_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let p = dir.path().join("notes.docx");
+    std::fs::copy(office_fixture("synth.docx"), &p).unwrap();
+    let fp = p.to_str().unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": fp})).unwrap();
+    run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "# Two\n"})).unwrap();
+    let edited = dir.path().join("notes.edited.docx");
+    // A DIFFERENT length, so the stamp differs whatever the filesystem's
+    // mtime granularity is.
+    let outside = b"saved from Word, and a different length entirely".to_vec();
+    std::fs::write(&edited, &outside).unwrap();
+
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "# Three\n"})).unwrap();
+    let new = dir.path().join("notes.edited-2.docx");
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&p, &new, &format!("({n} bytes)")));
+    assert_eq!(std::fs::read(&edited).unwrap(), outside);
+}
+
+/// overwrite-p1 (option a): a document temur created in this session is
+/// its own, so a later write to that path replaces it directly (T65 P1)
+/// and makes no copy.
+#[test]
+fn a_document_temur_wrote_is_replaced_directly() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let p = dir.path().join("report.pdf");
+    let fp = p.to_str().unwrap();
+    run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "one\n"})).unwrap();
+    let first = std::fs::read(&p).unwrap();
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "two, and longer\n"})).unwrap();
+    let n = std::fs::metadata(&p).unwrap().len();
+    assert_eq!(out.output, format!("Replaced {} ({n} bytes)", p.display()));
+    assert_eq!(out.title, fp);
+    assert_ne!(std::fs::read(&p).unwrap(), first);
+    assert_eq!(dir_names(dir.path()), ["report.pdf"]);
+}
+
+/// overwrite-p1 (option a), CONTROL: temur's own last write is the only
+/// document it writes over. Anything else changed the file, so the file is
+/// the user's newest version and is left alone.
+#[test]
+fn a_document_changed_outside_temur_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let p = dir.path().join("notes.docx");
+    let fp = p.to_str().unwrap();
+    run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "# One\n"})).unwrap();
+    let outside = b"saved from Word, and a different length entirely".to_vec();
+    std::fs::write(&p, &outside).unwrap();
+
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "# Two\n"})).unwrap();
+    let new = dir.path().join("notes.edited.docx");
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&p, &new, &format!("({n} bytes)")));
+    assert_eq!(std::fs::read(&p).unwrap(), outside);
+}
+
+/// overwrite-p1 (option a): a write to a new copy that fails leaves the
+/// original as it was and no half-written copy beside it.
+#[test]
+fn a_document_write_that_fails_leaves_the_original_and_no_copy() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
@@ -4759,143 +4864,64 @@ fn a_document_write_that_fails_puts_the_previous_document_back() {
     let fp = p.to_str().unwrap();
     run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "a,1\n"})).unwrap();
     let before = std::fs::read(&p).unwrap();
-    // A stale copy from an earlier write. The move aside replaces it, so
-    // its absence afterwards proves the move happened before the writer
-    // failed; this is also the rollback's stated limit.
-    let prev = dir.path().join("wide.previous.xlsx");
-    std::fs::write(&prev, "stale").unwrap();
 
     // 16,385 fields: one past Excel's column limit, which the workbook
-    // writer refuses after the existing file has been moved aside.
+    // writer refuses.
     let too_wide = format!("{}\n", ",".repeat(16_384));
-    // T65 P1: move aside, and so put_back, is the path for a document that
-    // is NOT temur's own last write. A fresh session that has read the file
-    // is that shape, and is what a user meets after `--continue`.
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-    // v047 write guard: the first write is refused before anything moves.
+    // v047 write guard: the first write is refused before anything is written.
     assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "x,1\n"})).is_err());
-    assert_eq!(std::fs::read(&prev).unwrap(), b"stale");
     let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": too_wide}))
         .unwrap_err()
         .to_string();
     assert!(err.contains("more rows or columns than a worksheet can hold"), "{err}");
+    assert!(err.ends_with(&format!("; {} was NOT changed", p.display())), "{err}");
     assert_eq!(std::fs::read(&p).unwrap(), before);
-    assert!(!prev.exists());
+    assert_eq!(dir_names(dir.path()), ["wide.xlsx"]);
 }
 
-/// T65 P1 (2), CONTROL: temur's own last write is the only thing it
-/// writes over directly. Anything else changed the file, so the file is
-/// the user's newest version and moves aside as it always did.
+/// overwrite-p1 (option a): a failed write over temur's own copy leaves the
+/// original too, and the retry lands on the same copy.
 #[test]
-fn a_document_changed_outside_temur_moves_aside_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = Registry::standard();
-    let mut ctx = ctx_in(dir.path());
-    let p = dir.path().join("notes.docx");
-    let fp = p.to_str().unwrap();
-    let prev = dir.path().join("notes.previous.docx");
-
-    run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "# One\n"})).unwrap();
-    let original = std::fs::read(&p).unwrap();
-
-    let mut fresh = ctx_in(dir.path());
-    run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-    run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "# Two\n"})).unwrap();
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
-
-    // Somebody else saves over the document. A DIFFERENT length, so the
-    // stamp differs whatever the filesystem's mtime granularity is.
-    let outside = b"saved from Word, and a different length entirely".to_vec();
-    std::fs::write(&p, &outside).unwrap();
-
-    let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "# Three\n"})).unwrap();
-    assert_eq!(std::fs::read(&prev).unwrap(), outside);
-    assert!(
-        out.output.ends_with(&format!("; the previous document is at {}", prev.display())),
-        "{}",
-        out.output
-    );
-}
-
-/// T65 P1 (3): the copy is the user's to delete. temur's own writes never
-/// put it back, and the result line then has no tail at all.
-#[test]
-fn a_deleted_previous_copy_is_not_recreated() {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = Registry::standard();
-    let mut ctx = ctx_in(dir.path());
-    let p = dir.path().join("report.pdf");
-    let fp = p.to_str().unwrap();
-    let prev = dir.path().join("report.previous.pdf");
-
-    run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "one\n"})).unwrap();
-    let mut fresh = ctx_in(dir.path());
-    run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-    run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "two\n"})).unwrap();
-    assert!(prev.exists());
-    std::fs::remove_file(&prev).unwrap();
-
-    let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "three\n"})).unwrap();
-    assert!(!prev.exists());
-    let n = std::fs::metadata(&p).unwrap().len();
-    assert_eq!(out.output, format!("Replaced {} ({n} bytes)", p.display()));
-}
-
-/// T65 P1 (5): a failed write over temur's own output rotates nothing, so
-/// the user's document is still beside it and the retry lands directly on
-/// whatever the failed writer left.
-#[test]
-fn a_failed_write_over_temurs_own_document_keeps_the_original() {
+fn a_failed_write_over_temurs_own_copy_keeps_the_original() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     let p = dir.path().join("wide.xlsx");
     let fp = p.to_str().unwrap();
-    let prev = dir.path().join("wide.previous.xlsx");
-
+    let new = dir.path().join("wide.edited.xlsx");
     run(&reg, &mut ctx, "write", json!({"filePath": fp, "content": "a,1\n"})).unwrap();
     let original = std::fs::read(&p).unwrap();
 
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-    // v047 write guard: refused once, then the write proceeds.
     assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).is_err());
     run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap();
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
+    assert!(new.exists());
 
-    // 16,385 fields: one past Excel's column limit, the same failure the
-    // put_back test uses.
     let too_wide = format!("{}\n", ",".repeat(16_384));
     let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": too_wide}))
         .unwrap_err()
         .to_string();
     assert!(err.contains("more rows or columns than a worksheet can hold"), "{err}");
-    // Before T65 P1 the failed write had already rotated the original away
-    // and put_back left nothing here.
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
+    assert_eq!(std::fs::read(&p).unwrap(), original);
 
     let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "c,3\n"})).unwrap();
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
-    assert!(
-        out.output.ends_with(&format!("; the original is still at {}", prev.display())),
-        "{}",
-        out.output
-    );
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&p, &new, &format!("({n} bytes)")));
+    assert_eq!(dir_names(dir.path()), ["wide.edited.xlsx", "wide.xlsx"]);
 }
 
-/// T65 P4 (item 3, Ruling T64-34 flag 1): a write through a SYMLINK rotates
-/// the LINK, not the file it points at. The link moves aside under the
-/// .previous name and is still a link; the new document is a regular file at
-/// the link's own name; the target keeps its bytes. This is coverage of what
-/// move_aside's rename already does, not a change, so it passes on the parent.
+/// overwrite-p1 (option a): a write through a SYMLINK to a document leaves
+/// the link and the file it points at as they are; the copy is a regular
+/// file beside the link.
 #[test]
-fn a_write_through_a_symlink_rotates_the_link_not_its_target() {
+fn a_write_through_a_symlink_leaves_the_link_and_its_target() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Registry::standard();
 
-    // Written through the write tool, so the target is a real .docx rather
-    // than bytes with the right name on them.
     let target = dir.path().join("target.docx");
     let mut owner = ctx_in(dir.path());
     run(&reg, &mut owner, "write", json!({"filePath": target.to_str().unwrap(), "content": "# One\n"})).unwrap();
@@ -4903,100 +4929,104 @@ fn a_write_through_a_symlink_rotates_the_link_not_its_target() {
 
     let link = dir.path().join("link.docx");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    let prev = dir.path().join("link.previous.docx");
+    let new = dir.path().join("link.edited.docx");
 
-    // A FRESH ctx, which does not own the target (T65 P1 test (4)'s lesson):
-    // an owning ctx writes straight over its own output and rotates nothing,
-    // so the rotation under test would never run. The read arms T19's
-    // read-first rule and shows the link extracts like any other document.
+    // A FRESH ctx, which does not own the target.
     let mut other = ctx_in(dir.path());
     let fp = link.to_str().unwrap();
     run(&reg, &mut other, "read", json!({"filePath": fp})).unwrap();
     let out = run(&reg, &mut other, "write", json!({"filePath": fp, "content": "# Two\n"})).unwrap();
-    assert!(
-        out.output.ends_with(&format!("; the previous document is at {}", prev.display())),
-        "{}",
-        out.output
-    );
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&link, &new, &format!("({n} bytes)")));
 
-    // The link moved aside AS A LINK, still naming the target.
-    let moved = std::fs::symlink_metadata(&prev).unwrap();
-    assert!(moved.file_type().is_symlink(), "the rotated copy must still be a symlink");
-    assert_eq!(std::fs::read_link(&prev).unwrap(), target);
-
-    // The new document is a regular file under the link's own name.
-    let written = std::fs::symlink_metadata(&link).unwrap();
-    assert!(written.file_type().is_file(), "the new document must be a regular file, not a link");
-    let back = run(&reg, &mut other, "read", json!({"filePath": fp})).unwrap();
-    assert!(back.output.contains("Two"), "{}", back.output);
-
-    // And nothing reached the file the link pointed at.
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
     assert_eq!(std::fs::read(&target).unwrap(), target_bytes);
+    assert!(std::fs::symlink_metadata(&new).unwrap().file_type().is_file());
+    let back = run(&reg, &mut other, "read", json!({"filePath": new.to_str().unwrap()})).unwrap();
+    assert!(back.output.contains("Two"), "{}", back.output);
 }
 
 #[test]
-fn the_spreadsheet_tool_keeps_the_previous_workbook_beside_it() {
+fn the_spreadsheet_tool_leaves_the_workbook_and_saves_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     let p = dir.path().join("plot.xlsx");
-    let prev = dir.path().join("plot.previous.xlsx");
+    let new = dir.path().join("plot.edited.xlsx");
     let book = |label: &str| {
         json!({"filePath": p.to_str().unwrap(), "sheets": [{"name": "Data", "rows": [["label", label]]}], "charts": []})
     };
 
     let out = run(&reg, &mut ctx, "spreadsheet", book("one")).unwrap();
     assert!(out.output.starts_with("Created "), "{}", out.output);
-    assert!(!prev.exists());
+
+    // temur's own workbook is replaced directly.
+    let out = run(&reg, &mut ctx, "spreadsheet", book("again")).unwrap();
+    assert!(out.output.starts_with(&format!("Replaced {} (1 sheet, 0 charts, ", p.display())), "{}", out.output);
+    assert!(!new.exists());
     let first = std::fs::read(&p).unwrap();
 
-    // T65 P1: the workbook a later session finds is not that session's own
-    // write, so it moves aside exactly as it did under T64 P0a.
+    // A later session did not write it, so it stays as it is.
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": p.to_str().unwrap()})).unwrap();
-    // v047 write guard: the first call is refused once and moves nothing.
+    // v047 write guard: the first call is refused once and writes nothing.
     assert!(run(&reg, &mut fresh, "spreadsheet", book("two")).is_err());
-    assert!(!prev.exists());
+    assert!(!new.exists());
     let out = run(&reg, &mut fresh, "spreadsheet", book("two")).unwrap();
-    assert_eq!(std::fs::read(&prev).unwrap(), first);
-    assert!(out.output.starts_with(&format!("Replaced {} (1 sheet, 0 charts, ", p.display())), "{}", out.output);
-    assert!(
-        out.output.ends_with(&format!("; the previous document is at {}", prev.display())),
-        "{}",
-        out.output
-    );
+    assert_eq!(std::fs::read(&p).unwrap(), first);
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&p, &new, &format!("(1 sheet, 0 charts, {n} bytes)")));
+    assert_eq!(out.title, new.display().to_string());
 
-    // T65 P1: a third call is over temur's own workbook, so the copy still
-    // holds the first one and the result line says so.
+    // A third call goes to the same new path, and so does a write call:
+    // both tools are one lineage.
     let out = run(&reg, &mut fresh, "spreadsheet", book("three")).unwrap();
-    assert_eq!(std::fs::read(&prev).unwrap(), first);
-    assert!(
-        out.output.ends_with(&format!("; the original is still at {}", prev.display())),
-        "{}",
-        out.output
-    );
+    assert_eq!(std::fs::read(&p).unwrap(), first);
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&p, &new, &format!("(1 sheet, 0 charts, {n} bytes)")));
+    let out = run(&reg, &mut fresh, "write", json!({"filePath": p.to_str().unwrap(), "content": "four,4\n"})).unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), first);
+    let n = std::fs::metadata(&new).unwrap().len();
+    assert_eq!(out.output, saved_beside(&p, &new, &format!("({n} bytes)")));
+    assert_eq!(dir_names(dir.path()), ["plot.edited.xlsx", "plot.xlsx"]);
 }
 
 #[test]
-fn plain_text_over_an_ods_keeps_the_workbook_beside_it() {
+fn plain_text_over_an_ods_leaves_the_workbook_and_saves_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     // Upper case: the rule ignores case and the copy keeps the spelling.
     let p = dir.path().join("sheet.ODS");
-    let prev = dir.path().join("sheet.previous.ODS");
+    let new = dir.path().join("sheet.edited.ODS");
     std::fs::copy(office_fixture("plain-3x2.ods"), &p).unwrap();
     let original = std::fs::read(&p).unwrap();
 
     run(&reg, &mut ctx, "read", json!({"filePath": p.to_str().unwrap()})).unwrap();
     let out = run(&reg, &mut ctx, "write", json!({"filePath": p.to_str().unwrap(), "content": "x,y\n"})).unwrap();
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
+    assert_eq!(std::fs::read(&p).unwrap(), original);
     // write has no .ods writer: the new file is the plain text it was given.
-    assert_eq!(std::fs::read(&p).unwrap(), b"x,y\n");
-    assert_eq!(
-        out.output,
-        format!("Replaced {} (4 bytes); the previous document is at {}", p.display(), prev.display())
-    );
+    assert_eq!(std::fs::read(&new).unwrap(), b"x,y\n");
+    assert_eq!(out.output, saved_beside(&p, &new, "(4 bytes)"));
+}
+
+/// overwrite-p1 (option a): text files keep the old rule. A write over a
+/// text file that was read replaces it in place and makes no copy.
+#[test]
+fn a_write_over_a_text_file_still_replaces_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    for name in ["notes.txt", "data.csv", "page.md"] {
+        let p = dir.path().join(name);
+        std::fs::write(&p, "old content\n").unwrap();
+        run(&reg, &mut ctx, "read", json!({"filePath": p.to_str().unwrap()})).unwrap();
+        let out = run(&reg, &mut ctx, "write", json!({"filePath": p.to_str().unwrap(), "content": "new\n"})).unwrap();
+        assert_eq!(out.output, format!("Overwrote {} (4 bytes, replaced 12 bytes of prior content)", p.display()));
+        assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
+    }
+    assert_eq!(dir_names(dir.path()), ["data.csv", "notes.txt", "page.md"]);
 }
 
 // --------------------------------------------------------- T64 P0 (R4)
@@ -5457,7 +5487,7 @@ fn xlsx_edit_refusals_are_exact_and_write_nothing() {
         let d = dir.path().join(format!("x.{ext}"));
         std::fs::write(&d, b"x").unwrap();
         let err = xlsx_edit(&mut ctx, &d, "a", "b").unwrap_err().to_string();
-        assert!(err.ends_with(&format!("{}: temur cannot edit documents in place; read shows their text; write replaces the whole document with one built from your content", d.display())), "{err}");
+        assert!(err.ends_with(&format!("{}: temur cannot edit documents in place; read shows their text; write builds a new document from your content and saves it beside this one, which stays unchanged", d.display())), "{err}");
     }
 }
 
@@ -5580,15 +5610,15 @@ fn xlsx_edit_formula_skip_with_a_date_change_refuses_on_the_date() {
 }
 
 /// v047 write guard: the first write to an existing .xlsx is refused with
-/// one exact sentence and changes nothing on disk; the second proceeds as
-/// before and moves the original aside.
+/// one exact sentence and changes nothing on disk; the second proceeds and
+/// saves beside the original, which stays as it is (overwrite-p1).
 #[test]
 fn write_guard_refuses_the_first_write_over_an_existing_workbook_once() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
     let original = std::fs::read(&p).unwrap();
-    let prev = dir.path().join("plan.previous.xlsx");
+    let prev = dir.path().join("plan.edited.xlsx");
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     // Read-first still comes first, and its refusal does not use up the guard.
@@ -5598,14 +5628,15 @@ fn write_guard_refuses_the_first_write_over_an_existing_workbook_once() {
     let err = run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "a,1\n"})).unwrap_err().to_string();
     assert_eq!(
         err,
-        "Nothing was written: plan.xlsx is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."
+        "Nothing was written: plan.xlsx is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."
     );
     assert_eq!(std::fs::read(&p).unwrap(), original);
     assert!(!prev.exists());
     // The second call, under another spelling of the same path, proceeds.
     let out = run(&reg, &mut ctx, "write", json!({"filePath": p.to_str().unwrap(), "content": "a,1\n"})).unwrap();
-    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{}", out.output);
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
+    assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("plan.edited.xlsx ("), "{}", out.output);
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert!(prev.exists());
     // And after that the path stays unguarded for this session.
     run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "b,2\n"})).unwrap();
 }
@@ -5618,7 +5649,7 @@ fn write_guard_covers_the_spreadsheet_tool() {
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
     let original = std::fs::read(&p).unwrap();
-    let prev = dir.path().join("plan.previous.xlsx");
+    let prev = dir.path().join("plan.edited.xlsx");
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     let book = json!({"filePath": "./plan.xlsx", "sheets": [{"name": "Plan", "rows": [["Item", "Budget"]]}], "charts": []});
@@ -5626,13 +5657,14 @@ fn write_guard_covers_the_spreadsheet_tool() {
     let err = run(&reg, &mut ctx, "spreadsheet", book.clone()).unwrap_err().to_string();
     assert_eq!(
         err,
-        "Nothing was written: ./plan.xlsx is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows."
+        "Nothing was written: ./plan.xlsx is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."
     );
     assert_eq!(std::fs::read(&p).unwrap(), original);
     assert!(!prev.exists());
     let out = run(&reg, &mut ctx, "spreadsheet", book).unwrap();
-    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{}", out.output);
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
+    assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("plan.edited.xlsx ("), "{}", out.output);
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert!(prev.exists());
 
     // A refusal by spreadsheet lets a later write through, and the reverse.
     let q = dir.path().join("other.xlsx");
@@ -5683,11 +5715,11 @@ fn counting_approver(
     (asked, answer)
 }
 
-const PLAN_GUARD_TEXT: &str = "Nothing was written: plan.xlsx is an existing workbook. To replace it, call this tool again with the same path; to change cells instead, use edit on the text read shows.";
+const PLAN_GUARD_TEXT: &str = "Nothing was written: plan.xlsx is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows.";
 
 /// v056 (K3 A1): in an interactive session the first write over an
 /// existing workbook is refused before any question, and the retry is
-/// asked once and replaces it. Same for spreadsheet.
+/// asked once and saves beside it. Same for spreadsheet.
 #[test]
 fn write_guard_interactive_refuses_before_asking_then_asks_once() {
     guard_refused_then_asked_once("write", json!({"filePath": "plan.xlsx", "content": "a,1\n"}));
@@ -5706,7 +5738,7 @@ fn guard_refused_then_asked_once(tool: &str, input: serde_json::Value) {
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
     let original = std::fs::read(&p).unwrap();
-    let prev = dir.path().join("plan.previous.xlsx");
+    let prev = dir.path().join("plan.edited.xlsx");
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     let (asked, _answer) = counting_approver(&mut ctx);
@@ -5718,12 +5750,13 @@ fn guard_refused_then_asked_once(tool: &str, input: serde_json::Value) {
     assert!(!prev.exists(), "{tool}");
     let out = run(&reg, &mut ctx, tool, input).unwrap();
     assert_eq!(asked.get(), 1, "{tool}: the retry is asked once");
-    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{tool}: {}", out.output);
-    assert_eq!(std::fs::read(&prev).unwrap(), original, "{tool}");
+    assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("plan.edited.xlsx ("), "{tool}: {}", out.output);
+    assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}");
+    assert!(prev.exists(), "{tool}");
 }
 
 /// v056 (K3 A1): a denied retry writes nothing and says so; the guard is
-/// already used, so the next call is asked once and replaces.
+/// already used, so the next call is asked once and saves beside it.
 #[test]
 fn write_guard_interactive_denied_retry_then_approved() {
     use temur::tools::ApprovalAnswer;
@@ -5731,7 +5764,7 @@ fn write_guard_interactive_denied_retry_then_approved() {
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
     let original = std::fs::read(&p).unwrap();
-    let prev = dir.path().join("plan.previous.xlsx");
+    let prev = dir.path().join("plan.edited.xlsx");
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
     let (asked, answer) = counting_approver(&mut ctx);
@@ -5749,8 +5782,9 @@ fn write_guard_interactive_denied_retry_then_approved() {
     answer.set(ApprovalAnswer::AllowOnce);
     let out = run(&reg, &mut ctx, "write", input).unwrap();
     assert_eq!(asked.get(), 2, "two questions in all");
-    assert!(out.output.ends_with(&format!("; the previous document is at {}", prev.display())), "{}", out.output);
-    assert_eq!(std::fs::read(&prev).unwrap(), original);
+    assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("plan.edited.xlsx ("), "{}", out.output);
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert!(prev.exists());
 }
 
 /// v056 (K3 A1): a new workbook has no guard and is asked once, by
@@ -5810,7 +5844,9 @@ fn read_first_refused_then_asked_once(tool: &str, input: serde_json::Value) {
     assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}");
     run(&reg, &mut ctx, tool, input).unwrap();
     assert_eq!(asked.get(), 1, "{tool}: one question in all");
-    assert_ne!(std::fs::read(&p).unwrap(), original, "{tool}: replaced");
+    // overwrite-p1: the workbook stays as it is; the content is beside it.
+    assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}: left as it is");
+    assert!(dir.path().join("plan.edited.xlsx").exists(), "{tool}: saved beside it");
 }
 
 /// Dogfood fixes p2 (P1): the same order for write on an unread existing
@@ -5887,7 +5923,7 @@ fn write_guard_interactive_session_allow_keeps_the_guard() {
     assert_eq!(asked.get(), 1, "no question after a session allow");
 }
 
-/// v047 write guard: a .docx and a text file are written over as before.
+/// v047 write guard: a .docx and a text file are not guarded.
 #[test]
 fn write_guard_leaves_other_files_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -5901,7 +5937,9 @@ fn write_guard_leaves_other_files_alone() {
         run(&reg, &mut fresh, "write", json!({"filePath": name, "content": "# Two\n"})).unwrap();
     }
     assert_eq!(std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(), "# Two\n");
-    assert!(dir.path().join("notes.previous.docx").exists());
+    // The .docx is not guarded; this fresh session did not write it, so it
+    // stays and the new one is saved beside it (overwrite-p1).
+    assert!(dir.path().join("notes.edited.docx").exists());
 }
 
 /// v047: what the typed text becomes: a number only when read would print

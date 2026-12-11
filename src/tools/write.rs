@@ -32,8 +32,7 @@ fn before_read_first(file_path: &str, ctx: &ToolCtx) -> Result<(std::path::PathB
     ctx.guard.check(&path)?;
     // v050 (ROADMAP T64 P0a note): a dangling symlink is refused for
     // every extension. Following it would create the link's target,
-    // which the guard above checked only as the link's own path, and a
-    // document over it would find nothing to move aside.
+    // which the guard above checked only as the link's own path.
     // A link that cannot be followed for another reason (a loop) is
     // refused too, with the reason, rather than reported later as a
     // file created by something else.
@@ -178,50 +177,51 @@ impl Tool for WriteTool {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ToolError::failed(e.to_string()))?;
         }
-        // T64 P0a (F10, Ruling T64-3), as sharpened by T65 P1 (review
-        // finding 1, Ruling T65-4): an existing document moves aside to
-        // <stem>.previous.<ext> before it is replaced, UNLESS it is temur's
-        // own last write of that path in this session, which temur writes
-        // over directly. The copy therefore holds the last version temur
-        // did not write itself: the user's original survives a session of
-        // iterating, and a file saved from Excel or Word since temur's
-        // write is that user version and moves aside as before. The rule
-        // keys on every extension read extracts, not only the three written
-        // as documents: plain text over an .ods is the same loss.
+        // overwrite-p1 (option a), replacing T64 P0a's move-aside: a write
+        // over an existing document that is not temur's own last write of
+        // that path in this session leaves that file untouched, and the
+        // content goes to a new path beside it
+        // ([`ToolCtx::document_write_target`]). temur's own document is
+        // replaced directly (T65 P1). The rule keys on every extension read
+        // extracts, not only the three written as documents: plain text
+        // over an .ods is the same loss.
         let is_document = super::office::is_document(&ext);
-        let own = existed && is_document && ctx.is_own_document_write(&path);
-        let previous = if existed && is_document && !own {
-            let prev = super::office::previous_copy_path(&path);
-            ctx.guard.check(&prev)?;
-            super::office::move_aside(&path, &prev)?;
-            Some(prev)
+        let redirect = if existed && is_document {
+            ctx.document_write_target(&path)?
         } else {
             None
         };
+        let target = redirect.clone().unwrap_or_else(|| path.clone());
+        let target_existed = if redirect.is_some() { target.exists() } else { existed };
+        let own = target_existed && is_document && ctx.is_own_document_write(&target);
         // How many characters the PDF's WinAnsi encoding could not hold
         // and wrote as `?`. Reported only when nonzero, so the model can
         // tell the user; every other path leaves it at zero.
         let mut outside_winansi: u64 = 0;
         let written = match ext.as_str() {
-            "xlsx" => super::office::write_csv_as_xlsx(&path, &p.content),
-            "docx" => super::office::write_markdown_as_docx(&path, &p.content),
-            "pdf" => super::office::write_markdown_as_pdf(&path, &p.content).map(|n| outside_winansi = n),
-            // A document moved aside above leaves no file at the path, so
-            // the text is a new file there.
-            _ => write_text(&path, existed && previous.is_none(), p.content.as_bytes()),
+            "xlsx" => super::office::write_csv_as_xlsx(&target, &p.content),
+            "docx" => super::office::write_markdown_as_docx(&target, &p.content),
+            "pdf" => super::office::write_markdown_as_pdf(&target, &p.content).map(|n| outside_winansi = n),
+            _ => write_text(&target, target_existed, p.content.as_bytes()),
         };
         if let Err(e) = written {
             // T65 P1: the write went straight over temur's own output, so
             // whatever is there now is temur's own too, whether the writer
             // left a partial document (the .docx writer streams into the
             // file) or never touched it. Re-recording it means the retry
-            // replaces that partial directly instead of rotating the user's
-            // copy away. There is nothing to put back: nothing moved.
+            // replaces that partial directly.
             if own {
-                ctx.record_document_write(&path);
+                ctx.record_document_write(&target);
             }
-            return Err(match &previous {
-                Some(prev) => super::office::put_back(&path, prev, e),
+            return Err(match &redirect {
+                Some(_) => {
+                    // A new copy that failed half-way is removed, so no
+                    // broken document is left beside the original.
+                    if !target_existed && as_document {
+                        let _ = std::fs::remove_file(&target);
+                    }
+                    ToolError::failed(format!("{e}; {} was NOT changed", path.display()))
+                }
                 None => e,
             });
         }
@@ -230,21 +230,22 @@ impl Tool for WriteTool {
         // file's size would be a number the model could not reconcile with
         // anything it later sees on disk.
         let written_bytes: u64 = if as_document {
-            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+            std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0)
         } else {
             p.content.len() as u64
         };
         // A successful write knows the file's content: overwrites of its own
-        // output (e.g. iterating on a generated file) need no re-read.
-        ctx.record_read(&path);
-        if ext == "xlsx" && !existed {
-            ctx.record_created_workbook(&path);
+        // output (e.g. iterating on a generated file) need no re-read. Keyed
+        // on the path actually written.
+        ctx.record_read(&target);
+        if ext == "xlsx" && !target_existed {
+            ctx.record_created_workbook(&target);
         }
         // T65 P1: a document is remembered more precisely than that, by the
         // bytes it was left holding, so the next write over the same path
         // can tell temur's own output from the user's document.
         if is_document {
-            ctx.record_document_write(&path);
+            ctx.record_document_write(&target);
         }
         let replaced = if prior_bytes > 0 {
             format!(", replaced {prior_bytes} bytes of prior content")
@@ -256,26 +257,10 @@ impl Tool for WriteTool {
         } else {
             String::new()
         };
-        let output = if let Some(prev) = &previous {
-            format!(
-                "Replaced {} ({written_bytes} bytes{unencodable}); the previous document is at {}",
-                path.display(),
-                prev.display()
-            )
+        let output = if redirect.is_some() {
+            saved_beside(&path, &target, &format!("({written_bytes} bytes{unencodable})"))
         } else if own {
-            // T65 P1: nothing moved aside, and the copy beside the document
-            // still holds the user's version unless the user deleted it.
-            // temur's own writes never recreate it.
-            let prev = super::office::previous_copy_path(&path);
-            if prev.exists() {
-                format!(
-                    "Replaced {} ({written_bytes} bytes{unencodable}); the original is still at {}",
-                    path.display(),
-                    prev.display()
-                )
-            } else {
-                format!("Replaced {} ({written_bytes} bytes{unencodable})", path.display())
-            }
+            format!("Replaced {} ({written_bytes} bytes{unencodable})", target.display())
         } else {
             format!(
                 "{} {} ({written_bytes} bytes{replaced}{unencodable})",
@@ -283,8 +268,23 @@ impl Tool for WriteTool {
                 path.display()
             )
         };
-        Ok(ToolOutput { title: p.file_path, output })
+        // The transcript line names the file actually written.
+        let title = if redirect.is_some() { target.display().to_string() } else { p.file_path };
+        Ok(ToolOutput { title, output })
     }
+}
+
+/// overwrite-p1 (option a): the result of a document write that went to a
+/// new path because `original` was not temur's own. Shared with the
+/// spreadsheet tool so the two say the same thing.
+pub(crate) fn saved_beside(original: &std::path::Path, new: &std::path::Path, counts: &str) -> String {
+    format!(
+        "{} was NOT changed. Your content was saved as a new file, {} {counts}. Tell the user the new version is at {} and the original is unchanged at {}.",
+        original.display(),
+        new.display(),
+        new.display(),
+        original.display()
+    )
 }
 
 /// v050: write's text path. An existing file is replaced through the shared

@@ -22,6 +22,13 @@
 //! the 6 tool-less summary requests did not. Recorded with
 //! X_BYTE_REF_REGEN=1 on the v047 commit itself.
 //!
+//! Re-recorded a third time, deliberately, for overwrite-p1 (option a): the
+//! write and spreadsheet prompts now say an existing document is left as it
+//! is and the new one saved beside it. 40 of 46 requests changed, each by
+//! +156 bytes (write.txt +123, spreadsheet.txt +33); the 6 tool-less summary
+//! requests did not. Recorded with X_BYTE_REF_REGEN=1 on the overwrite-p1
+//! commit itself.
+//!
 //! The original reference was produced on main, never on a later branch:
 //!   git archive 6451532 | tar -x -C <dir>; copy this file into <dir>/tests;
 //!   X_BYTE_REF_REGEN=1 cargo test --test x_byte_identity   (in <dir>)

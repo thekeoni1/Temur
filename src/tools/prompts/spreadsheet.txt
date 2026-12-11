@@ -1,5 +1,5 @@
 Write an .xlsx workbook with multiple sheets and/or charts.
-To change cells in an existing .xlsx, use edit on the text read shows; this tool replaces the whole workbook.
+To change cells in an existing .xlsx, use edit on the text read shows; this tool saves a whole new workbook beside it and leaves it unchanged.
 
 Use the write tool instead for a single sheet of plain data: writing CSV
 content to a .xlsx path already produces a one-sheet workbook. Reach for
