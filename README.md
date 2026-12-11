@@ -96,7 +96,7 @@ the network is absent. Some examples:
 - In the car: on a laptop with the owner's manual as a PDF and a log
   from an OBD-II adapter, ask what code P0420 means and what the log
   shows around it. With a local model nothing needs a signal. temur
-  explains and looks things up. It sends nothing to the car.
+  explains and looks things up in the manual. It sends nothing to the car.
 - A room of old 32-bit PCs: one machine with a GPU runs the model
   server, every old PC runs the i686 build against it, and no
   student's code leaves the LAN.
