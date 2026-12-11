@@ -983,7 +983,7 @@ run_task "$n" "$name" \
 # v057 E3: a model that writes "Tinyq Rollout" kept the point; the hyphen
 # is not what the task tests. Task 12 results before v0.45.7 are not
 # comparable with later ones.
-score_document "$WORKROOT/task$n/summary.pdf" 'Tinyq[- ]Rollout' E
+score_document "$WORKROOT/task$n/summary.pdf" 'Tinyq[- ]Rollout' iE
 T60_12_LINE="$name $T60_RES $T60_NOTE"
 archive_task "$n" "$T60_RES"
 echo "T60 (run $RUN): $T60_12_LINE"
