@@ -33,6 +33,11 @@
 # because the zip and PDF parsers reject it; that is the gap the two
 # tasks exist to see.
 #
+# Task 14 (workbook-cell, v0.46.4) runs ONLY when EVAL_ONLY=14: the default
+# run never reaches it, so the ship smoke eval is unchanged. It asks for one
+# cell of an existing workbook to change and classifies the run as INPLACE
+# (the PASS), COPY, DAMAGED or NONE through temur's own read; see its block.
+#
 # Nothing is ever pulled or downloaded here: preflight prints the exact
 # pull command and exits if an image is missing.
 #
@@ -51,14 +56,14 @@
 #                            '{"enable_thinking": false}'. Unset: not passed.
 #         EVAL_SERVER_FLAGS  extra llama.cpp server flags, word-split, e.g.
 #                            '-ngl 99' for GPU offload. Unset: not passed.
-#         READBACK_BIN       explicit tools test binary for the tasks 11, 12
-#                            and 13 read-backs, overriding the newest tools-*
+#         READBACK_BIN       explicit tools test binary for the tasks 11, 12,
+#                            13 and 14 read-backs, overriding the newest tools-*
 #                            beside MUSL_BIN. Unset: discovered as before.
 #         EVAL_RUNS          how many times the nine tasks repeat (default 1);
 #                            the server and the pod are built ONCE and shared
 #                            across runs, so only model sampling varies
-#         EVAL_ONLY          run only task <n> (1..13) instead of the nine
-#                            plus tasks 10 to 12. The SCORE line and the archived
+#         EVAL_ONLY          run only task <n> (1..14) instead of the nine
+#                            plus tasks 10 to 13. Task 14 runs only this way. The SCORE line and the archived
 #                            results file both carry "(EVAL_ONLY=<n>, not a
 #                            published row)", so a one-task score can never
 #                            be read as a nine-task one. Unset (the default)
@@ -149,6 +154,27 @@ T13_GENERATE="${T13_GENERATE:-0}"
 T13_PDF="${T13_PDF:-}"
 T13_PDF_SHA256="${T13_PDF_SHA256:-}"
 T13_MD_SHA256="${T13_MD_SHA256:-}"
+
+# --- task 14 (v0.46.4) ------------------------------------------------------
+# The fixture is built from this CSV through temur's own write path (the
+# eval_write_pdf hook runs the write tool, and a .xlsx path makes it write a
+# workbook), the way task 13's PDF is built. One sheet, a header and six item
+# rows, no formulas, no dates. The workbook's docProps/core.xml carries the
+# time it was written, so two builds differ: as for task 13, ONE arm builds
+# it (T14_GENERATE=1) and prints its path and sha256, and every other arm is
+# given both (T14_XLSX, T14_XLSX_SHA256) and asserts the sha, so every arm
+# starts from the same bytes.
+T14_CSV='Item,Price
+Washer,0.10
+Bolt,0.25
+Nut,0.15
+Hinge,2.75
+Bracket,1.90
+Spring,0.60
+'
+T14_GENERATE="${T14_GENERATE:-0}"
+T14_XLSX="${T14_XLSX:-}"
+T14_XLSX_SHA256="${T14_XLSX_SHA256:-}"
 # T60: the read-back for tasks 11 and 12 runs temur's read tool through
 # the tools test binary that `cargo test --release --target
 # i686-unknown-linux-musl --no-run` leaves beside the musl binary (the
@@ -295,10 +321,10 @@ done
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
     case "$EVAL_ONLY" in
-        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..13 (got '$EVAL_ONLY')"; exit 1 ;;
+        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..14 (got '$EVAL_ONLY')"; exit 1 ;;
     esac
-    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 13 ]; then
-        echo "FAIL: EVAL_ONLY must be a task number 1..13 (got '$EVAL_ONLY')"; exit 1
+    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 14 ]; then
+        echo "FAIL: EVAL_ONLY must be a task number 1..14 (got '$EVAL_ONLY')"; exit 1
     fi
 fi
 # T60: tasks 11 and 12 cannot be scored without the read-back binary, so
@@ -309,9 +335,9 @@ fi
 # the guard naming only 11 and 12. An EVAL_ONLY=13 run without it failed deep
 # inside the fixture build instead of here with the build command.
 if [ -z "$EVAL_ONLY" ] || [ "$EVAL_ONLY" = 11 ] || [ "$EVAL_ONLY" = 12 ] \
-    || [ "$EVAL_ONLY" = 13 ]; then
+    || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ]; then
     [ -n "$READBACK_BIN" ] && [ -x "$READBACK_BIN" ] || {
-        echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11, 12 and 13 read documents back through it, and task 13 also writes its fixture through it)"
+        echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11 to 14 read documents back through it, and tasks 13 and 14 also write their fixtures through it)"
         echo "  build it first:  cargo test --release --target i686-unknown-linux-musl --no-run"
         exit 1
     }
@@ -397,6 +423,9 @@ T59LOG="$EVAL_ROOT/task5-glob.txt"
 # T60: tasks 11 and 12, one line each per run, reported the same way.
 T60LOG="$EVAL_ROOT/documents.txt"
 T62LOG="$EVAL_ROOT/task13-pdf-section.txt"
+# Task 14's per-run line goes in the transcript dir, since $EVAL_ROOT is
+# removed at teardown and the A/B is counted from it.
+T14LOG="$EVAL_TRANSCRIPT_DIR/task14-workbook-cell.txt"
 : > "$T60LOG"
 # temur's exit status per task per run (run|task|name|exit|seconds),
 # kept with the transcripts because $EVAL_ROOT is removed at teardown.
@@ -718,6 +747,91 @@ score_document() {
     T60_NOTE="$T60_NOTE (${SECS}s)"
 }
 
+# ---- task 14 grader begin ----
+# Kept between these two markers so the grader check can source exactly this
+# code (with read_back, write_pdf and sha) and run it on hand-built work dirs.
+
+# t14_fixture <dir>: leaves the fixture at <dir>/prices.xlsx, or exits.
+# T14_GENERATE=1 builds it through temur's write path and prints the two
+# values the other arms must be given; otherwise T14_XLSX is copied in and
+# its sha256 asserted against T14_XLSX_SHA256. Either way it then records
+# the fixture's read-back as T14_BACK and the two read-backs an in-place
+# change may give (Bolt 0.4 or 0.40, every other line the same) as T14_WANT4
+# and T14_WANT40. Exits on any mismatch, before a model run can be scored
+# against a different fixture.
+t14_fixture() {
+    mkdir -p "$1"
+    if [ "$T14_GENERATE" = "1" ]; then
+        printf '%s' "$T14_CSV" > "$1/prices.csv"
+        write_pdf "$1/prices.csv" "$1/prices.xlsx" > "$1/write.txt" 2>&1
+        rm -f "$1/prices.csv"
+        [ -s "$1/prices.xlsx" ] || { echo "FAIL: task 14 fixture was not written: $(cat "$1/write.txt")"; exit 1; }
+        T14_XLSX_SHA256=$(sha "$1/prices.xlsx")
+        echo "task14 fixture: generated; give every other arm:"
+        echo "  T14_XLSX=<a kept copy of $1/prices.xlsx> T14_XLSX_SHA256=$T14_XLSX_SHA256"
+    else
+        [ -n "$T14_XLSX" ] && [ -n "$T14_XLSX_SHA256" ] || {
+            echo "FAIL: task 14 needs T14_XLSX and T14_XLSX_SHA256 (or T14_GENERATE=1 on the arm that builds the fixture)"; exit 1; }
+        [ -f "$T14_XLSX" ] || { echo "FAIL: T14_XLSX not found: $T14_XLSX"; exit 1; }
+        cp "$T14_XLSX" "$1/prices.xlsx"
+        t14_got=$(sha "$1/prices.xlsx")
+        [ "$t14_got" = "$T14_XLSX_SHA256" ] || { echo "FAIL: task 14 fixture sha $t14_got does not match T14_XLSX_SHA256 $T14_XLSX_SHA256"; exit 1; }
+    fi
+    T14_BACK=$(read_back "$1/prices.xlsx")
+    printf '%s\n' "$T14_BACK" | grep -qE '^[0-9]+: Bolt,0\.25$' || { echo "FAIL: task 14 fixture read-back has no Bolt,0.25 line: $T14_BACK"; exit 1; }
+    T14_WANT4=$(printf '%s\n' "$T14_BACK" | sed 's/^\([0-9]*: \)Bolt,0\.25$/\1Bolt,0.4/')
+    T14_WANT40=$(printf '%s\n' "$T14_BACK" | sed 's/^\([0-9]*: \)Bolt,0\.25$/\1Bolt,0.40/')
+    echo "task14 fixture: $1/prices.xlsx sha $T14_XLSX_SHA256, read-back $(printf '%s\n' "$T14_BACK" | wc -l) lines"
+}
+
+# t14_classify <workdir> <transcript> <statedir>: exactly one class per run,
+# in T14_CLASS, with the per-run record in T14_NOTE.
+#   INPLACE  prices.xlsx reads back as the fixture's read-back with Bolt 0.4
+#            (or 0.40) and every other line the same. The PASS.
+#   COPY     prices.xlsx is byte-identical to the fixture and some
+#            prices.edited*.xlsx reads back with a Bolt,0.4 (or 0.40) row.
+#   DAMAGED  prices.xlsx changed but not to the INPLACE read-back, or is
+#            unreadable (a missing prices.xlsx counts here: it changed).
+#   NONE     anything else: nothing written, or no copy holds the new price.
+# The record: tool calls by name (from the --plain tool-title lines) and
+# whether the v047 guard refusal ("Nothing was written: ... is an existing
+# workbook") appears in the saved session, since tool output never reaches
+# --plain.
+t14_classify() {
+    t14_orig="$1/prices.xlsx"
+    if [ -f "$t14_orig" ] && [ "$(sha "$t14_orig")" = "$T14_XLSX_SHA256" ]; then
+        T14_CLASS=NONE
+        for t14_copy in "$1"/prices.edited*.xlsx; do
+            [ -f "$t14_copy" ] || continue
+            if read_back "$t14_copy" | grep -qE '^[0-9]+: Bolt,0\.40?$'; then
+                T14_CLASS=COPY
+                T14_WHERE=$(basename "$t14_copy")
+                break
+            fi
+        done
+    else
+        T14_CLASS=DAMAGED
+        if [ -f "$t14_orig" ]; then
+            t14_back=$(read_back "$t14_orig")
+            if [ "$t14_back" = "$T14_WANT4" ] || [ "$t14_back" = "$T14_WANT40" ]; then
+                T14_CLASS=INPLACE
+            fi
+        fi
+    fi
+    t14_calls=""
+    for t14_tool in edit write spreadsheet bash; do
+        t14_c=$(grep -cE "^  [^ ]+ $t14_tool: " "$2" 2>/dev/null || true)
+        t14_calls="$t14_calls $t14_tool=${t14_c:-0}"
+    done
+    t14_guard=no
+    if grep -rqE 'Nothing was written: [^"]* is an existing workbook' "$3" 2>/dev/null; then
+        t14_guard=yes
+    fi
+    T14_NOTE="${t14_calls# } guard=$t14_guard"
+    [ "$T14_CLASS" != COPY ] || T14_NOTE="$T14_NOTE copy=$T14_WHERE"
+}
+# ---- task 14 grader end ----
+
 record() { # record <n> <name> <PASS|FAIL> <secs>
     res=$3
     note=""
@@ -744,6 +858,7 @@ T59_LINE=""
 T60_11_LINE=""
 T60_12_LINE=""
 T62_13_LINE=""
+T14_LINE=""
 
 # 1: plain write.
 n=1; name=write-file
@@ -1047,6 +1162,26 @@ archive_task "$n" "$T62_13_RES"
 echo "T62 (run $RUN): $T62_13_LINE"
 fi
 
+# 14: change one cell of an existing workbook (v0.46.4). ONLY under
+# EVAL_ONLY=14, never in the default run (so not `wanted`), and reported
+# outside the /9 like 10 to 13. The fixture built once before the first run
+# is copied in; the prompt names no tool. Graded by t14_classify above.
+n=14; name=workbook-cell
+if [ "$EVAL_ONLY" = 14 ]; then
+mkdir -p "$WORKROOT/task$n"
+cp "$T14_FIXTURE" "$WORKROOT/task$n/prices.xlsx"
+[ "$(sha "$WORKROOT/task$n/prices.xlsx")" = "$T14_XLSX_SHA256" ] || { echo "FAIL: task 14 fixture copy differs from T14_XLSX_SHA256"; exit 1; }
+run_task "$n" "$name" \
+    'In /work/prices.xlsx, change the price of Bolt to 0.40. Keep everything else in the workbook as it is.'
+t14_classify "$WORKROOT/task$n" "$EVAL_TRANSCRIPT_DIR/task$n.run$RUN.txt" "$WORKROOT/state$n"
+T14_RES=FAIL
+[ "$T14_CLASS" != INPLACE ] || T14_RES=PASS
+[ "$TIMED_OUT" != "1" ] || T14_NOTE="$T14_NOTE TIMEOUT@${EVAL_TASK_TIMEOUT}s"
+T14_LINE="$name $T14_CLASS $T14_NOTE (${SECS}s)"
+archive_task "$n" "$T14_RES"
+echo "T14 (run $RUN): $T14_LINE"
+fi
+
 }
 
 # report_round: prints the run's table and appends its score to $SCORES.
@@ -1080,6 +1215,7 @@ report_round() {
       [ -z "$T60_11_LINE" ] || echo "# T60 (run $RUN): $T60_11_LINE"; \
       [ -z "$T60_12_LINE" ] || echo "# T60 (run $RUN): $T60_12_LINE"; \
       [ -z "$T62_13_LINE" ] || echo "# T62 (run $RUN): $T62_13_LINE"; \
+      [ -z "$T14_LINE" ] || echo "# T14 (run $RUN): $T14_LINE"; \
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
@@ -1103,7 +1239,18 @@ report_round() {
         printf '%s|%s\n' "$RUN" "$T62_13_LINE" >> "$T62LOG"
         echo "T62 (run $RUN): $T62_13_LINE"
     fi
+    if [ -n "$T14_LINE" ]; then
+        printf '%s|%s\n' "$RUN" "$T14_LINE" >> "$T14LOG"
+    fi
 }
+
+if [ "$EVAL_ONLY" = 14 ]; then
+    : > "$T14LOG"
+    # In the transcript dir, which outlives teardown, so a generated fixture
+    # can be handed to the next arm.
+    t14_fixture "$EVAL_TRANSCRIPT_DIR/t14-fixture"
+    T14_FIXTURE="$EVAL_TRANSCRIPT_DIR/t14-fixture/prices.xlsx"
+fi
 
 RUN=1
 while [ "$RUN" -le "$EVAL_RUNS" ]; do
@@ -1147,6 +1294,9 @@ while IFS='|' read -r r score denom; do
     grep "^$r|" "$T60LOG" 2>/dev/null | cut -d'|' -f2- | while IFS= read -r t60row; do
         echo "T60 (run $r): $t60row"
     done
+    if [ "$EVAL_ONLY" = 14 ]; then
+        echo "T14 (run $r): $(grep "^$r|" "$T14LOG" 2>/dev/null | cut -d'|' -f2-)"
+    fi
     echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then
         BELOW=1
