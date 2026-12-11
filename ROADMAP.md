@@ -1714,6 +1714,19 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   reviewed should be refused or warned about. Candidate, not a plan:
   `write` over an existing document could go to a new path by default
   and leave the original where the user put it.
+  Done in v0.46.3 (see Fixes after v0.46.2).
+- **Remove the v047 refuse-once workbook guard.** Candidate, not a
+  plan: under v0.46.3 a retry of `write` or `spreadsheet` over an
+  existing workbook no longer replaces anything.
+
+### Fixes after v0.46.2 (v0.46.3, 2026-12-11)
+
+- Done: a `write` or `spreadsheet` call over an existing document that
+  temur did not write itself in the session leaves the file unchanged
+  and saves the new version beside it as `<stem>.edited.<ext>`
+  (`7a53259`). GPU, Qwen3.5-4B, task 10, 40 runs each: runs that
+  changed the resume 1/40 before, 0/40 after; replies that named the
+  new or kept file 0 of 1 before, 2 of 2 after (overwrite-p1 report).
 
 ### Fixes after v0.46.1 (v0.46.2, 2026-12-10)
 

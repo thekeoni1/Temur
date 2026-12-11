@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.3 - 2026-12-11
+
+- When temur's write or spreadsheet tool targets an existing document
+  or workbook that temur did not create in that session, the file is
+  now left unchanged and the new version is saved beside it as
+  `<name>.edited.<ext>`. Before, the file was replaced and the original
+  kept as `<name>.previous.<ext>`.
+- The eval's summary-pdf check ignores case.
+
 ## v0.46.2 - 2026-12-10
 
 - When no skills are installed, temur no longer offers the model the
