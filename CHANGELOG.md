@@ -2,6 +2,11 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- README: "Where it fits" is now "When to use it", with worked
+  examples and a note on when another agent is the better choice.
+
 ## v0.46.3 - 2026-12-11
 
 - When temur's write or spreadsheet tool targets an existing document

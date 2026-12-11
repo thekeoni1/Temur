@@ -83,30 +83,40 @@ Both captured live against a keyless local llama.cpp server
 0.33.0 binary. Nothing is spliced or re-typed; pauses longer than
 2 seconds are shortened in the rendered GIFs.
 
-## Where it fits
+## When to use it
 
-Concrete situations this design serves:
+Pick temur when the machine is small or old, the model is small, or
+the network is absent. Some examples:
 
-- An isolated sandbox. A throwaway container or `--network none`
-  pod: copy one binary in, point it at a model server, and you have
-  a full agent with no package manager, no runtime, and no network
-  path except the one you chose. `scripts/offline_demo.sh` runs this
-  shape.
-- Air-gapped and regulated environments. Labs, ships, field
-  sites, networks where nothing calls out: temur plus a local
-  llama.cpp server is a complete agent with no internet anywhere in
-  the loop.
-- Old or small hardware. 32-bit x86 machines, armv7 boards,
-  OpenWrt-class devices, rescue shells and initramfs environments,
-  places a 90 MB runtime bundle will never load.
-- Code that stays home. Against a keyless local server, prompts,
-  code, and tool output never leave your machine or LAN.
-- Shell pipelines. `temur -p` runs one full agentic turn and
-  exits with a meaningful code, prose on stdout and chrome on
-  stderr, so it composes with everything else in a script.
-- Weak-model realism. If the model you can run is a 4B, the loop is
-  hardened and measured for that, and the eval records say which
-  models hold up.
+- The Raspberry Pi running your 3D printer: ask why last night's
+  print stopped. temur reads the firmware log and the printer config
+  on the Pi itself, and the model runs on your desktop over the LAN.
+  A Node-based agent would need a runtime installed on a board with
+  little RAM to spare.
+- In the car: on a laptop with the owner's manual as a PDF and a log
+  from an OBD-II adapter, ask what code P0420 means and what the log
+  shows around it. With a local model nothing needs a signal. temur
+  explains and looks things up. It sends nothing to the car.
+- A room of old 32-bit PCs: one machine with a GPU runs the model
+  server, every old PC runs the i686 build against it, and no
+  student's code leaves the LAN.
+- A locked-down machine where you cannot install anything:
+  https://play.temur.live runs the released binary in the browser.
+- A ship, a lab or a field site with no internet: temur plus a local
+  llama.cpp server is a complete agent.
+- A throwaway container or a `--network none` pod: copy one file in;
+  `scripts/offline_demo.sh` runs this shape.
+- A cron job: `temur -p` runs one full agentic turn and exits with a
+  meaningful code, prose on stdout and chrome on stderr, so "turn
+  last night's backup log into report.xlsx" can be one line of a
+  script.
+
+The Pi example relies on the `armv7` and `aarch64` builds, which have
+not yet been run on ARM hardware (see Install).
+
+On a modern 64-bit machine with a hosted frontier model, OpenCode or
+Codex give you a larger feature set, and temur's lead narrows to
+memory use and prompt size ([docs/COMPARISON.md](docs/COMPARISON.md)).
 
 ## What is proven
 
