@@ -35,6 +35,12 @@
 //! delta); the 6 tool-less summary requests did not. Recorded with
 //! X_BYTE_REF_REGEN=1 on the v0.46.3 text commit itself.
 //!
+//! Re-recorded a fifth time, deliberately, for v0.46.4: prompts/write.txt
+//! and prompts/spreadsheet.txt now say a workbook written this session is
+//! replaced. 40 of 46 requests changed, each by +82 bytes (write.txt +41,
+//! spreadsheet.txt +41); the 6 tool-less summary requests did not. Recorded
+//! with X_BYTE_REF_REGEN=1 on the v0.46.4 text commit itself.
+//!
 //! The original reference was produced on main, never on a later branch:
 //!   git archive 6451532 | tar -x -C <dir>; copy this file into <dir>/tests;
 //!   X_BYTE_REF_REGEN=1 cargo test --test x_byte_identity   (in <dir>)

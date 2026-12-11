@@ -201,7 +201,7 @@ pub(super) fn macro_refusal(shown: &str) -> ToolError {
 fn cannot_edit(shown: &str, reason: &str) -> ToolError {
     let reason = reason.trim().trim_end_matches('.');
     ToolError::failed(format!(
-        "{shown}: temur cannot edit this workbook in place ({reason}); read shows its text; write replaces the whole workbook with one built from your content."
+        "{shown}: temur cannot edit this workbook in place ({reason}); read shows its text; write builds a whole new workbook from your content and saves it beside this one, unless temur wrote this one in this session."
     ))
 }
 

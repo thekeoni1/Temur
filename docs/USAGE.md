@@ -1719,8 +1719,9 @@ itself. The rule covers the six extensions `read` extracts. When
 `write` or `spreadsheet` targets such a document, the file is left
 unchanged and the new content is saved beside it as
 `<stem>.edited.<ext>`, or as `<stem>.edited-2.<ext>`, `-3` and so on
-up to `-999` when that name is held by a file temur did not write. The
-result line names both files. If every one of those names is taken,
+up to `-999` when that name is taken. A name counts as taken when
+anything other than temur's own write occupies it, a dangling link
+included. The result line names both files. If every one of those names is taken,
 nothing is written and the result asks for a new path. Later writes in
 the session to the same path go to that same new file, as long as it
 is still temur's own or has been deleted. A document temur created or
@@ -1731,7 +1732,8 @@ with `--continue` or `--resume` starts without this memory, so every
 existing document counts as yours, including one temur wrote before
 the resume and its own `.edited` copies: the first write to any of
 them is saved beside it under the next free name instead of replacing
-it.
+it. A write to an old `.edited` copy goes to
+`<stem>.edited.edited.<ext>`.
 
 The first `write` or `spreadsheet` call over an existing `.xlsx` in a
 session is refused once, with nothing written: the result says to use

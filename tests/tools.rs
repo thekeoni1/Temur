@@ -5480,7 +5480,7 @@ fn xlsx_edit_refusals_are_exact_and_write_nothing() {
     // sentence (office.rs), whatever calamine or zip reported.
     assert_eq!(
         err,
-        format!("{}: temur cannot edit this workbook in place (temur could not read this workbook: it is malformed or not a spreadsheet); read shows its text; write replaces the whole workbook with one built from your content.", bad.to_str().unwrap())
+        format!("{}: temur cannot edit this workbook in place (temur could not read this workbook: it is malformed or not a spreadsheet); read shows its text; write builds a whole new workbook from your content and saves it beside this one, unless temur wrote this one in this session.", bad.to_str().unwrap())
     );
     // docx and pdf keep today's refusal.
     for ext in ["docx", "pdf"] {
@@ -6096,7 +6096,7 @@ fn xlsx_edit_refuses_a_workbook_over_the_memory_limit() {
     let err = xlsx_edit(&mut ctx, &p, "1,", "3,").unwrap_err().to_string();
     assert_eq!(
         err,
-        format!("{}: temur cannot edit this workbook in place (it is over the 64 MiB memory limit for an in-place edit); read shows its text; write replaces the whole workbook with one built from your content.", p.display())
+        format!("{}: temur cannot edit this workbook in place (it is over the 64 MiB memory limit for an in-place edit); read shows its text; write builds a whole new workbook from your content and saves it beside this one, unless temur wrote this one in this session.", p.display())
     );
     assert_eq!(std::fs::read(&p).unwrap(), original);
     let reg = Registry::standard();
@@ -6126,7 +6126,7 @@ fn xlsx_edit_never_removes_a_temp_file_it_did_not_create() {
     let err = xlsx_edit(&mut ctx, &p, "Marketing,4200", "Marketing,4300").unwrap_err().to_string();
     assert_eq!(
         err,
-        format!("{}: temur cannot edit this workbook in place (could not create a temporary file beside it: .plan.xlsx.temur-edit-{pid}-15.tmp already exists); read shows its text; write replaces the whole workbook with one built from your content.", p.display())
+        format!("{}: temur cannot edit this workbook in place (could not create a temporary file beside it: .plan.xlsx.temur-edit-{pid}-15.tmp already exists); read shows its text; write builds a whole new workbook from your content and saves it beside this one, unless temur wrote this one in this session.", p.display())
     );
     assert_eq!(std::fs::read(&p).unwrap(), original);
     for n in 0..16 {
