@@ -3588,10 +3588,6 @@ fn xlsx_writing_keeps_the_write_tools_own_rules() {
     // has read the file, is that shape. The session that wrote the workbook
     // replaces its own output.
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-    // v047 write guard: the first write over the existing workbook is
-    // refused once; the next proceeds as before.
-    let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap_err().to_string();
-    assert!(err.ends_with(" is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."), "{err}");
     let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap();
     assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, "), "{}", out.output);
     assert!(dir.path().join("rules.edited.xlsx").exists());
@@ -4731,12 +4727,6 @@ fn a_write_over_a_document_leaves_the_original_and_saves_beside_it() {
         assert!(!new.exists(), "{name}");
 
         run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-        // v047 write guard: a workbook's first write is refused once and
-        // writes nothing; a .docx or .pdf is not guarded.
-        if name.ends_with(".xlsx") {
-            assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v2})).is_err());
-            assert!(!new.exists(), "{name}");
-        }
         // The fresh session did not write this file, so it stays as it is,
         // byte for byte, and the content goes to the new path.
         let out = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": v2})).unwrap();
@@ -4870,8 +4860,6 @@ fn a_document_write_that_fails_leaves_the_original_and_no_copy() {
     let too_wide = format!("{}\n", ",".repeat(16_384));
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-    // v047 write guard: the first write is refused before anything is written.
-    assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "x,1\n"})).is_err());
     let err = run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": too_wide}))
         .unwrap_err()
         .to_string();
@@ -4896,7 +4884,6 @@ fn a_failed_write_over_temurs_own_copy_keeps_the_original() {
 
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": fp})).unwrap();
-    assert!(run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).is_err());
     run(&reg, &mut fresh, "write", json!({"filePath": fp, "content": "b,2\n"})).unwrap();
     assert!(new.exists());
 
@@ -4970,9 +4957,6 @@ fn the_spreadsheet_tool_leaves_the_workbook_and_saves_beside_it() {
     // A later session did not write it, so it stays as it is.
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": p.to_str().unwrap()})).unwrap();
-    // v047 write guard: the first call is refused once and writes nothing.
-    assert!(run(&reg, &mut fresh, "spreadsheet", book("two")).is_err());
-    assert!(!new.exists());
     let out = run(&reg, &mut fresh, "spreadsheet", book("two")).unwrap();
     assert_eq!(std::fs::read(&p).unwrap(), first);
     let n = std::fs::metadata(&new).unwrap().len();
@@ -5609,11 +5593,11 @@ fn xlsx_edit_formula_skip_with_a_date_change_refuses_on_the_date() {
     assert_eq!(std::fs::read(&p).unwrap(), original);
 }
 
-/// v047 write guard: the first write to an existing .xlsx is refused with
-/// one exact sentence and changes nothing on disk; the second proceeds and
-/// saves beside the original, which stays as it is (overwrite-p1).
+/// v0.46.4 (the v047 guard removed): the first write to an existing .xlsx
+/// is not refused; it saves beside the original, which stays as it is
+/// (overwrite-p1). Read-first still comes first.
 #[test]
-fn write_guard_refuses_the_first_write_over_an_existing_workbook_once() {
+fn the_first_write_over_an_existing_workbook_saves_beside_it_with_no_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
@@ -5621,30 +5605,26 @@ fn write_guard_refuses_the_first_write_over_an_existing_workbook_once() {
     let prev = dir.path().join("plan.edited.xlsx");
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
-    // Read-first still comes first, and its refusal does not use up the guard.
+    // Read-first still comes first.
     let err = run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "a,1\n"})).unwrap_err().to_string();
     assert!(err.contains("has not been read in this session"), "{err}");
-    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
-    let err = run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "a,1\n"})).unwrap_err().to_string();
-    assert_eq!(
-        err,
-        "Nothing was written: plan.xlsx is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."
-    );
-    assert_eq!(std::fs::read(&p).unwrap(), original);
     assert!(!prev.exists());
-    // The second call, under another spelling of the same path, proceeds.
-    let out = run(&reg, &mut ctx, "write", json!({"filePath": p.to_str().unwrap(), "content": "a,1\n"})).unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "a,1\n"})).unwrap();
     assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("plan.edited.xlsx ("), "{}", out.output);
     assert_eq!(std::fs::read(&p).unwrap(), original);
     assert!(prev.exists());
-    // And after that the path stays unguarded for this session.
-    run(&reg, &mut ctx, "write", json!({"filePath": "plan.xlsx", "content": "b,2\n"})).unwrap();
+    // Another spelling of the same path lands on the same new file.
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": p.to_str().unwrap(), "content": "b,2\n"})).unwrap();
+    assert!(out.output.contains("plan.edited.xlsx ("), "{}", out.output);
+    assert_eq!(std::fs::read(&p).unwrap(), original);
+    assert_eq!(dir_names(dir.path()), ["plan.edited.xlsx", "plan.xlsx"]);
 }
 
-/// v047 write guard: the spreadsheet tool is guarded the same way, and one
-/// refusal covers both tools for that path.
+/// v0.46.4 (the v047 guard removed): the spreadsheet tool is the same, and
+/// either tool's first call is not refused.
 #[test]
-fn write_guard_covers_the_spreadsheet_tool() {
+fn the_first_spreadsheet_call_over_an_existing_workbook_saves_beside_it_with_no_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
@@ -5654,30 +5634,29 @@ fn write_guard_covers_the_spreadsheet_tool() {
     let mut ctx = ctx_in(dir.path());
     let book = json!({"filePath": "./plan.xlsx", "sheets": [{"name": "Plan", "rows": [["Item", "Budget"]]}], "charts": []});
     run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
-    let err = run(&reg, &mut ctx, "spreadsheet", book.clone()).unwrap_err().to_string();
-    assert_eq!(
-        err,
-        "Nothing was written: ./plan.xlsx is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."
-    );
-    assert_eq!(std::fs::read(&p).unwrap(), original);
-    assert!(!prev.exists());
     let out = run(&reg, &mut ctx, "spreadsheet", book).unwrap();
     assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("plan.edited.xlsx ("), "{}", out.output);
     assert_eq!(std::fs::read(&p).unwrap(), original);
     assert!(prev.exists());
 
-    // A refusal by spreadsheet lets a later write through, and the reverse.
+    // A first write, then spreadsheet, on another workbook: both go to the
+    // same new file, and the workbook stays as it is.
     let q = dir.path().join("other.xlsx");
     plan_xlsx(&q);
+    let other = std::fs::read(&q).unwrap();
     run(&reg, &mut ctx, "read", json!({"filePath": "other.xlsx"})).unwrap();
-    assert!(run(&reg, &mut ctx, "write", json!({"filePath": "other.xlsx", "content": "a,1\n"})).is_err());
-    run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "other.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []})).unwrap();
+    let out = run(&reg, &mut ctx, "write", json!({"filePath": "other.xlsx", "content": "a,1\n"})).unwrap();
+    assert!(out.output.contains("other.edited.xlsx ("), "{}", out.output);
+    let out = run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "other.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []})).unwrap();
+    assert!(out.output.contains("other.edited.xlsx ("), "{}", out.output);
+    assert_eq!(std::fs::read(&q).unwrap(), other);
 }
 
-/// v047 write guard: a workbook temur created in this session, by write or
-/// by spreadsheet, is rewritten by either tool with no refusal.
+/// A workbook temur created in this session, by write or by spreadsheet, is
+/// rewritten by either tool with no refusal; a fresh session (as after
+/// --continue) saves beside it, also with no refusal (v0.46.4).
 #[test]
-fn write_guard_leaves_a_workbook_this_session_created_alone() {
+fn a_workbook_this_session_created_is_rewritten_and_a_fresh_session_saves_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Registry::standard();
     let mut ctx = ctx_in(dir.path());
@@ -5689,15 +5668,16 @@ fn write_guard_leaves_a_workbook_this_session_created_alone() {
     assert!(out.output.starts_with("Created "), "{}", out.output);
     run(&reg, &mut ctx, "spreadsheet", json!({"filePath": "made.xlsx", "sheets": [{"name": "S", "rows": [["b"]]}], "charts": []})).unwrap();
     run(&reg, &mut ctx, "write", json!({"filePath": "made.xlsx", "content": "c,3\n"})).unwrap();
+    assert_eq!(dir_names(dir.path()), ["made.xlsx", "new.xlsx"]);
     // A fresh session (as after --continue) finds them existing workbooks.
     let mut fresh = ctx_in(dir.path());
     run(&reg, &mut fresh, "read", json!({"filePath": "new.xlsx"})).unwrap();
-    let err = run(&reg, &mut fresh, "write", json!({"filePath": "new.xlsx", "content": "d,4\n"})).unwrap_err().to_string();
-    assert!(err.starts_with("Nothing was written: new.xlsx is an existing workbook. "), "{err}");
+    let out = run(&reg, &mut fresh, "write", json!({"filePath": "new.xlsx", "content": "d,4\n"})).unwrap();
+    assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("new.edited.xlsx ("), "{}", out.output);
 }
 
 /// v056 (K3 A1): an approver that counts its questions and gives the
-/// answer the test has set, for the interactive guard tests below.
+/// answer the test has set, for the interactive tests below.
 fn counting_approver(
     ctx: &mut ToolCtx,
 ) -> (
@@ -5715,25 +5695,23 @@ fn counting_approver(
     (asked, answer)
 }
 
-const PLAN_GUARD_TEXT: &str = "Nothing was written: plan.xlsx is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows.";
-
-/// v056 (K3 A1): in an interactive session the first write over an
-/// existing workbook is refused before any question, and the retry is
-/// asked once and saves beside it. Same for spreadsheet.
+/// v0.46.4 (the v047 guard removed): in an interactive session the first
+/// write over an existing workbook is asked once and saves beside it. Same
+/// for spreadsheet.
 #[test]
-fn write_guard_interactive_refuses_before_asking_then_asks_once() {
-    guard_refused_then_asked_once("write", json!({"filePath": "plan.xlsx", "content": "a,1\n"}));
+fn interactive_first_write_over_a_workbook_is_asked_once_and_saves_beside_it() {
+    asked_once_and_saved_beside("write", json!({"filePath": "plan.xlsx", "content": "a,1\n"}));
 }
 
 #[test]
-fn write_guard_interactive_spreadsheet_refuses_before_asking_then_asks_once() {
-    guard_refused_then_asked_once(
+fn interactive_first_spreadsheet_over_a_workbook_is_asked_once_and_saves_beside_it() {
+    asked_once_and_saved_beside(
         "spreadsheet",
         json!({"filePath": "plan.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []}),
     );
 }
 
-fn guard_refused_then_asked_once(tool: &str, input: serde_json::Value) {
+fn asked_once_and_saved_beside(tool: &str, input: serde_json::Value) {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("plan.xlsx");
     plan_xlsx(&p);
@@ -5743,22 +5721,18 @@ fn guard_refused_then_asked_once(tool: &str, input: serde_json::Value) {
     let mut ctx = ctx_in(dir.path());
     let (asked, _answer) = counting_approver(&mut ctx);
     run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
-    let err = run(&reg, &mut ctx, tool, input.clone()).unwrap_err().to_string();
-    assert_eq!(err, PLAN_GUARD_TEXT, "{tool}");
-    assert_eq!(asked.get(), 0, "{tool}: no question for a call the guard refuses");
-    assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}");
-    assert!(!prev.exists(), "{tool}");
+    assert_eq!(asked.get(), 0, "{tool}");
     let out = run(&reg, &mut ctx, tool, input).unwrap();
-    assert_eq!(asked.get(), 1, "{tool}: the retry is asked once");
+    assert_eq!(asked.get(), 1, "{tool}: the first call is asked once");
     assert!(out.output.contains(" was NOT changed. Your content was saved as a new file, ") && out.output.contains("plan.edited.xlsx ("), "{tool}: {}", out.output);
     assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}");
     assert!(prev.exists(), "{tool}");
 }
 
-/// v056 (K3 A1): a denied retry writes nothing and says so; the guard is
-/// already used, so the next call is asked once and saves beside it.
+/// A denied first write over a workbook writes nothing and says so; the
+/// next call is asked once and saves beside it (v0.46.4, no guard).
 #[test]
-fn write_guard_interactive_denied_retry_then_approved() {
+fn interactive_denied_write_over_a_workbook_then_approved() {
     use temur::tools::ApprovalAnswer;
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("plan.xlsx");
@@ -5770,8 +5744,6 @@ fn write_guard_interactive_denied_retry_then_approved() {
     let (asked, answer) = counting_approver(&mut ctx);
     let input = json!({"filePath": "plan.xlsx", "content": "a,1\n"});
     run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
-    let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
-    assert_eq!(err, PLAN_GUARD_TEXT);
     assert_eq!(asked.get(), 0);
     answer.set(ApprovalAnswer::Deny);
     let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
@@ -5787,8 +5759,7 @@ fn write_guard_interactive_denied_retry_then_approved() {
     assert!(prev.exists());
 }
 
-/// v056 (K3 A1): a new workbook has no guard and is asked once, by
-/// either tool.
+/// v056 (K3 A1): a new workbook is asked once, by either tool.
 #[test]
 fn write_guard_interactive_new_workbook_is_asked_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -5805,17 +5776,16 @@ fn write_guard_interactive_new_workbook_is_asked_once() {
 
 /// Dogfood fixes p2 (P1, 2026-12-08): read-first is decided before the
 /// question. An unread existing workbook is refused by read-first with no
-/// question (v0.45.8 asked first, then refused whatever the answer); the
-/// refusal does not use up the guard: after a read, the guard refuses with
-/// no question and the retry is asked once, like the v0.45.6 ask-once pin.
+/// question (v0.45.8 asked first, then refused whatever the answer); after
+/// a read the call is asked once and saves beside it (v0.46.4, no guard).
 /// Same for spreadsheet.
 #[test]
-fn write_guard_interactive_read_first_refuses_before_asking() {
+fn interactive_read_first_refuses_a_workbook_before_asking() {
     read_first_refused_then_asked_once("write", json!({"filePath": "plan.xlsx", "content": "a,1\n"}));
 }
 
 #[test]
-fn write_guard_interactive_spreadsheet_read_first_refuses_before_asking() {
+fn interactive_spreadsheet_read_first_refuses_a_workbook_before_asking() {
     read_first_refused_then_asked_once(
         "spreadsheet",
         json!({"filePath": "plan.xlsx", "sheets": [{"name": "S", "rows": [["a"]]}], "charts": []}),
@@ -5837,11 +5807,8 @@ fn read_first_refused_then_asked_once(tool: &str, input: serde_json::Value) {
         "{tool}"
     );
     assert_eq!(asked.get(), 0, "{tool}: no question for a call read-first refuses");
-    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
-    let err = run(&reg, &mut ctx, tool, input.clone()).unwrap_err().to_string();
-    assert_eq!(err, PLAN_GUARD_TEXT, "{tool}");
-    assert_eq!(asked.get(), 0, "{tool}: the guard refuses with no question");
     assert_eq!(std::fs::read(&p).unwrap(), original, "{tool}");
+    run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
     run(&reg, &mut ctx, tool, input).unwrap();
     assert_eq!(asked.get(), 1, "{tool}: one question in all");
     // overwrite-p1: the workbook stays as it is; the content is beside it.
@@ -5900,9 +5867,9 @@ fn checks_before_read_first_still_fail_after_the_question() {
 }
 
 /// v056 (K3 A1): after "allow for this session" there is no question, and
-/// the guard refuses inside the tool as before.
+/// the first write over a workbook saves beside it (v0.46.4, no guard).
 #[test]
-fn write_guard_interactive_session_allow_keeps_the_guard() {
+fn interactive_session_allow_then_a_write_over_a_workbook_saves_beside_it() {
     use temur::tools::ApprovalAnswer;
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("plan.xlsx");
@@ -5916,14 +5883,14 @@ fn write_guard_interactive_session_allow_keeps_the_guard() {
     assert_eq!(asked.get(), 1);
     run(&reg, &mut ctx, "read", json!({"filePath": "plan.xlsx"})).unwrap();
     let input = json!({"filePath": "plan.xlsx", "content": "a,1\n"});
-    let err = run(&reg, &mut ctx, "write", input.clone()).unwrap_err().to_string();
-    assert_eq!(err, PLAN_GUARD_TEXT);
+    let out = run(&reg, &mut ctx, "write", input).unwrap();
+    assert!(out.output.contains("plan.edited.xlsx ("), "{}", out.output);
     assert_eq!(std::fs::read(&p).unwrap(), original);
-    run(&reg, &mut ctx, "write", input).unwrap();
     assert_eq!(asked.get(), 1, "no question after a session allow");
 }
 
-/// v047 write guard: a .docx and a text file are not guarded.
+/// A .docx and a text file: a fresh session's write saves the .docx beside
+/// and replaces the text file.
 #[test]
 fn write_guard_leaves_other_files_alone() {
     let dir = tempfile::tempdir().unwrap();

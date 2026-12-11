@@ -304,17 +304,6 @@ pub struct ToolCtx {
     /// to the same requested path lands on the same new file. Starts empty,
     /// like `own_document_writes`, and for the same reason.
     document_redirects: std::collections::HashMap<PathBuf, PathBuf>,
-    /// v047 write guard: canonical paths of existing `.xlsx` workbooks whose
-    /// first write or spreadsheet call this session refused with a pointer
-    /// to edit. The next such call to the same path proceeds. Lives here
-    /// with the other per-session file state, so it survives compaction and
-    /// /clear and starts empty on `--continue`/`--resume` and on restart.
-    xlsx_replace_refused: std::collections::HashSet<PathBuf>,
-    /// v047 write guard: canonical paths of the `.xlsx` workbooks write or
-    /// spreadsheet created this session (the path did not exist before the
-    /// call). Rewriting one's own new workbook is not guarded. Same
-    /// lifetime as `xlsx_replace_refused`.
-    created_workbooks: std::collections::HashSet<PathBuf>,
     /// F28: per canonical path, the line ranges a `read` showed this
     /// session, keyed to the file's length and modification time at that
     /// read. Edit's block-anchor match splices only inside them. Three
@@ -354,8 +343,6 @@ impl ToolCtx {
             last_reads: std::collections::HashMap::new(),
             own_document_writes: std::collections::HashMap::new(),
             document_redirects: std::collections::HashMap::new(),
-            xlsx_replace_refused: std::collections::HashSet::new(),
-            created_workbooks: std::collections::HashSet::new(),
             shown: std::collections::HashMap::new(),
             pending_shown: Vec::new(),
             deferring_shown: false,
@@ -461,33 +448,6 @@ impl ToolCtx {
             "Nothing was written: {} is an existing document, and every name for a new copy beside it is taken; write to a new path instead.",
             path.display()
         )))
-    }
-
-    /// v047 write guard, for write on a `.xlsx` path and for spreadsheet:
-    /// the first call that would replace an existing workbook (a regular
-    /// file, not one this session created, not already refused once) is
-    /// refused with a pointer to edit, and the path is remembered so the
-    /// next call proceeds as before. Paths compare canonicalized, as
-    /// read-first does. `shown` is the path as the model gave it.
-    pub fn xlsx_replace_guard(&mut self, path: &std::path::Path, shown: &str) -> Result<(), ToolError> {
-        if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
-            return Ok(());
-        }
-        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if self.created_workbooks.contains(&canon) || self.xlsx_replace_refused.contains(&canon) {
-            return Ok(());
-        }
-        self.xlsx_replace_refused.insert(canon);
-        Err(ToolError::failed(format!(
-            "Nothing was written: {shown} is an existing workbook. To save your content beside it, call this tool again with the same path; the workbook stays as it is and the result gives the new name. To change cells instead, use edit on the text read shows."
-        )))
-    }
-
-    /// v047 write guard: remember a workbook write or spreadsheet created
-    /// (the path did not exist before the call).
-    pub fn record_created_workbook(&mut self, path: &std::path::Path) {
-        self.created_workbooks
-            .insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
     }
 
     /// F28: record that a read showed lines `first..=last` of `path`, which

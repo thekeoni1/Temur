@@ -54,7 +54,7 @@ struct SeriesIn {
     values: String,
 }
 
-/// The checks `execute` makes before the v047 workbook guard, in order:
+/// The checks `execute` makes before it writes, in order:
 /// resolve the path, the .xlsx-name check, the T18 key guard, whether the
 /// path exists ([`before_read_first`]), then read-first ([`read_first`]).
 /// Shared with [`SpreadsheetTool::refusal_before_ask`] so the two cannot
@@ -180,31 +180,19 @@ impl Tool for SpreadsheetTool {
     /// - read-first: refused here, before the question. `execute` would
     ///   refuse the call whatever the answer, so asking first only cost a
     ///   question whose yes changed nothing (v0.45.8 dogfood: replacing an
-    ///   unread workbook asked 2-3 times);
-    /// - the v047 workbook guard (v056, K3 A1): refused here, as before.
+    ///   unread workbook asked 2-3 times).
     fn refusal_before_ask(&self, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
         // execute's own parse, on a copy: the same result, and no second
         // serde path (parsing from &Value added about 22 KB to the i686
         // binary, v056 G).
         let p: Params = parse_input(input.clone()).ok()?;
         let (path, existed) = before_read_first(&p, ctx).ok()?;
-        if let Err(e) = read_first(&path, existed, ctx) {
-            return Some(e);
-        }
-        if !existed {
-            return None;
-        }
-        ctx.xlsx_replace_guard(&path, &p.file_path).err()
+        read_first(&path, existed, ctx).err()
     }
 
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
         let p: Params = parse_input(input)?;
         let (path, existed) = before_guard(&p, ctx)?;
-        // v047 write guard, as in write: the first call over an existing
-        // workbook is refused once with a pointer to edit.
-        if existed {
-            ctx.xlsx_replace_guard(&path, &p.file_path)?;
-        }
 
         let sheets: Vec<SheetSpec> = p
             .sheets
@@ -287,9 +275,6 @@ impl Tool for SpreadsheetTool {
         }
         ctx.record_read(&target);
         ctx.record_document_write(&target);
-        if !target_existed {
-            ctx.record_created_workbook(&target);
-        }
 
         let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
         let sheet_count = sheets.len();

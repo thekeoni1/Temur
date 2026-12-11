@@ -9,7 +9,7 @@ struct Params {
     content: String,
 }
 
-/// The checks `execute` makes before the v047 workbook guard, in order:
+/// The checks `execute` makes before it writes, in order:
 /// resolve the path, the T18 key guard, the symlink checks, whether the
 /// path exists ([`before_read_first`]), then read-first
 /// ([`read_first`]). Shared with [`WriteTool::refusal_before_ask`] so the
@@ -108,8 +108,7 @@ impl Tool for WriteTool {
     /// - read-first: refused here, before the question. `execute` would
     ///   refuse the call whatever the answer, so asking first only cost a
     ///   question whose yes changed nothing (v0.45.8 dogfood: replacing an
-    ///   unread workbook asked 2-3 times);
-    /// - the v047 workbook guard (v056, K3 A1): refused here, as before.
+    ///   unread workbook asked 2-3 times).
     fn refusal_before_ask(&self, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
         // `execute`'s parse succeeds exactly when both fields are strings
         // (`Params` ignores other keys), so this is the same test without
@@ -120,17 +119,7 @@ impl Tool for WriteTool {
             return None;
         }
         let (path, existed) = before_read_first(file_path, ctx).ok()?;
-        if let Err(e) = read_first(&path, existed, ctx) {
-            return Some(e);
-        }
-        let xlsx = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
-        if !(xlsx && existed) {
-            return None;
-        }
-        ctx.xlsx_replace_guard(&path, file_path).err()
+        read_first(&path, existed, ctx).err()
     }
 
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
@@ -165,15 +154,6 @@ impl Tool for WriteTool {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
         let as_document = super::office::writes_as_document(&ext);
-        // v047 write guard: the first write over an existing workbook is
-        // refused once with a pointer to edit; the next one proceeds.
-        if ext == "xlsx" && existed {
-            ctx.xlsx_replace_guard(&path, &p.file_path)?;
-        }
-        // v056 (K3 A1): after the guard, so the check the registry runs
-        // before asking (which stops at the guard) creates nothing. When
-        // the guard runs the file exists, so its parent does too and this
-        // was a no-op at its old place before the guard.
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ToolError::failed(e.to_string()))?;
         }
@@ -238,9 +218,6 @@ impl Tool for WriteTool {
         // output (e.g. iterating on a generated file) need no re-read. Keyed
         // on the path actually written.
         ctx.record_read(&target);
-        if ext == "xlsx" && !target_existed {
-            ctx.record_created_workbook(&target);
-        }
         // T65 P1: a document is remembered more precisely than that, by the
         // bytes it was left holding, so the next write over the same path
         // can tell temur's own output from the user's document.
