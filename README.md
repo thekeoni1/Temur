@@ -188,7 +188,7 @@ One-liner (detects your arch, downloads, verifies the checksum, installs to
 `~/.local/bin`; refuses to install anything unverified):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/thekeoni1/Temur/v0.46.2/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/thekeoni1/Temur/v0.46.3/scripts/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
@@ -199,7 +199,7 @@ For the 32-bit binary on such a box, run the one-liner under `setarch
 i686`, or use the manual install below.
 
 Piping to `sh` is a trust decision: [read the script
-first](https://github.com/thekeoni1/Temur/blob/v0.46.2/scripts/install.sh) if
+first](https://github.com/thekeoni1/Temur/blob/v0.46.3/scripts/install.sh) if
 you prefer. The checksum step defends against transport corruption and a
 mismatched artifact. It is not a substitute for trusting the release source,
 since the sums come from the same place as the binaries.
@@ -211,10 +211,10 @@ so copy it fresh each time; `temur --version` shows what is installed.
 Manual install (example: x86_64; substitute your triple):
 
 ```sh
-curl -fsSLO https://github.com/thekeoni1/Temur/releases/download/v0.46.2/temur-v0.46.2-x86_64-unknown-linux-musl
-curl -fsSLO https://github.com/thekeoni1/Temur/releases/download/v0.46.2/SHA256SUMS
+curl -fsSLO https://github.com/thekeoni1/Temur/releases/download/v0.46.3/temur-v0.46.3-x86_64-unknown-linux-musl
+curl -fsSLO https://github.com/thekeoni1/Temur/releases/download/v0.46.3/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-install -m 755 temur-v0.46.2-x86_64-unknown-linux-musl ~/.local/bin/temur
+install -m 755 temur-v0.46.3-x86_64-unknown-linux-musl ~/.local/bin/temur
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
