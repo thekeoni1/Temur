@@ -19433,3 +19433,157 @@ was logged at the start of every gate and eval run.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.2 ship record
+
+2026-12-10. **Fixes after v0.46.1, shipped at tag `v0.46.2`.** A PATCH
+release: when no skills are installed, temur no longer registers the
+`skill` tool (D22). The range is `f018966..3525d16`, 6 commits:
+
+- fix: `a27f557` (skill tool only when a skill is installed)
+- ROADMAP items: `7d56aa3` (D22, already on main before this ship) and
+  `46180ae` (the resume overwrite seen in the skill-gate eval)
+- a comment: `e493c2b` (doctor's skill enumeration)
+- the docs (`5450097`) and the bump (`3525d16`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 12 files changed, 229 insertions and 37
+deletions; under `src/` and `tests/`, 6 files, 158 insertions and 27
+deletions.
+
+- **Product code change:** `Registry::for_session` registers the
+  `skill` tool only when the startup skill enumeration is non-empty;
+  `main.rs` and doctor's tool-definition probe both build through it.
+  The asset sizes changed (below).
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+
+### The fix's measurement
+
+The measurement behind the fix is the skill-gate report's GPU run
+(`/home/dev/release-logs/skill-gate/REPORT.txt`), not this release's
+CPU smoke eval. Qwen3.5-4B, task 10 (resume-feedback), 40 runs per arm:
+runs that called `skill` 4/40 at v0.46.1 and 0/40 with the fix; runs
+stopped by the failed-batch rule 2/40 and 0/40.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1321 s (22m01s). Of the four tasks outside the nine,
+resume-feedback (D22), memo-docx and pdf-section passed; summary-pdf
+failed.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was this
+  gate's tools test binary (`tools-41044c5fbee71a99`).
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256 (`7b2ced33...`).
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`.
+- **summary-pdf:** the grader is a case-sensitive
+  `grep -qE 'Tinyq[- ]Rollout'` (`scripts/weak_model_eval.sh:986`); the
+  prompt says "Tinyq-Rollout" and the model wrote "TinyQ-Rollout". The
+  operator accepted the result as is. It was not rerun or re-scored.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 21 of 22 samples.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.1 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,700,340 | 8.70 | 8,699,700 | +640 | 1,299,660 under |
+| x86_64 | 10,301,712 | 10.30 | 10,300,880 | +832 | 301,712 over |
+| aarch64 | 8,369,304 | 8.37 | 8,368,664 | +640 | 1,630,696 under |
+| armv7 | 8,056,496 | 8.06 | 8,055,728 | +768 | 1,943,504 under |
+
+The README gives exact sizes: 8,700,340 bytes on i686 and 10,301,712
+bytes on x86_64, equal to the gated assets. The i686 asset is 299,660
+bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0462/`. The test-result sums below
+strip ANSI codes, ESC ( B and the \x0e/\x0f bytes. `git rev-parse HEAD`
+was logged at the start of every gate and eval run.
+
+- **Local server stopped:** every gate ran with the local llama-server
+  stopped and nothing listening on 127.0.0.1:8080 (0 temur-llama
+  containers, 0 listeners, logged before each run).
+- **Bump:** `scripts/bump_version.sh 0.46.2` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and 5 README
+  pin lines. The size sentence had been updated by hand in the docs
+  commit. Nothing was reverted.
+- **release.sh at `3525d16`:** in a pty, exited 0.
+  - check.sh ran on both paths, with "OK: 17 suites" and 54 test-result
+    lines summing to 3,527 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8700340 bytes, 299660
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - `scripts/metadata_drift.sh` matched all 4 profiles.
+  - `scripts/install_test.sh` passed 6/6 against file:// mirrors, with
+    no server.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256
+  `6bc079c8...`).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.2` points at `3525d16`, tag object
+  `301032c7c9d20f9aff81e556be4f20aa8ab228e8`. The message is
+  `temur v0.46.2 - skill tool only when a skill is installed`.
+- **Push:** `git push origin main v0.46.2` moved main
+  `7d56aa3..3525d16` and added the tag. The remote carries 66 tags.
+- **CI:** run 48677388609 on `3525d16` passed in one attempt, with
+  both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.2`, release id
+  477486131.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets.
+  - The notes are the CHANGELOG v0.46.2 section body (178 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG is dated 2026-12-10 (local date). The
+  release was published 2026-12-11T00:05:03Z (UTC).
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.2`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `7b2ced33e1ab64d9b0c58f7515e09e5d966df2ea24514fbdc4906dc8968df778` |
+| x86_64-unknown-linux-musl | `d6cc7e67f159f3f581a7bb3da4aade2af977f35b8c9617da7d066e4a08ea0886` |
+| aarch64-unknown-linux-musl | `d2cb41cf95085644160f347e773e8e4e558e614f721043b0770e7e2ef245d438` |
+| armv7-unknown-linux-musleabihf | `74c252164df589538ca30a94732904afd77e15dd4d93733cd389ca6059c2d516` |
+| SHA256SUMS (428 bytes) | `6bc079c8248202b2121fa1c51989b38034ffffb8aa8a74cab588cb50cba63f0d` |
+
+### Corrections
+
+- **Implementation, STOP 1 report:** the doctor.rs line numbers it gave
+  for the probe checks were those from before the comment commit
+  (planning's correction). Its x86_64 "was" size, 10,301,704, is
+  v0.45.8's; v0.46.1's is 10,300,880, so x86_64 grew 832 bytes, not 8.
+  The README and the table above carry the right figures.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release; the D22 PASS in it is one run.
+- **The fix:** the 4/40 to 0/40 figure is one GPU measurement on one
+  model and one task. It does not show how other models or tasks
+  behave, nor why the model reached for `skill`.
+- **summary-pdf:** one FAIL from the grader's case match; nothing is
+  claimed about the task's rate.
+- **The resume overwrite (ROADMAP):** queued, not fixed. What an
+  interactive user would see is not measured.
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with the local server stopped.
+- **Assets:** no dogfood or soak of the published v0.46.2 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
