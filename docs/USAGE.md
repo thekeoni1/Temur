@@ -1714,27 +1714,33 @@ is written as `?` and the tool's result says how many were replaced,
 so the model can tell you; bold and italic are flattened to plain in
 a PDF.
 
-An existing document is never destroyed by a write. The rule covers the
-six extensions `read` extracts, and the file is first renamed to
-`<stem>.previous.<ext>` beside it, with the result line naming the copy.
-The copy holds the last version temur did not write itself: iterating on
-a document in one session moves your original aside once, and temur's
-later writes replace only their own output, with the result line then
-saying the original is still there. A file changed outside temur since
-its last write, a save from Excel or Word, is your newest version and
-moves aside in its turn, replacing the older copy. One copy is kept.
-Delete it when you are done; temur's own writes never recreate it. A
-session resumed with `--continue` or `--resume` starts without this
-memory, so its first overwrite of a document moves the current file
-aside, replacing the copy.
+A write never changes an existing document that temur did not write
+itself. The rule covers the six extensions `read` extracts. When
+`write` or `spreadsheet` targets such a document, the file is left
+unchanged and the new content is saved beside it as
+`<stem>.edited.<ext>`, or as `<stem>.edited-2.<ext>`, `-3` and so on
+up to `-999` when that name is held by a file temur did not write. The
+result line names both files. If every one of those names is taken,
+nothing is written and the result asks for a new path. Later writes in
+the session to the same path go to that same new file, as long as it
+is still temur's own or has been deleted. A document temur created or
+wrote itself in the session is replaced directly. A file changed
+outside temur since its last write, a save from Excel or Word, counts
+as yours again and is left unchanged in its turn. A session resumed
+with `--continue` or `--resume` starts without this memory, so every
+existing document counts as yours, including one temur wrote before
+the resume and its own `.edited` copies: the first write to any of
+them is saved beside it under the next free name instead of replacing
+it.
 
 The first `write` or `spreadsheet` call over an existing `.xlsx` in a
 session is refused once, with nothing written: the result says to use
 `edit` to change cells, or to call the same tool again with the same
-path to replace the whole workbook. That second call proceeds as
-above. A workbook temur created in the same session is not refused,
-and other file types are not affected. Like the copy rule, this
-memory lasts the session, through compaction, and a session resumed
+path to save the content beside the workbook, which stays as it is.
+That second call proceeds as above. A workbook temur created in the
+same session is not refused, and other file types are not affected.
+Like the rule above, this memory lasts the session, through
+compaction, and a session resumed
 with `--continue` or `--resume` starts without it.
 
 `edit` changes an existing `.xlsx` in place, cell by cell. It works on
@@ -1763,7 +1769,8 @@ a directory the user cannot write to. A workbook the user cannot write
 is refused. edit also refuses a workbook too large to lay
 out within its 64 MiB memory limit for an in-place edit; `read` and
 `write` still take it. A macro-enabled `.xlsm`, a `.docx` and a `.pdf`
-are not edited in place; `write` replaces a `.docx` or a `.pdf` whole.
+are not edited in place; `write` builds a whole new `.docx` or `.pdf`,
+saved beside the original by the rule above.
 
 Math written as LaTeX into a `.docx` or a `.pdf` is rendered the way the
 screen renders a reply.
