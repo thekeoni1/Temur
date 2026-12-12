@@ -1403,9 +1403,12 @@ temur 0.5.0 (model=qwen3-1.7b, thinking=false)
   [!] provider: openai-compat · model: qwen3-1.7b
 ```
 
-`/model --save` (no id) persists whatever is currently active. `--save`
-with a profile name is a clean error: the startup profile is the
-`profile` key in config.json, which stays a hand edit.
+`/model --save` (no id) persists whatever is currently active.
+`/model <profile> --save` switches to that profile and, once it is
+active, writes it as the `profile` key in config.json, which sets the
+profile temur starts with. The notice reads
+`saved "profile": "<name>" to <path>`. If the switch fails, the file is
+left unchanged.
 
 A reasoning model (Qwen3 Thinking, DeepSeek-R1 and the like) served by
 llama.cpp streams its reasoning ahead of the answer. temur shows it as

@@ -1619,6 +1619,8 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   mechanism at a different key. Shape: `/model <profile> --save` writes
   `profile` and says so; the wizard's closing notice and USAGE stop
   telling the user to hand-edit.
+  Done in v0.37.0 (T64 P0 R1, `4ce99f1`). USAGE's "Switching models"
+  paragraph still called it a hand edit until 2026-12-12.
 - **The raw-id advisory fires on a listed Gemini id.** `/model
   gemini-flash-latest` prints "not in the last /models listing" although
   the id is listed: `raw_model_switch` compares `m.id == id` exactly and
@@ -1626,6 +1628,7 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   records the prefix). Compare the bare form on both sides; the same
   listing feeds Tab completion and the post-/models "active model is not
   in this listing" line. One test on a `models/`-prefixed listing.
+  Done in v0.37.0 (T64 P0 R2, `4ce99f1`).
 - **The T45 LaTeX pass leaves spacing and wrapper commands in prose.**
   Observed: `y = x² - 2x + 3 \quad \text{or in vertex form:} \quad y =
   (x - 1)² + 2` renders with the exponents lifted and `\quad`, `\text{}`
@@ -1633,6 +1636,8 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   only. Inside math spans: `\quad \qquad \, \; \: \!` become spaces,
   `\text \mathrm \textbf \textit \mathbf` unwrap to their argument, `~`
   becomes a space; `\frac` and friends stay honest source by design.
+  Done in v0.37.0 (T64 P0 R3, `4ce99f1`), except that `\!` renders as
+  nothing (Ruling T64-6).
 
 ### Faster context folds on local models (v0.45.8, 2026-12-05)
 
