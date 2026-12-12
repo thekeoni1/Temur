@@ -19785,3 +19785,199 @@ Planning ruled these out of this ship. They are queued, not fixed:
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.4 ship record
+
+2026-12-12. **Fixes after v0.46.3, shipped at tag `v0.46.4`.** A PATCH
+release: temur's write and spreadsheet tools no longer refuse the first
+call over an existing workbook; the call goes ahead and, by the
+v0.46.3 rule, the workbook is left unchanged and the new one is saved
+beside it. The range is `08ea11e..056caa6`, 6 commits:
+
+- text: `8f26fc6` (edit's `cannot_edit` refusal and the write and
+  spreadsheet prompts say a write saves beside, except a workbook temur
+  wrote in the session; USAGE notes on a taken name and on a write to
+  an old `.edited` copy after a resume; four x_byte_identity fixtures
+  re-recorded, 40 of 46 requests +82 bytes). This closes the v0.46.3
+  "Carried to v0.46.4" items: `xlsx.rs:203`, the two prompt lines,
+  and USAGE (b) and (c) here; USAGE (a), the guard after a resume, by
+  the guard's removal and `23ece7b`.
+- eval: `d03e7d3` (task 14, change one cell of an existing workbook,
+  run only with `EVAL_ONLY=14`; `tests/harness_compare_drift.sh` holds
+  it out)
+- fix: `fd6729a` (the refuse-once workbook guard removed)
+- text: `23ece7b` (USAGE no longer describes the guard)
+- the docs (`25300c1`) and the bump (`056caa6`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 21 files changed, 322 insertions and
+260 deletions; under `src/` and `tests/`, 13 files, 130 insertions and
+225 deletions.
+
+- **Product code change:** `xlsx_replace_guard`,
+  `xlsx_replace_refused`, `created_workbooks` and
+  `record_created_workbook` are gone from `src/tools/mod.rs`, with
+  their calls in `write.rs` and `spreadsheet.rs`. Read-first, the
+  save-beside rule and the replacement of temur's own write are
+  unchanged. In an interactive session the approval question for a
+  write over an existing workbook now comes on the first call instead
+  of the retry, once per save as before. The asset sizes changed
+  (below).
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+
+### The guard removal's measurement
+
+The measurement behind removing the guard is the v0464-p1 report's GPU
+run (`/home/dev/release-logs/v0464-p1/REPORT.txt`), not this release's
+CPU smoke eval. Qwen3.5-4B, new task 14 (change one cell of an existing
+workbook), 40 runs per arm: edited in place 40/40 with the guard and
+38/40 without; the other two runs without it saved a copy beside the
+workbook; damaged originals 0 in both arms.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1397 s (23m17s). The four tasks outside the nine,
+resume-feedback (D22), memo-docx, summary-pdf and pdf-section, all
+passed. T59 find-needle printed `glob=*.txt plain` (informational).
+Task 14 was not in the default task list and did not run.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was this
+  gate's tools test binary (`tools-28237d46159eccd4`).
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256 (`33340d86...`).
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`, and its summary names
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 23 of 24 samples.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.3 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,702,836 | 8.70 | 8,705,460 | -2,624 | 1,297,164 under |
+| x86_64 | 10,304,016 | 10.30 | 10,306,320 | -2,304 | 304,016 over |
+| aarch64 | 8,370,072 | 8.37 | 8,377,112 | -7,040 | 1,629,928 under |
+| armv7 | 8,058,672 | 8.06 | 8,061,232 | -2,560 | 1,941,328 under |
+
+The README gives exact sizes: 8,702,836 bytes on i686 and 10,304,016
+bytes on x86_64, equal to the gated assets. The i686 asset is 297,164
+bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0464/`. The test-result sums below
+strip ANSI codes, ESC ( B, the \x0e/\x0f bytes and CR. `git rev-parse
+HEAD` was logged at the start of every gate and eval run.
+
+- **Nothing on :8080:** every gate ran with nothing answering on
+  127.0.0.1:8080. Before and after each release.sh run: 0 listeners
+  and `curl http://127.0.0.1:8080/health` returned 000 (rc=7); 0
+  temur-llama containers before each run and after the gate (the final
+  run's after-probe did not count containers). During the runs the port was probed with each
+  memory sample: 45 samples in the gate and 32 in the final run, all
+  with 0 listeners.
+- **serve.sh:** `git diff --stat 08ea11e HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.4` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and 5 README
+  pin lines. The size sentence had been updated by hand in the docs
+  commit, from sizes measured at `23ece7b`. Nothing was reverted.
+- **release.sh at `056caa6`:** in a pty, exited 0.
+  - check.sh ran on both paths, with "OK: 17 suites" and 54 test-result
+    lines summing to 3,536 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8702836 bytes, 297164
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD (release.sh does
+    not call them): `scripts/metadata_drift.sh` matched all 4
+    profiles, and `scripts/install_test.sh` passed 6/6 against file://
+    mirrors, with no server.
+- **Final release.sh at the tag:** exited 0 with the same counts (54
+  lines, 3,536 passed, 0 failed; `gate-sums.txt`). Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256
+  `f81fb236...`).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.4` points at `056caa6`, tag object
+  `cb1aca1f955588584741b1049a454a652981b817`. The message is
+  `temur v0.46.4 - a write over a workbook is no longer refused first`.
+- **Push:** `git push origin main v0.46.4` moved main
+  `08ea11e..056caa6` and added the tag. The remote carries 68 tags.
+- **CI:** run 48988524072 on `056caa6` passed in one attempt
+  (`run_attempt` 1, `ci-attempt.txt`), with
+  both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.4`, release id
+  479567881.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.4 section body (548 bytes); the
+    body GitHub returns is byte-identical to the file sent, once the
+    trailing newline that jq adds is removed.
+- **Dates:** the CHANGELOG is dated 2026-12-12. The tag was made
+  2026-12-12T14:46:48Z and the release published 2026-12-12T15:04:57Z
+  (UTC), the same day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.4`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `33340d869e1b248818a2c08aea08736c06fb81583dacb8faa8e7b321ca3af967` |
+| x86_64-unknown-linux-musl | `de6d7fdc8601c0065ab9dc1a23d646f9b6fa3578782ca26255315f0485be9811` |
+| aarch64-unknown-linux-musl | `099d59d1c79d96cd4a5642bdc2909d49a69d70c9b797437710b88d11e8fb86b5` |
+| armv7-unknown-linux-musleabihf | `2e63de40d47879cee00c356e8416c08456343ab816515efaa55260e7f6a64f43` |
+| SHA256SUMS (428 bytes) | `f81fb236b4486384c0f468cb44412b578ebbc7d32caff53ca87b0ff309c33048` |
+
+### Corrections
+
+- **Implementation, STOP 1 report:** the independent check found five
+  points, all accepted by planning; each wrong assumption is named:
+  1. The draft said the step 1 `git fetch` was logged. Assumed: a
+     command inside a logged block leaves a line; it printed nothing,
+     so the record is the `.git/FETCH_HEAD` time.
+  2. The test sum had no log of its own. Assumed: a figure in the
+     report was enough; `gate-sums.txt` was added.
+  3. The diffs and the log sha256 list were named, not included and
+     pinned. Assumed: a path meets "send the diffs".
+  4. The task-list script kept a header from the phase 1 copy
+     describing a run it no longer did, and wrote scratch files under
+     the session scratchpad in /tmp. Assumed: a copied script's header
+     still described it, and the scratchpad was not "/tmp".
+  5. The sampling interval was given as 15 s (about 17.5 s in fact),
+     and three line citations were off by one or two. Assumed: the
+     script's sleep was the interval, and line numbers from memory.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release; the D22 and document-task PASSes in it are one run
+  each.
+- **The guard removal:** the 40/40 and 38/40 figures are one GPU
+  measurement on one model (Qwen3.5-4B) and one task (one cell, no
+  formulas or dates). They do not show how other models, other
+  workbook changes or formula and date cells behave.
+- **An interactive user:** the eval runs unattended. What a person sees
+  when the approval question moves from the retry to the first call is
+  not measured.
+- **The copy runs:** without the guard, one of the two copy runs (B run
+  18) went on to 77 bash calls and ran out of context; the original was
+  unchanged. How often a model keeps going after a save-beside write is
+  not measured.
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with nothing on :8080.
+- **Assets:** no dogfood or soak of the published v0.46.4 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
