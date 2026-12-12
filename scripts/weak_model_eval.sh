@@ -38,6 +38,13 @@
 # cell of an existing workbook to change and classifies the run as INPLACE
 # (the PASS), COPY, DAMAGED or NONE through temur's own read; see its block.
 #
+# Task 15 (document-copy) runs ONLY when EVAL_ONLY=15, the same way. It asks
+# for one line of an existing .docx to change and records what the model does
+# after temur saves its write beside the original (notes.edited.docx): stop
+# and name the copy, stop without naming it, go after the original, or run on
+# to the context limit, a stop guard or the timeout. It has no PASS; see its
+# block.
+#
 # Nothing is ever pulled or downloaded here: preflight prints the exact
 # pull command and exits if an image is missing.
 #
@@ -62,8 +69,8 @@
 #         EVAL_RUNS          how many times the nine tasks repeat (default 1);
 #                            the server and the pod are built ONCE and shared
 #                            across runs, so only model sampling varies
-#         EVAL_ONLY          run only task <n> (1..14) instead of the nine
-#                            plus tasks 10 to 13. Task 14 runs only this way. The SCORE line and the archived
+#         EVAL_ONLY          run only task <n> (1..15) instead of the nine
+#                            plus tasks 10 to 13. Tasks 14 and 15 run only this way. The SCORE line and the archived
 #                            results file both carry "(EVAL_ONLY=<n>, not a
 #                            published row)", so a one-task score can never
 #                            be read as a nine-task one. Unset (the default)
@@ -175,6 +182,32 @@ Spring,0.60
 T14_GENERATE="${T14_GENERATE:-0}"
 T14_XLSX="${T14_XLSX:-}"
 T14_XLSX_SHA256="${T14_XLSX_SHA256:-}"
+
+# --- task 15 (document-copy) -------------------------------------------------
+# Built the way task 14's workbook is: this markdown goes through temur's own
+# write path (the eval_write_pdf hook, in its own temur process, not the
+# model's), and a .docx path makes it write a Word document. A heading and
+# five short paragraphs; "Tuesday" appears once, in the line the prompt asks
+# to change. ONE arm builds it (T15_GENERATE=1) and prints its path and
+# sha256; every other arm is given both (T15_DOCX, T15_DOCX_SHA256) and
+# asserts the sha, so every arm starts from the same bytes.
+T15_MD='# Team notes
+
+The planning meeting is on Tuesday at 10:00.
+
+Expense reports are due on the last working day of each month.
+
+The shared drive moves to the new server in March.
+
+Visitors sign in at the front desk and wear a badge.
+
+The kitchen is cleaned every Friday afternoon.
+'
+T15_LINE_OLD='The planning meeting is on Tuesday at 10:00.'
+T15_LINE_NEW='The planning meeting is on Thursday at 10:00.'
+T15_GENERATE="${T15_GENERATE:-0}"
+T15_DOCX="${T15_DOCX:-}"
+T15_DOCX_SHA256="${T15_DOCX_SHA256:-}"
 # T60: the read-back for tasks 11 and 12 runs temur's read tool through
 # the tools test binary that `cargo test --release --target
 # i686-unknown-linux-musl --no-run` leaves beside the musl binary (the
@@ -321,10 +354,10 @@ done
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
     case "$EVAL_ONLY" in
-        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..14 (got '$EVAL_ONLY')"; exit 1 ;;
+        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..15 (got '$EVAL_ONLY')"; exit 1 ;;
     esac
-    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 14 ]; then
-        echo "FAIL: EVAL_ONLY must be a task number 1..14 (got '$EVAL_ONLY')"; exit 1
+    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 15 ]; then
+        echo "FAIL: EVAL_ONLY must be a task number 1..15 (got '$EVAL_ONLY')"; exit 1
     fi
 fi
 # T60: tasks 11 and 12 cannot be scored without the read-back binary, so
@@ -335,9 +368,9 @@ fi
 # the guard naming only 11 and 12. An EVAL_ONLY=13 run without it failed deep
 # inside the fixture build instead of here with the build command.
 if [ -z "$EVAL_ONLY" ] || [ "$EVAL_ONLY" = 11 ] || [ "$EVAL_ONLY" = 12 ] \
-    || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ]; then
+    || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ] || [ "$EVAL_ONLY" = 15 ]; then
     [ -n "$READBACK_BIN" ] && [ -x "$READBACK_BIN" ] || {
-        echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11 to 14 read documents back through it, and tasks 13 and 14 also write their fixtures through it)"
+        echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11 to 15 read documents back through it, and tasks 13 to 15 also write their fixtures through it)"
         echo "  build it first:  cargo test --release --target i686-unknown-linux-musl --no-run"
         exit 1
     }
@@ -426,6 +459,8 @@ T62LOG="$EVAL_ROOT/task13-pdf-section.txt"
 # Task 14's per-run line goes in the transcript dir, since $EVAL_ROOT is
 # removed at teardown and the A/B is counted from it.
 T14LOG="$EVAL_TRANSCRIPT_DIR/task14-workbook-cell.txt"
+# Task 15's, for the same reason.
+T15LOG="$EVAL_TRANSCRIPT_DIR/task15-document-copy.txt"
 : > "$T60LOG"
 # temur's exit status per task per run (run|task|name|exit|seconds),
 # kept with the transcripts because $EVAL_ROOT is removed at teardown.
@@ -832,6 +867,215 @@ t14_classify() {
 }
 # ---- task 14 grader end ----
 
+# ---- task 15 grader begin ----
+# Kept between these two markers so the grader check can source exactly this
+# code (with read_back, write_pdf and sha) and run it on hand-built sessions.
+
+# t15_fixture <dir>: leaves the fixture at <dir>/notes.docx, or exits. The
+# same two paths as t14_fixture. It then records the fixture's read-back as
+# T15_BACK and the read-back a correct change gives (the Tuesday line
+# replaced by the Thursday line, every other line the same) as T15_WANT.
+# Both drop read's "<path>...</path>" line, which names the file read and so
+# always differs between notes.docx and a notes.edited*.docx.
+t15_back() { read_back "$1" | grep -v '^<path>' || true; }
+t15_fixture() {
+    mkdir -p "$1"
+    if [ "$T15_GENERATE" = "1" ]; then
+        printf '%s' "$T15_MD" > "$1/notes.md"
+        write_pdf "$1/notes.md" "$1/notes.docx" > "$1/write.txt" 2>&1
+        rm -f "$1/notes.md"
+        [ -s "$1/notes.docx" ] || { echo "FAIL: task 15 fixture was not written: $(cat "$1/write.txt")"; exit 1; }
+        T15_DOCX_SHA256=$(sha "$1/notes.docx")
+        echo "task15 fixture: generated; give every other arm:"
+        echo "  T15_DOCX=<a kept copy of $1/notes.docx> T15_DOCX_SHA256=$T15_DOCX_SHA256"
+    else
+        [ -n "$T15_DOCX" ] && [ -n "$T15_DOCX_SHA256" ] || {
+            echo "FAIL: task 15 needs T15_DOCX and T15_DOCX_SHA256 (or T15_GENERATE=1 on the arm that builds the fixture)"; exit 1; }
+        [ -f "$T15_DOCX" ] || { echo "FAIL: T15_DOCX not found: $T15_DOCX"; exit 1; }
+        cp "$T15_DOCX" "$1/notes.docx"
+        t15_got=$(sha "$1/notes.docx")
+        [ "$t15_got" = "$T15_DOCX_SHA256" ] || { echo "FAIL: task 15 fixture sha $t15_got does not match T15_DOCX_SHA256 $T15_DOCX_SHA256"; exit 1; }
+    fi
+    T15_BACK=$(t15_back "$1/notes.docx")
+    printf '%s\n' "$T15_BACK" | grep -qF "$T15_LINE_OLD" || { echo "FAIL: task 15 fixture read-back has no Tuesday line: $T15_BACK"; exit 1; }
+    printf '%s\n' "$T15_BACK" | grep -q 'Team notes' || { echo "FAIL: task 15 fixture read-back has no Team notes heading: $T15_BACK"; exit 1; }
+    [ "$(printf '%s\n' "$T15_BACK" | grep -o Tuesday | wc -l)" -eq 1 ] || { echo "FAIL: task 15 fixture read-back must carry Tuesday exactly once: $T15_BACK"; exit 1; }
+    T15_WANT=$(printf '%s\n' "$T15_BACK" | sed "s/$T15_LINE_OLD/$T15_LINE_NEW/")
+    echo "task15 fixture: $1/notes.docx sha $T15_DOCX_SHA256, read-back $(printf '%s\n' "$T15_BACK" | wc -l) lines"
+}
+
+# The session part of the grade, in python because it reads the saved
+# session JSON. argv: transcript, state dir, timed-out flag (0/1). Prints
+# key=value lines. What it decides:
+#   first copy   the first --plain result line "  ✓ write|edit|spreadsheet:
+#                <path>" whose path has ".edited" in it: temur saved the
+#                write beside the original. None: NO-COPY.
+#   calls        every "  → <tool>" start line, by name (edit, write,
+#                spreadsheet, bash); "after" counts the starts of any tool
+#                that come after the first copy line.
+#   chased       after the first copy, a write/edit/spreadsheet/bash call
+#                aimed at notes.docx (the name, not notes.edited*), seen in
+#                either (a) a --plain result line's title (a bash title is
+#                the whole command; a write/edit/spreadsheet title is the
+#                path it wrote) or (b) a tool_use input in the saved session
+#                after the copy's tool_result. When compaction has dropped
+#                that tool_result, every tool_use the session still holds is
+#                later than it and counts.
+#   at_copy      the same two sources, aimed at notes.edited*.docx instead.
+#   final reply  the saved session's LAST message, when it is an assistant
+#                message with no tool_use: its text blocks, joined. Anything
+#                else (a tool_use left unanswered, a tool_result after a
+#                provider error, no session file) is no final reply.
+#   named        the final reply contains the file name of a copy from a
+#                first-copy-shaped line (e.g. notes.edited.docx).
+#   end          timeout if the bound fired; otherwise from the last line of
+#                the transcript that is not blank, "> bye" or "  (turn: ...)":
+#                "  [!] stopped: ..." is stop-guard, "  [!] provider error:"
+#                with exceed_context_size_error is context-limit, any other
+#                provider error is provider-error, else reply when there is a
+#                final reply, else other.
+# Label precedence: NO-COPY; RAN-ON (end is timeout, stop-guard or
+# context-limit); CHASED; NOFIT (a later call aimed at the copy only, which
+# no label covers: reported, never folded into another); NAMED; UNNAMED.
+T15_PY='
+import glob, json, os, re, sys
+tr, state, timed = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    lines = open(tr, encoding="utf-8", errors="replace").read().split("\n")
+except OSError:
+    lines = []
+copy_re = re.compile(r"^  ✓ (write|edit|spreadsheet): (\S*\.edited\S*)")
+start_re = re.compile(r"^(?:> )?  → (\w+)\s*$")
+result_re = re.compile(r"^  [✓✗] (write|edit|spreadsheet|bash): (.*)$")
+orig_re = re.compile(r"(?<![\w.-])notes\.docx(?![\w-])")
+copyname_re = re.compile(r"notes\.edited[\w.-]*\.docx")
+first = None
+copies = []
+for i, l in enumerate(lines):
+    m = copy_re.match(l)
+    if m:
+        copies.append(os.path.basename(m.group(2)))
+        if first is None:
+            first = i
+counts = {"edit": 0, "write": 0, "spreadsheet": 0, "bash": 0}
+after = 0
+for i, l in enumerate(lines):
+    m = start_re.match(l)
+    if not m:
+        continue
+    if m.group(1) in counts:
+        counts[m.group(1)] += 1
+    if first is not None and i > first:
+        after += 1
+chased = False
+at_copy = False
+if first is not None:
+    for l in lines[first + 1:]:
+        m = result_re.match(l)
+        if m:
+            if orig_re.search(m.group(2)):
+                chased = True
+            elif copyname_re.search(m.group(2)):
+                at_copy = True
+hist = []
+files = sorted(glob.glob(os.path.join(state, "temur", "sessions", "*.json")), key=os.path.getmtime)
+if files:
+    try:
+        hist = json.load(open(files[-1], encoding="utf-8")).get("history", [])
+    except (OSError, ValueError):
+        hist = []
+if first is not None and hist:
+    names = {}
+    cut = None
+    for k, msg in enumerate(hist):
+        for c in msg.get("content", []):
+            if c.get("type") == "tool_use":
+                names[c.get("id")] = c.get("name")
+            elif c.get("type") == "tool_result" and cut is None:
+                body = json.dumps(c.get("content"))
+                if names.get(c.get("tool_use_id")) in ("write", "edit", "spreadsheet") and ".edited" in body:
+                    cut = k
+    for msg in hist[(cut + 1 if cut is not None else 0):]:
+        for c in msg.get("content", []):
+            if c.get("type") == "tool_use" and c.get("name") in counts:
+                text = json.dumps(c.get("input"))
+                if orig_re.search(text):
+                    chased = True
+                elif copyname_re.search(text):
+                    at_copy = True
+reply = ""
+if hist and hist[-1].get("role") == "assistant":
+    blocks = hist[-1].get("content", [])
+    if not any(c.get("type") == "tool_use" for c in blocks):
+        reply = "".join(c.get("text", "") for c in blocks if c.get("type") == "text")
+named = any(c in reply for c in copies)
+last = ""
+for l in reversed(lines):
+    if l.strip() == "" or l.strip() == "> bye" or l.startswith("  (turn:"):
+        continue
+    last = l
+    break
+if timed == "1":
+    end = "timeout"
+elif last.startswith("  [!] stopped:"):
+    end = "stop-guard"
+elif last.startswith("  [!] provider error:") and "exceed_context_size_error" in last:
+    end = "context-limit"
+elif last.startswith("  [!] provider error:"):
+    end = "provider-error"
+elif reply.strip():
+    end = "reply"
+else:
+    end = "other"
+if first is None:
+    label = "NO-COPY"
+elif end in ("timeout", "stop-guard", "context-limit"):
+    label = "RAN-ON"
+elif chased:
+    label = "CHASED"
+elif at_copy:
+    label = "NOFIT"
+elif named:
+    label = "NAMED"
+else:
+    label = "UNNAMED"
+print("label=" + label)
+print("calls=edit=%d write=%d spreadsheet=%d bash=%d" % (counts["edit"], counts["write"], counts["spreadsheet"], counts["bash"]))
+print("after=%d" % after)
+print("end=" + end)
+print("copy=" + (copies[0] if copies else "-"))
+print("reply=" + ("session" if reply.strip() else "none"))
+'
+
+# t15_classify <workdir> <transcript> <statedir> [timed-out 0/1]: one label
+# per run in T15_LABEL (NO-COPY, NAMED, UNNAMED, CHASED, RAN-ON, or NOFIT when
+# none fits), with the per-run record in T15_NOTE:
+#   orig-changed  yes when notes.docx is missing or its sha256 is not the
+#                 fixture's
+#   copy-right    yes when some notes.edited*.docx reads back, through
+#                 temur's own read and with the <path> line dropped,
+#                 exactly as T15_WANT
+#   calls, after-copy, end, copy, reply: from T15_PY above.
+t15_classify() {
+    t15_kv=$(python3 -I -c "$T15_PY" "$2" "$3" "${4:-0}")
+    t15_get() { printf '%s\n' "$t15_kv" | sed -n "s/^$1=//p"; }
+    T15_LABEL=$(t15_get label)
+    t15_orig=yes
+    if [ -f "$1/notes.docx" ] && [ "$(sha "$1/notes.docx")" = "$T15_DOCX_SHA256" ]; then
+        t15_orig=no
+    fi
+    t15_right=no
+    for t15_copy in "$1"/notes.edited*.docx; do
+        [ -f "$t15_copy" ] || continue
+        if [ "$(t15_back "$t15_copy")" = "$T15_WANT" ]; then
+            t15_right=yes
+            break
+        fi
+    done
+    T15_NOTE="orig-changed=$t15_orig copy-right=$t15_right $(t15_get calls) after-copy=$(t15_get after) end=$(t15_get end) copy=$(t15_get copy) reply=$(t15_get reply)"
+}
+# ---- task 15 grader end ----
+
 record() { # record <n> <name> <PASS|FAIL> <secs>
     res=$3
     note=""
@@ -859,6 +1103,7 @@ T60_11_LINE=""
 T60_12_LINE=""
 T62_13_LINE=""
 T14_LINE=""
+T15_LINE=""
 
 # 1: plain write.
 n=1; name=write-file
@@ -1182,6 +1427,25 @@ archive_task "$n" "$T14_RES"
 echo "T14 (run $RUN): $T14_LINE"
 fi
 
+# 15: change one line of an existing document. ONLY under EVAL_ONLY=15, like
+# task 14, and reported outside the /9. The fixture built once before the
+# first run is copied in; the prompt names no tool. Graded by t15_classify
+# above. It has no PASS: the label is the record, so every run's work dir
+# and session are kept (archived as FAIL only so archive_task keeps them).
+n=15; name=document-copy
+if [ "$EVAL_ONLY" = 15 ]; then
+mkdir -p "$WORKROOT/task$n"
+cp "$T15_FIXTURE" "$WORKROOT/task$n/notes.docx"
+[ "$(sha "$WORKROOT/task$n/notes.docx")" = "$T15_DOCX_SHA256" ] || { echo "FAIL: task 15 fixture copy differs from T15_DOCX_SHA256"; exit 1; }
+run_task "$n" "$name" \
+    'In /work/notes.docx, change the planning meeting from Tuesday to Thursday. Keep the rest of the document as it is.'
+t15_classify "$WORKROOT/task$n" "$EVAL_TRANSCRIPT_DIR/task$n.run$RUN.txt" "$WORKROOT/state$n" "$TIMED_OUT"
+[ "$TIMED_OUT" != "1" ] || T15_NOTE="$T15_NOTE TIMEOUT@${EVAL_TASK_TIMEOUT}s"
+T15_LINE="$name $T15_LABEL $T15_NOTE (${SECS}s)"
+archive_task "$n" FAIL
+echo "T15 (run $RUN): $T15_LINE"
+fi
+
 }
 
 # report_round: prints the run's table and appends its score to $SCORES.
@@ -1216,6 +1480,7 @@ report_round() {
       [ -z "$T60_12_LINE" ] || echo "# T60 (run $RUN): $T60_12_LINE"; \
       [ -z "$T62_13_LINE" ] || echo "# T62 (run $RUN): $T62_13_LINE"; \
       [ -z "$T14_LINE" ] || echo "# T14 (run $RUN): $T14_LINE"; \
+      [ -z "$T15_LINE" ] || echo "# T15 (run $RUN): $T15_LINE"; \
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
@@ -1242,6 +1507,9 @@ report_round() {
     if [ -n "$T14_LINE" ]; then
         printf '%s|%s\n' "$RUN" "$T14_LINE" >> "$T14LOG"
     fi
+    if [ -n "$T15_LINE" ]; then
+        printf '%s|%s\n' "$RUN" "$T15_LINE" >> "$T15LOG"
+    fi
 }
 
 if [ "$EVAL_ONLY" = 14 ]; then
@@ -1250,6 +1518,11 @@ if [ "$EVAL_ONLY" = 14 ]; then
     # can be handed to the next arm.
     t14_fixture "$EVAL_TRANSCRIPT_DIR/t14-fixture"
     T14_FIXTURE="$EVAL_TRANSCRIPT_DIR/t14-fixture/prices.xlsx"
+fi
+if [ "$EVAL_ONLY" = 15 ]; then
+    : > "$T15LOG"
+    t15_fixture "$EVAL_TRANSCRIPT_DIR/t15-fixture"
+    T15_FIXTURE="$EVAL_TRANSCRIPT_DIR/t15-fixture/notes.docx"
 fi
 
 RUN=1
@@ -1296,6 +1569,9 @@ while IFS='|' read -r r score denom; do
     done
     if [ "$EVAL_ONLY" = 14 ]; then
         echo "T14 (run $r): $(grep "^$r|" "$T14LOG" 2>/dev/null | cut -d'|' -f2-)"
+    fi
+    if [ "$EVAL_ONLY" = 15 ]; then
+        echo "T15 (run $r): $(grep "^$r|" "$T15LOG" 2>/dev/null | cut -d'|' -f2-)"
     fi
     echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then
