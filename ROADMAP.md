@@ -1718,6 +1718,15 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
 - **Remove the v047 refuse-once workbook guard.** Candidate, not a
   plan: under v0.46.3 a retry of `write` or `spreadsheet` over an
   existing workbook no longer replaces anything.
+  Done in v0.46.4 (see Fixes after v0.46.3).
+
+### Fixes after v0.46.3 (v0.46.4, 2026-12-12)
+
+- Done: the first `write` or `spreadsheet` call over an existing
+  workbook is no longer refused (`fd6729a`). GPU, Qwen3.5-4B, new task
+  14 (change one cell of an existing workbook), 40 runs each: edited
+  in place 40/40 with the guard, 38/40 without; the other two saved a
+  copy beside it; damaged originals 0 in both (v0464-p1 report).
 
 ### Fixes after v0.46.2 (v0.46.3, 2026-12-11)
 

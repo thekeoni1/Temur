@@ -2,10 +2,17 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.46.4 - 2026-12-12
 
 - README: "Where it fits" is now "When to use it", with worked
   examples and a note on when another agent is the better choice.
+- temur's write and spreadsheet tools no longer refuse the first call
+  over an existing workbook. The call goes ahead and, as for any
+  document temur did not create in that session, the workbook is left
+  unchanged and the new one is saved beside it.
+- The write, spreadsheet and edit texts the model reads now say that a
+  write saves a new workbook beside the old one, except one temur wrote
+  in the same session.
 
 ## v0.46.3 - 2026-12-11
 
