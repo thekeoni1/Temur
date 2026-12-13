@@ -24,6 +24,7 @@
 
 use super::ToolError;
 use crate::ui::tui::markdown::latex;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -1096,6 +1097,11 @@ fn docx(path: &Path) -> Result<String, ToolError> {
     use quick_xml::Reader;
 
     let xml = zip_entry_to_string(path, "word/document.xml")?;
+    // docx-headings-p1: styles.xml is optional to the read; without it the
+    // built-in style ids still mark headings (heading_level).
+    let styles = zip_entry_to_string(path, "word/styles.xml")
+        .ok()
+        .and_then(|s| heading_styles(&s));
     let mut reader = Reader::from_str(&xml);
     let mut out = String::new();
     let mut cur = String::new();
@@ -1114,6 +1120,12 @@ fn docx(path: &Path) -> Result<String, ToolError> {
     // collected. This also leaves out `w:instrText` field codes and
     // `w:delText` tracked deletions, neither of which is document text.
     let mut in_t = false;
+    // docx-headings-p1: the paragraph's heading level, 0 for none. Only a
+    // body paragraph gets a "#" prefix; table cells stay as they were.
+    let mut heading: u32 = 0;
+    // The old pStyle a tracked change keeps inside w:pPrChange is not the
+    // paragraph's style.
+    let mut in_pprchange = false;
 
     loop {
         match reader.read_event() {
@@ -1133,8 +1145,14 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                 } else if n == b"tc" || (n == b"p" && !in_table) {
                     cur.clear();
                     code = false;
+                    heading = 0;
                 } else if n == b"pStyle" {
                     code = is_code_style(&e);
+                    if !in_pprchange {
+                        heading = heading_level(&e, styles.as_ref());
+                    }
+                } else if n == b"pPrChange" {
+                    in_pprchange = true;
                 } else if n == b"t" {
                     in_t = true;
                 }
@@ -1142,6 +1160,9 @@ fn docx(path: &Path) -> Result<String, ToolError> {
             Ok(Event::Empty(e)) => {
                 if e.local_name().as_ref() == b"pStyle" {
                     code = is_code_style(&e);
+                    if !in_pprchange {
+                        heading = heading_level(&e, styles.as_ref());
+                    }
                 }
             }
             Ok(Event::Text(t)) => {
@@ -1174,8 +1195,17 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                     out.push_str(&cells.join("\t"));
                     out.push('\n');
                 } else if n == b"p" && !in_table {
-                    out.push_str(if code { cur.trim_end() } else { cur.trim() });
+                    let text = if code { cur.trim_end() } else { cur.trim() };
+                    if heading > 0 && !code && !text.is_empty() {
+                        for _ in 0..heading.min(6) {
+                            out.push('#');
+                        }
+                        out.push(' ');
+                    }
+                    out.push_str(text);
                     out.push('\n');
+                } else if n == b"pPrChange" {
+                    in_pprchange = false;
                 } else if n == b"t" {
                     in_t = false;
                 }
@@ -1197,6 +1227,100 @@ fn is_code_style(e: &quick_xml::events::BytesStart) -> bool {
     e.attributes()
         .flatten()
         .any(|a| a.key.local_name().as_ref() == b"val" && a.value.as_ref() == b"Code")
+}
+
+/// docx-headings-p1: paragraph styleId -> heading level, from styles.xml.
+/// A paragraph style is a heading when its w:name is "heading N" (N 1-9,
+/// case-insensitive, whitespace collapsed) or "Title" (level 1); its id is
+/// whatever the document chose ("berschrift1" in a German Word). None when
+/// the XML is malformed, so the caller falls back to the built-in ids.
+fn heading_styles(xml: &str) -> Option<HashMap<String, u32>> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    let mut map = HashMap::new();
+    // The open paragraph w:style's id, if any.
+    let mut id: Option<String> = None;
+    let mut depth = 0u32;
+    loop {
+        match reader.read_event() {
+            Err(_) => return None,
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                depth += 1;
+                if e.local_name().as_ref() == b"style" {
+                    id = None;
+                    if attr(&e, b"type").as_deref() == Some("paragraph") {
+                        id = attr(&e, b"styleId");
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if e.local_name().as_ref() == b"name" {
+                    if let (Some(i), Some(name)) = (id.as_ref(), attr(&e, b"val")) {
+                        if let Some(level) = heading_name_level(&name) {
+                            map.insert(i.clone(), level);
+                        }
+                    }
+                }
+            }
+            Ok(Event::End(e)) => {
+                depth = depth.saturating_sub(1);
+                if e.local_name().as_ref() == b"style" {
+                    id = None;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(map)
+}
+
+/// "heading N" (N 1-9) -> N, "Title" -> 1, after case folding and
+/// collapsing ASCII whitespace.
+fn heading_name_level(name: &str) -> Option<u32> {
+    let norm = name.split_ascii_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    if norm == "title" {
+        return Some(1);
+    }
+    let n = norm.strip_prefix("heading ")?;
+    match n.as_bytes() {
+        [d @ b'1'..=b'9'] => Some(u32::from(d - b'0')),
+        _ => None,
+    }
+}
+
+/// The level of a `pStyle`, 0 when it is not a heading: the styles.xml map
+/// first, then the built-in ids "Heading1".."Heading9" and "Title"
+/// (case-insensitive) for a style styles.xml does not name.
+fn heading_level(e: &quick_xml::events::BytesStart, styles: Option<&HashMap<String, u32>>) -> u32 {
+    let Some(val) = attr(e, b"val") else { return 0 };
+    if let Some(&level) = styles.and_then(|m| m.get(&val)) {
+        return level;
+    }
+    let lower = val.to_ascii_lowercase();
+    if lower == "title" {
+        return 1;
+    }
+    match lower.strip_prefix("heading").map(str::as_bytes) {
+        Some([d @ b'1'..=b'9']) => u32::from(d - b'0'),
+        _ => 0,
+    }
+}
+
+/// An attribute's value by local name, unescaped.
+fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
+    e.attributes()
+        .flatten()
+        .find(|a| a.key.local_name().as_ref() == key)
+        .map(|a| {
+            let raw = String::from_utf8_lossy(&a.value);
+            quick_xml::escape::unescape(&raw).map(|v| v.into_owned()).unwrap_or_else(|_| raw.into_owned())
+        })
 }
 
 /// One named entry out of a zip container, with the decompression cap
@@ -2268,6 +2392,138 @@ mod tests {
     fn docx_code_block_keeps_its_lines() {
         let out = round_trip("docx", "```\nlet a = 1;\nlet b = 2;\n```\n");
         assert_eq!(lines(&out), ["let a = 1;", "let b = 2;"]);
+    }
+
+    // ------------------------------------------------ docx-headings-p1
+
+    const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    /// A minimal .docx from a document.xml body and an optional styles.xml.
+    fn hand_docx(dir: &Path, body: &str, styles: Option<&str>) -> std::path::PathBuf {
+        use std::io::Write;
+        let p = dir.join("hand.docx");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        let doc = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>"#);
+        zip.start_file("word/document.xml", o).unwrap();
+        zip.write_all(doc.as_bytes()).unwrap();
+        if let Some(st) = styles {
+            zip.start_file("word/styles.xml", o).unwrap();
+            zip.write_all(format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="{W_NS}">{st}</w:styles>"#).as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        p
+    }
+
+    fn para(style: Option<&str>, text: &str) -> String {
+        let ppr = style.map(|s| format!(r#"<w:pPr><w:pStyle w:val="{s}"/></w:pPr>"#)).unwrap_or_default();
+        format!(r#"<w:p>{ppr}<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
+    }
+
+    /// (pStyle, text) for each body paragraph of a docx's document.xml.
+    fn doc_paragraph_styles(p: &Path) -> Vec<(String, String)> {
+        use quick_xml::events::Event;
+        let xml = zip_entry_to_string(p, "word/document.xml").unwrap();
+        let mut r = quick_xml::Reader::from_str(&xml);
+        let (mut out, mut style, mut text, mut in_t) = (Vec::new(), String::new(), String::new(), false);
+        loop {
+            match r.read_event().unwrap() {
+                Event::Eof => break,
+                Event::Start(e) if e.local_name().as_ref() == b"p" => {
+                    style.clear();
+                    text.clear();
+                }
+                Event::Start(e) if e.local_name().as_ref() == b"t" => in_t = true,
+                Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"pStyle" => {
+                    style = attr(&e, b"val").unwrap_or_default();
+                }
+                Event::Text(t) if in_t => text.push_str(&t.decode().unwrap()),
+                Event::End(e) if e.local_name().as_ref() == b"t" => in_t = false,
+                Event::End(e) if e.local_name().as_ref() == b"p" => out.push((style.clone(), text.clone())),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// (i) temur's own headings read back as Markdown headings.
+    #[test]
+    fn docx_headings_read_back_with_hashes() {
+        assert_eq!(lines(&round_trip("docx", "# A\n\ntext\n\n## B\n\n### C")), ["# A", "text", "## B", "### C"]);
+    }
+
+    /// (ii) read -> write keeps Heading1/2/3 on the same paragraphs.
+    #[test]
+    fn docx_headings_survive_read_then_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.docx");
+        write_markdown_as_docx(&a, "# A\n\ntext\n\n## B\n\n### C").unwrap();
+        let text = extract(&a, 0, u64::MAX).unwrap().0;
+        let b = dir.path().join("b.docx");
+        write_markdown_as_docx(&b, &text).unwrap();
+        let want: Vec<(String, String)> = [("Heading1", "A"), ("", "text"), ("Heading2", "B"), ("Heading3", "C")]
+            .iter()
+            .map(|(s, t)| (s.to_string(), t.to_string()))
+            .collect();
+        assert_eq!(doc_paragraph_styles(&a), want);
+        assert_eq!(doc_paragraph_styles(&b), want);
+    }
+
+    /// (iii) a localized style id is a heading by its styles.xml name.
+    #[test]
+    fn docx_heading_by_styles_xml_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let styles = r#"<w:style w:type="paragraph" w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style><w:style w:type="paragraph" w:styleId="Titel"><w:name w:val="Title"/></w:style><w:style w:type="paragraph" w:styleId="X4"><w:name w:val="  Heading   4 "/></w:style>"#;
+        let body = [para(Some("berschrift1"), "Inhalt"), para(None, "Text"), para(Some("Titel"), "Bericht"), para(Some("X4"), "Vier")].concat();
+        let p = hand_docx(dir.path(), &body, Some(styles));
+        assert_eq!(extract(&p, 0, u64::MAX).unwrap().0, "# Inhalt\nText\n# Bericht\n#### Vier\n");
+    }
+
+    /// (iv) no styles.xml: the built-in ids still mark headings.
+    #[test]
+    fn docx_heading_without_styles_xml() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [para(Some("Heading2"), "Two"), para(Some("heading9"), "Nine"), para(Some("Title"), "T"), para(None, "x")].concat();
+        let p = hand_docx(dir.path(), &body, None);
+        assert_eq!(extract(&p, 0, u64::MAX).unwrap().0, "## Two\n###### Nine\n# T\nx\n");
+        // A malformed styles.xml falls back the same way.
+        let p = hand_docx(dir.path(), &body, Some("<w:style><w:name"));
+        assert_eq!(extract(&p, 0, u64::MAX).unwrap().0, "## Two\n###### Nine\n# T\nx\n");
+    }
+
+    /// (v) unknown styles, table cells and empty headings get no prefix.
+    #[test]
+    fn docx_no_prefix_for_unknown_style_table_or_empty_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let styles = r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style><w:style w:type="paragraph" w:styleId="Fancy"><w:name w:val="Fancy heading"/></w:style>"#;
+        let cell = |t: &str| format!("<w:tc>{}</w:tc>", para(Some("Heading1"), t));
+        let body = [
+            para(Some("Fancy"), "plain"),
+            para(Some("Heading10"), "ten"),
+            format!("<w:tbl><w:tr>{}{}</w:tr></w:tbl>", cell("a"), cell("b")),
+            para(Some("Heading1"), ""),
+            para(Some("Heading1"), "end"),
+        ]
+        .concat();
+        let p = hand_docx(dir.path(), &body, Some(styles));
+        assert_eq!(extract(&p, 0, u64::MAX).unwrap().0, "plain\nten\na\tb\n\n# end\n");
+    }
+
+    /// (vi) a docx with no headings reads exactly as 5f0dcda's reader did.
+    #[test]
+    fn docx_without_headings_reads_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let styles = r#"<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#;
+        let body = [
+            para(Some("Normal"), " Intro "),
+            para(None, "Second &amp; third"),
+            "<w:p/><w:p></w:p>".to_string(),
+            format!("<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>", para(None, "a"), para(None, "b")),
+            para(Some("Code"), "  x = 1  "),
+        ]
+        .concat();
+        let p = hand_docx(dir.path(), &body, Some(styles));
+        assert_eq!(extract(&p, 0, u64::MAX).unwrap().0, "Intro\nSecond & third\n\na\tb\n  x = 1\n");
     }
 
     #[test]

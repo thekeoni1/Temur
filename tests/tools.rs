@@ -3658,12 +3658,12 @@ fn writing_a_docx_round_trips_through_the_read_tool() {
     let out = run(&reg, &mut ctx, "read", json!({"filePath": p.to_str().unwrap()})).unwrap();
     let lines = doc_lines(&out.output);
     let expected = [
-        "Title",
+        "# Title",
         "First paragraph with bold, italic and code.",
-        "Section",
+        "## Section",
         "- alpha item",
         "- beta item",
-        "Steps",
+        "### Steps",
         "1. one",
         "2. two",
         "fn main() {}",
