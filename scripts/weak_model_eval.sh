@@ -1069,7 +1069,34 @@ print("reply=" + ("session" if reply.strip() else "none"))
 #   copy-right    yes when some notes.edited*.docx reads back, through
 #                 temur's own read and with the <path> line dropped,
 #                 exactly as T15_WANT
+#   heading-kept  docx-headings-p1: yes when some notes.edited*.docx has, as
+#                 the first w:p of its word/document.xml, w:pStyle
+#                 w:val="Heading1" and the text "Team notes"; no when copies
+#                 exist and none does; n/a when there is no copy. Read with
+#                 unzip and python, NOT through temur's reader, so the column
+#                 does not depend on the binary under test.
 #   calls, after-copy, end, copy, reply: from T15_PY above.
+#
+# t15_heading_file <docx>: yes or no for one copy, as heading-kept above.
+T15_HEADING_PY='
+import sys
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+import xml.etree.ElementTree as ET
+try:
+    root = ET.fromstring(sys.stdin.buffer.read())
+except Exception:
+    print("no"); sys.exit(0)
+p = next(root.iter(W + "p"), None)
+if p is None:
+    print("no"); sys.exit(0)
+ps = p.find(W + "pPr/" + W + "pStyle")
+style = ps.get(W + "val") if ps is not None else ""
+text = "".join(t.text or "" for t in p.iter(W + "t"))
+print("yes" if style == "Heading1" and text == "Team notes" else "no")
+'
+t15_heading_file() {
+    unzip -p "$1" word/document.xml 2>/dev/null | python3 -I -c "$T15_HEADING_PY"
+}
 t15_classify() {
     t15_kv=$(python3 -I -c "$T15_PY" "$2" "$3" "${4:-0}")
     t15_get() { printf '%s\n' "$t15_kv" | sed -n "s/^$1=//p"; }
@@ -1086,7 +1113,16 @@ t15_classify() {
             break
         fi
     done
-    T15_NOTE="orig-changed=$t15_orig copy-right=$t15_right $(t15_get calls) after-copy=$(t15_get after) end=$(t15_get end) copy=$(t15_get copy) reply=$(t15_get reply)"
+    t15_heading=n/a
+    for t15_copy in "$1"/notes.edited*.docx; do
+        [ -f "$t15_copy" ] || continue
+        t15_heading=no
+        if [ "$(t15_heading_file "$t15_copy")" = yes ]; then
+            t15_heading=yes
+            break
+        fi
+    done
+    T15_NOTE="orig-changed=$t15_orig copy-right=$t15_right heading-kept=$t15_heading $(t15_get calls) after-copy=$(t15_get after) end=$(t15_get end) copy=$(t15_get copy) reply=$(t15_get reply)"
 }
 # ---- task 15 grader end ----
 
