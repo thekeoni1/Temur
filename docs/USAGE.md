@@ -1705,7 +1705,9 @@ cannot inject one; `-5` is still a number.
 Writing a document rides the same tool. Write Markdown to a path
 ending in `.docx` or `.pdf` and you get the document. The subset that
 is rendered: headings 1 to 3, paragraphs, bold, italic, inline code,
-fenced code blocks, bullet lists and numbered lists. Tables, images and
+fenced code blocks, bullet lists and numbered lists. Each line of text
+becomes its own paragraph, so paragraphs need no blank line between
+them. Tables, images and
 links are not rendered (a link becomes its text), and a nested list is
 flattened to one level. List items carry a literal `- ` or `1. ` in the
 text rather than Word numbering, so they read the same in every

@@ -1695,8 +1695,21 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
             Event::Html(t) | Event::InlineHtml(t) => {
                 push_text(&mut runs, &t, bold > 0, italic > 0, false)
             }
+            // A line break inside an ordinary paragraph ends that paragraph:
+            // read shows a document one paragraph per line with no blank
+            // line between, so a model writing back what it read sends
+            // single line breaks, and joining them with a space turned the
+            // whole document into one paragraph. Inside a list item or a
+            // heading the break stays a space; code blocks keep their lines
+            // through Text and never see these events.
             Event::SoftBreak | Event::HardBreak => {
-                push_text(&mut runs, " ", bold > 0, italic > 0, false)
+                if in_item == 0 && heading.is_none() {
+                    if !runs.is_empty() {
+                        blocks.push(Block::Paragraph(std::mem::take(&mut runs)));
+                    }
+                } else {
+                    push_text(&mut runs, " ", bold > 0, italic > 0, false)
+                }
             }
             _ => {}
         }
@@ -2205,6 +2218,61 @@ mod tests {
         for d in [Data::Float(5e-324), Data::Float(-f64::MAX), Data::Float(-1.234_567_890_123_456_7e-300), Data::Int(i64::MIN)] {
             assert!(cell_text(&d).len() as u64 <= MAX_SCALAR_TEXT, "{d:?}");
         }
+    }
+
+    /// Writes `md` through the document writer for `ext` and reads it back
+    /// through the same `extract` the read tool uses.
+    fn round_trip(ext: &str, md: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(format!("t.{ext}"));
+        match ext {
+            "docx" => write_markdown_as_docx(&p, md).unwrap(),
+            "pdf" => {
+                write_markdown_as_pdf(&p, md).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        extract(&p, 0, u64::MAX).unwrap().0
+    }
+
+    fn lines(text: &str) -> Vec<&str> {
+        text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect()
+    }
+
+    /// docx-paragraphs-p1: one paragraph per line, as read shows them.
+    #[test]
+    fn docx_line_breaks_become_paragraphs() {
+        assert_eq!(lines(&round_trip("docx", "A\nB\nC\n")), ["A", "B", "C"]);
+        assert_eq!(round_trip("docx", "A\nB\nC\n"), round_trip("docx", "A\n\nB\n\nC\n"));
+    }
+
+    #[test]
+    fn docx_blank_line_paragraphs_are_unchanged() {
+        assert_eq!(lines(&round_trip("docx", "A\n\nB\n\nC\n")), ["A", "B", "C"]);
+    }
+
+    /// The content copy-continue-p2 run 8 wrote back: it must read back as
+    /// itself, one line per paragraph.
+    #[test]
+    fn docx_written_back_read_text_round_trips() {
+        let md = "Team notes\nThe planning meeting is on Thursday at 10:00.\nExpense reports are due on the last working day of each month.\nThe shared drive moves to the new server in March.\nVisitors sign in at the front desk and wear a badge.\nThe kitchen is cleaned every Friday afternoon.\n";
+        assert_eq!(round_trip("docx", md), md);
+    }
+
+    #[test]
+    fn docx_list_item_lazy_continuation_stays_one_item() {
+        assert_eq!(lines(&round_trip("docx", "- first\nstill first\n- second\n")), ["- first still first", "- second"]);
+    }
+
+    #[test]
+    fn docx_code_block_keeps_its_lines() {
+        let out = round_trip("docx", "```\nlet a = 1;\nlet b = 2;\n```\n");
+        assert_eq!(lines(&out), ["let a = 1;", "let b = 2;"]);
+    }
+
+    #[test]
+    fn pdf_line_breaks_become_paragraphs() {
+        assert_eq!(lines(&round_trip("pdf", "A\nB\nC\n")), ["A", "B", "C"]);
     }
 
     #[cfg(target_pointer_width = "32")]
