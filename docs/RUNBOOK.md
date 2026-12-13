@@ -19981,3 +19981,209 @@ HEAD` was logged at the start of every gate and eval run.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.5 ship record
+
+2026-12-13. **Fixes after v0.46.4, shipped at tag `v0.46.5`.** A PATCH
+release: writing a Word or PDF document keeps each line of text as its
+own paragraph, and when an unattended run has saved a document beside
+the original, the continue nudge names the new file as the result and
+says the original must stay unchanged. The range is
+`6e62263..cd85f6e`, 7 commits:
+
+- eval: `5ff9e18` (task 15, change one line of an existing `.docx`,
+  run only with `EVAL_ONLY=15`; `tests/harness_compare_drift.sh` holds
+  it out)
+- fix: `0103f46` (a line break in a document's Markdown starts a new
+  paragraph; USAGE says so)
+- eval: `b6d1cf2` (`EVAL_UNATTENDED_NUDGE` writes the nudge setting into
+  the eval config)
+- fix: `cc75554` (the unattended nudge names a saved-beside copy as the
+  result)
+- text: `b64359d` (USAGE quotes the nudge's saved-copy paragraph)
+- the docs (`ee36905`) and the bump (`cd85f6e`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 16 files changed, 678 insertions and 30
+deletions; under `src/` and `tests/`, 8 files, 330 insertions and 10
+deletions.
+
+- **Product code change:** in `src/tools/office.rs`, a soft or hard
+  line break in an ordinary Markdown paragraph now ends the paragraph,
+  for both the docx and pdf writers; list items and headings keep the
+  space, and code blocks keep their lines. The write and spreadsheet tools record
+  each save-beside (original, new) pair on the tool context; the
+  session clears the record at the start of every turn, and the
+  unattended nudge adds one paragraph per pair before "The task as it
+  was given:". With no pair the nudge text is byte-identical to
+  v0.46.4's. No prompt file changed. The asset sizes changed (below).
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+
+### The two fixes' measurements
+
+The measurements behind both fixes are GPU runs from the
+docx-paragraphs-p1 and nudge-copy-p1 reports, not this release's CPU
+smoke eval. Qwen3.5-4B, task 15 (change one line of a seven-line
+`.docx`), 40 runs per arm:
+
+- **Paragraph fix (`0103f46`), nudge off:** copy right 0/40 on v0.46.4,
+  40/40 with the fix; originals changed 0 in both arms
+  (docx-paragraphs-p1).
+- **Nudge fix (`cc75554`), nudge on:** original changed, removed or
+  replaced 17/40 before and 0/40 after; copy right 37/40 and 40/40
+  (nudge-copy-p1). Before the fix, the nudge sent the model back to the
+  original after it had named the copy (copy-continue-p2).
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1507 s (25m07s). Of the tasks outside the nine, memo-docx,
+summary-pdf and pdf-section passed and resume-feedback (D22) failed:
+"read the pdf but never cited it". That run made no write, edit or
+spreadsheet call, so neither fix was on its path; planning accepted the
+fail without a rerun. T59 find-needle printed `glob=none none`
+(informational). Tasks 14 and 15 were not in the default task list and
+did not run; a dry run of the task list with `EVAL_ONLY=15` showed task
+15, as a control.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was this
+  gate's tools test binary (`tools-418be06af35635ea`).
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256 (`75cfe45a...`).
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`, and its summary names
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 25 of 26 samples.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.4 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,705,268 | 8.71 | 8,702,836 | +2,432 | 1,294,732 under |
+| x86_64 | 10,306,192 | 10.31 | 10,304,016 | +2,176 | 306,192 over |
+| aarch64 | 8,376,344 | 8.38 | 8,370,072 | +6,272 | 1,623,656 under |
+| armv7 | 8,061,360 | 8.06 | 8,058,672 | +2,688 | 1,938,640 under |
+
+The README gives exact sizes: 8,705,268 bytes on i686 and 10,306,192
+bytes on x86_64, equal to the gated assets. The i686 asset is 294,732
+bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0465/`. The test-result sums below
+strip ANSI codes, ESC ( B, the \x0e/\x0f bytes and CR. `git rev-parse
+HEAD` was logged at the start of every gate and eval run.
+
+- **Nothing on :8080:** every gate ran with nothing answering on
+  127.0.0.1:8080. Before and after each release.sh run: 0 listeners,
+  0 temur-llama containers, and `curl http://127.0.0.1:8080/health`
+  returned 000 (rc=7). During the runs the port was probed with each
+  memory sample: 57 samples in the gate and 29 in the final run, all
+  with 0 listeners.
+- **serve.sh:** `git diff --stat 6e62263 HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.5` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and 5 README
+  pin lines. The size sentence had been updated by hand in the docs
+  commit, from sizes measured at `b64359d`. Nothing was reverted.
+- **release.sh at `cd85f6e`:** in a pty, exited 0.
+  - check.sh ran on both paths, with "OK: 17 suites" and 54 test-result
+    lines summing to 3,557 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8705268 bytes, 294732
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD (release.sh does
+    not call them): `scripts/metadata_drift.sh` matched all 4
+    profiles, and `scripts/install_test.sh` passed 6/6 against file://
+    mirrors, with no server.
+- **Final release.sh at the tag:** exited 0 with the same counts (54
+  lines, 3,557 passed, 0 failed; `gate-sums.txt`). Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256
+  `cee2e970...`).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.5` points at `cd85f6e`, tag object
+  `5e97e5a08434137051bdb655cafd42e88e9da676`. The message is
+  `temur v0.46.5 - document writes keep their paragraphs; the nudge
+  names a saved copy`.
+- **Push:** `git push origin main v0.46.5` moved main
+  `6e62263..cd85f6e` and added the tag. The remote carries 69 tags.
+- **CI:** run 49153751095 on `cd85f6e` passed in one attempt
+  (`run_attempt` 1, `ci-attempt.txt`), with
+  both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.5`, release id
+  480742997.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.5 section body (410 bytes); the
+    body GitHub returns is byte-identical to the file sent, once the
+    trailing newline that jq adds is removed.
+- **Dates:** the CHANGELOG is dated 2026-12-13. The tag was made
+  2026-12-13T19:21:55Z and the release published 2026-12-13T19:39:14Z
+  (UTC), the same day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.5`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `75cfe45a742e201def8c9c328e231a8f7dff3dfe1435cb29249b06cf10f79c6f` |
+| x86_64-unknown-linux-musl | `00760f092f263eea137e2ae9e3d381622bc4a13877a84670d0906d64ed61d1da` |
+| aarch64-unknown-linux-musl | `c6e5e97befd152b13b4caf1c3c3e3c83828a5fd129e3770e3eb16d4ba7b7e4eb` |
+| armv7-unknown-linux-musleabihf | `f1de58f60c5b6233311d94d6cab1b0b5504f3b0d3b5674f951613e26a668294e` |
+| SHA256SUMS (428 bytes) | `cee2e97098fb61f7a451ba95058a8ce824e42c641117f96b316b76b75d367522` |
+
+### Corrections
+
+- **Implementation, STOP 1 report:** the independent check found five
+  points, all fixed before the report went to planning; each wrong
+  assumption is named:
+  1. The report cited a log sha256 list that did not exist yet.
+     Assumed: a file named in a draft would be written later; it is
+     now written last.
+  2. The step 1 `git fetch` printed nothing inside the logged block.
+     Assumed: a silent command leaves evidence; the same mistake as
+     v0.46.4's first correction. It was rerun as `git fetch -v` with
+     its output logged.
+  3. The step 1 log labels did not show the commands (`podman ps -a`,
+     the `/health` URL). Assumed: a label records the command.
+  4. A README line citation was off by one. Assumed: a line number
+     from memory.
+  5. The serve.sh diff file was empty with no HEAD line. Assumed: an
+     empty file shows an empty diff at a known HEAD; it was rerun with
+     a HEAD line.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The document-task PASSes in it are one run each,
+  and D22 failed once, outside the /9.
+- **One model, one task:** both fixes were measured only on Qwen3.5-4B
+  and one task, one line of a seven-line `.docx`. They do not show how
+  other models or other document changes behave.
+- **The nudge fix's mode:** it was measured only in `-p` mode, not in
+  a piped REPL or with an interactive user.
+- **PDF output:** it shares the paragraph fix but was measured only by
+  unit tests.
+- **Headings:** they are still lost on a read-then-write round trip.
+  That is out of scope for this release.
+- **Other damage:** with the old nudge the model also renamed and
+  deleted the original and rewrote files inside the test container.
+  The new nudge was not shown to stop that in other tasks.
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with nothing on :8080.
+- **Assets:** no dogfood or soak of the published v0.46.5 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
