@@ -1627,6 +1627,18 @@ The quoted task is the prompt of the turn the nudge fires in. Only its
 first 1500 bytes are quoted; a longer prompt is cut at a character
 boundary and a line inside the block says how many bytes were shown.
 
+When a `write` or `spreadsheet` call in that turn saved a document
+beside the original instead of over it (see "Documents and
+spreadsheets" below), the nudge also names the new file as the result.
+It adds one paragraph per saved copy, placed before "The task as it was
+given:":
+
+```
+<new> is your result. <original> was left unchanged on purpose, and it
+must stay unchanged: do not edit, rewrite or replace it. Check <new>
+against the task, not <original>.
+```
+
 The notice on stderr says it fired:
 
 ```
