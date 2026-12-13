@@ -285,6 +285,7 @@ impl Tool for SpreadsheetTool {
             if chart_count == 1 { "" } else { "s" }
         );
         let output = if redirect.is_some() {
+            ctx.record_saved_beside(&path, &target);
             super::write::saved_beside(&path, &target, &counts)
         } else if own {
             format!("Replaced {} {counts}", target.display())

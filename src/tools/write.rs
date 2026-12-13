@@ -235,6 +235,7 @@ impl Tool for WriteTool {
             String::new()
         };
         let output = if redirect.is_some() {
+            ctx.record_saved_beside(&path, &target);
             saved_beside(&path, &target, &format!("({written_bytes} bytes{unencodable})"))
         } else if own {
             format!("Replaced {} ({written_bytes} bytes{unencodable})", target.display())

@@ -6444,3 +6444,37 @@ fn one_skill_installed_means_the_skill_tool_rides_last() {
         assert_eq!(head, standard, "the standard set first, unchanged");
     }
 }
+
+/// nudge-copy-p1 (v): both tools that save beside a document record the
+/// pair on the context, once per distinct pair, and clearing forgets them.
+#[test]
+fn a_saved_beside_write_is_recorded_on_the_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let doc = dir.path().join("notes.docx");
+    let book = dir.path().join("plot.xlsx");
+    let sheet = |label: &str| {
+        json!({"filePath": book.to_str().unwrap(), "sheets": [{"name": "Data", "rows": [["label", label]]}], "charts": []})
+    };
+    run(&reg, &mut ctx, "write", json!({"filePath": doc.to_str().unwrap(), "content": "One\n"})).unwrap();
+    run(&reg, &mut ctx, "spreadsheet", sheet("one")).unwrap();
+    // temur's own documents are replaced, not saved beside: nothing recorded.
+    assert!(ctx.saved_beside().is_empty());
+
+    let mut fresh = ctx_in(dir.path());
+    run(&reg, &mut fresh, "read", json!({"filePath": book.to_str().unwrap()})).unwrap();
+    run(&reg, &mut fresh, "spreadsheet", sheet("two")).unwrap();
+    run(&reg, &mut fresh, "read", json!({"filePath": doc.to_str().unwrap()})).unwrap();
+    run(&reg, &mut fresh, "write", json!({"filePath": doc.to_str().unwrap(), "content": "Two\n"})).unwrap();
+    run(&reg, &mut fresh, "write", json!({"filePath": doc.to_str().unwrap(), "content": "Three\n"})).unwrap();
+    assert_eq!(
+        fresh.saved_beside(),
+        [
+            (book.clone(), dir.path().join("plot.edited.xlsx")),
+            (doc.clone(), dir.path().join("notes.edited.docx")),
+        ]
+    );
+    fresh.clear_saved_beside();
+    assert!(fresh.saved_beside().is_empty());
+}

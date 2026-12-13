@@ -45,7 +45,7 @@ const UNATTENDED_TASK_QUOTE_CAP: usize = 1500;
 /// user's own prompt, quoted. `task` is the prompt of the turn the nudge
 /// fires in (in `-p` that is the session's first message; in a piped REPL
 /// it is the task that turn was given).
-fn unattended_nudge_text(task: &str) -> String {
+fn unattended_nudge_text(task: &str, saved_beside: &[(std::path::PathBuf, std::path::PathBuf)]) -> String {
     let quoted = if task.len() <= UNATTENDED_TASK_QUOTE_CAP {
         task.to_string()
     } else {
@@ -60,11 +60,30 @@ fn unattended_nudge_text(task: &str) -> String {
             task.len()
         )
     };
+    // nudge-copy-p1: copy-continue-p2 (v0.46.4, task 15 x 40) named the
+    // saved copy in the reply BEFORE this nudge in 40 of 40 runs, and the
+    // nudge's "run whatever proves the result" then sent the model back to
+    // the original, which it changed in 20. So a turn whose document write
+    // was saved beside the original is told which file is the result and
+    // that the original stays as it is. One paragraph per pair; with none,
+    // the text is what it was.
+    let copies: String = saved_beside
+        .iter()
+        .map(|(original, new)| {
+            format!(
+                "{new} is your result. {original} was left unchanged on purpose, and it must \
+                 stay unchanged: do not edit, rewrite or replace it. Check {new} against the \
+                 task, not {original}.\n\n",
+                new = new.display(),
+                original = original.display()
+            )
+        })
+        .collect();
     format!(
         "Nobody is reading this session, so no answer or approval will come. If the task is \
          not finished, decide for yourself and finish it. If it is finished, run whatever \
          proves the result (the tests, the compiler, the file's contents), fix what fails, \
-         then stop.\n\nThe task as it was given:\n<task>\n{quoted}\n</task>\n\nBefore you \
+         then stop.\n\n{copies}The task as it was given:\n<task>\n{quoted}\n</task>\n\nBefore you \
          stop, go through what that task asks for one item at a time and check each against \
          what you actually produced: open the file or run the command and compare what is \
          there with what was asked. Fix every item that does not match."
@@ -1745,6 +1764,8 @@ impl Session {
         ui: &mut dyn FnMut(AgentEvent),
     ) -> Result<(), AgentError> {
         self.saved_at_turn_end = false;
+        // nudge-copy-p1: the nudge names only THIS turn's saved-beside copies.
+        self.tool_ctx.clear_saved_beside();
         self.history.push(RequestMessage {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -3031,7 +3052,10 @@ impl Session {
                         self.history.push(RequestMessage {
                             role: Role::User,
                             content: vec![ContentBlock::Text {
-                                text: unattended_nudge_text(turn_prompt),
+                                text: unattended_nudge_text(
+                                    turn_prompt,
+                                    self.tool_ctx.saved_beside(),
+                                ),
                             }],
                         });
                         ui(AgentEvent::Notice(

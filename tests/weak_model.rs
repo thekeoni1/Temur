@@ -1693,6 +1693,159 @@ fn an_unattended_claim_after_a_successful_edit_is_nudged() {
     assert_eq!(unattended_notices(&events).len(), 1, "{:?}", notices(&events));
 }
 
+// ---------------------------------------------------------------------------
+// nudge-copy-p1: a turn whose document write was saved beside the original
+// is told, in the nudge, that the copy is the result and the original stays.
+// copy-continue-p2 (v0.46.4, task 15 x 40): the reply named the copy before
+// the nudge in 40 of 40 runs, and the nudge then sent the model back to the
+// original, which it changed in 20.
+// ---------------------------------------------------------------------------
+
+/// The paragraph the nudge carries per saved-beside pair, written out here
+/// so a test cannot pass against a paraphrase.
+fn saved_beside_paragraph(original: &std::path::Path, new: &std::path::Path) -> String {
+    format!(
+        "{new} is your result. {original} was left unchanged on purpose, and it must stay \
+         unchanged: do not edit, rewrite or replace it. Check {new} against the task, not \
+         {original}.\n\n",
+        new = new.display(),
+        original = original.display()
+    )
+}
+
+/// The whole nudge with `copies` (already rendered paragraphs) in place.
+fn unattended_nudge_with_copies(copies: &str, quoted: &str) -> String {
+    let plain = unattended_nudge_for(quoted);
+    let at = plain.find("The task as it was given:").unwrap();
+    format!("{}{copies}{}", &plain[..at], &plain[at..])
+}
+
+/// A document somebody else wrote: made through a separate tool context,
+/// so the session under test did not write it and saves beside it.
+fn foreign_docx(path: &std::path::Path, content: &str) {
+    let reg = Registry::standard();
+    let mut other = temur::tools::ToolCtx::new(path.parent().unwrap().to_path_buf());
+    reg.execute("write", serde_json::json!({"filePath": path.to_str().unwrap(), "content": content}), &mut other)
+        .unwrap();
+}
+
+/// (i) no save-beside in the turn: the nudge is the text it was before
+/// nudge-copy-p1, byte for byte.
+#[test]
+fn a_nudge_without_a_saved_beside_copy_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "old\n").unwrap();
+    let (mut session, _requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(vec![tool_use("tu_0", "read", serde_json::json!({"filePath": "notes.txt"}))], StopReason::ToolUse),
+            msg(
+                vec![tool_use("tu_1", "edit", serde_json::json!({"filePath": "notes.txt", "oldString": "old", "newString": "new"}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+            msg(vec![text("Checked.")], StopReason::EndTurn),
+        ],
+    );
+    collect_events(&mut session, "change old to new in notes.txt");
+    assert_eq!(the_nudge(&session), unattended_nudge_for("change old to new in notes.txt"));
+}
+
+/// (ii) one saved-beside write: the nudge names the copy as the result and
+/// the original as unchanged, just before the quoted task.
+#[test]
+fn a_nudge_after_a_saved_beside_write_names_the_copy_as_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let orig = dir.path().join("notes.docx");
+    let new = dir.path().join("notes.edited.docx");
+    foreign_docx(&orig, "Team notes\nThe meeting is on Tuesday.\n");
+    let before = std::fs::read(&orig).unwrap();
+    let (mut session, _requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(vec![tool_use("tu_0", "read", serde_json::json!({"filePath": orig.to_str().unwrap()}))], StopReason::ToolUse),
+            msg(
+                vec![tool_use(
+                    "tu_1",
+                    "write",
+                    serde_json::json!({"filePath": orig.to_str().unwrap(), "content": "Team notes\nThe meeting is on Thursday.\n"}),
+                )],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Saved as notes.edited.docx.")], StopReason::EndTurn),
+            msg(vec![text("Checked.")], StopReason::EndTurn),
+        ],
+    );
+    let prompt = "change Tuesday to Thursday in notes.docx";
+    collect_events(&mut session, prompt);
+    assert_eq!(std::fs::read(&orig).unwrap(), before);
+    assert!(new.exists());
+    assert_eq!(the_nudge(&session), unattended_nudge_with_copies(&saved_beside_paragraph(&orig, &new), prompt));
+}
+
+/// (iii) two saved-beside writes: one paragraph each, in the order written.
+#[test]
+fn a_nudge_after_two_saved_beside_writes_names_both_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("notes.docx");
+    let b = dir.path().join("plan.docx");
+    foreign_docx(&a, "Notes\n");
+    foreign_docx(&b, "Plan\n");
+    let (mut session, _requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(vec![tool_use("tu_0", "read", serde_json::json!({"filePath": a.to_str().unwrap()}))], StopReason::ToolUse),
+            msg(vec![tool_use("tu_1", "read", serde_json::json!({"filePath": b.to_str().unwrap()}))], StopReason::ToolUse),
+            msg(vec![tool_use("tu_2", "write", serde_json::json!({"filePath": a.to_str().unwrap(), "content": "Notes 2\n"}))], StopReason::ToolUse),
+            // A second write to the same document lands on the same copy:
+            // still one paragraph for that pair.
+            msg(vec![tool_use("tu_3", "write", serde_json::json!({"filePath": a.to_str().unwrap(), "content": "Notes 3\n"}))], StopReason::ToolUse),
+            msg(vec![tool_use("tu_4", "write", serde_json::json!({"filePath": b.to_str().unwrap(), "content": "Plan 2\n"}))], StopReason::ToolUse),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+            msg(vec![text("Checked.")], StopReason::EndTurn),
+        ],
+    );
+    let prompt = "update both documents";
+    collect_events(&mut session, prompt);
+    let copies = format!(
+        "{}{}",
+        saved_beside_paragraph(&a, &dir.path().join("notes.edited.docx")),
+        saved_beside_paragraph(&b, &dir.path().join("plan.edited.docx"))
+    );
+    assert_eq!(the_nudge(&session), unattended_nudge_with_copies(&copies, prompt));
+}
+
+/// (iv) a saved-beside write in an EARLIER turn does not reach a later
+/// turn's nudge. The first turn ends on max tokens, so it spends no nudge
+/// and the session latch stays open for the second.
+#[test]
+fn a_saved_beside_copy_from_an_earlier_turn_is_not_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let orig = dir.path().join("notes.docx");
+    foreign_docx(&orig, "Notes\n");
+    std::fs::write(dir.path().join("todo.txt"), "old\n").unwrap();
+    let (mut session, _requests) = session_unattended(
+        dir.path(),
+        vec![
+            msg(vec![tool_use("tu_0", "read", serde_json::json!({"filePath": orig.to_str().unwrap()}))], StopReason::ToolUse),
+            msg(vec![tool_use("tu_1", "write", serde_json::json!({"filePath": orig.to_str().unwrap(), "content": "Notes 2\n"}))], StopReason::ToolUse),
+            msg(vec![text("Saved")], StopReason::MaxTokens),
+            msg(vec![tool_use("tu_2", "read", serde_json::json!({"filePath": "todo.txt"}))], StopReason::ToolUse),
+            msg(
+                vec![tool_use("tu_3", "edit", serde_json::json!({"filePath": "todo.txt", "oldString": "old", "newString": "new"}))],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("Done.")], StopReason::EndTurn),
+            msg(vec![text("Checked.")], StopReason::EndTurn),
+        ],
+    );
+    let first = collect_events(&mut session, "update notes.docx");
+    assert!(unattended_notices(&first).is_empty(), "{:?}", notices(&first));
+    assert!(dir.path().join("notes.edited.docx").exists());
+    collect_events(&mut session, "change old to new in todo.txt");
+    assert_eq!(the_nudge(&session), unattended_nudge_for("change old to new in todo.txt"));
+}
+
 #[test]
 fn an_interactive_session_never_sees_the_unattended_nudge() {
     // The same script with somebody reading. The question is addressed to a

@@ -323,6 +323,14 @@ pub struct ToolCtx {
     pending_shown: Vec<PendingShown>,
     /// F29: set between [`ToolCtx::begin_batch`] and [`ToolCtx::end_batch`].
     deferring_shown: bool,
+    /// nudge-copy-p1: each document write this turn that was saved beside
+    /// the original instead of over it, as (original, new) in the order they
+    /// happened, one entry per distinct pair. Set by the write and
+    /// spreadsheet tools where they build the save-beside result, so the
+    /// agent reads a fact, not the result's wording. The session clears it at
+    /// the start of every turn ([`ToolCtx::clear_saved_beside`]); the
+    /// unattended nudge names each pair.
+    saved_beside: Vec<(PathBuf, PathBuf)>,
 }
 
 impl ToolCtx {
@@ -346,7 +354,28 @@ impl ToolCtx {
             shown: std::collections::HashMap::new(),
             pending_shown: Vec::new(),
             deferring_shown: false,
+            saved_beside: Vec::new(),
         }
+    }
+    /// nudge-copy-p1: a document write left `original` as it was and saved
+    /// the content as `new`. A repeat of a pair already recorded (a second
+    /// write to the same requested path lands on the same new file) adds
+    /// nothing.
+    pub(crate) fn record_saved_beside(&mut self, original: &std::path::Path, new: &std::path::Path) {
+        let pair = (original.to_path_buf(), new.to_path_buf());
+        if !self.saved_beside.contains(&pair) {
+            self.saved_beside.push(pair);
+        }
+    }
+    /// nudge-copy-p1: the save-beside pairs recorded since the last
+    /// [`ToolCtx::clear_saved_beside`], oldest first.
+    pub fn saved_beside(&self) -> &[(PathBuf, PathBuf)] {
+        &self.saved_beside
+    }
+    /// nudge-copy-p1: forget the recorded pairs. The session calls it at the
+    /// start of every turn, so a nudge names only that turn's copies.
+    pub fn clear_saved_beside(&mut self) {
+        self.saved_beside.clear();
     }
 
     /// Record that this session has seen `path`'s current content.
