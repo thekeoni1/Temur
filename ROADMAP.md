@@ -1725,6 +1725,20 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.4 (v0.46.5, 2026-12-13)
+
+- Done: a line break in a document's Markdown starts a new paragraph
+  (`0103f46`). GPU, Qwen3.5-4B, task 15 (change one line of an
+  existing .docx), nudge off, 40 runs each: copy right 0/40 on
+  v0.46.4, 40/40 with the fix; originals changed 0 in both
+  (docx-paragraphs-p1 report).
+- Done: the unattended nudge names a saved-beside copy as the result
+  (`cc75554`). Same task, nudge on, 40 runs each: original changed,
+  removed or replaced 17/40 before, 0/40 after; copy right 37/40 and
+  40/40 (nudge-copy-p1 report). Before the fix the nudge sent the
+  model back to the original after it had named the copy
+  (copy-continue-p2 report).
+
 ### Fixes after v0.46.3 (v0.46.4, 2026-12-12)
 
 - Done: the first `write` or `spreadsheet` call over an existing

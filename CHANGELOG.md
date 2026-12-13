@@ -2,6 +2,16 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.5 - 2026-12-13
+
+- Writing a Word or PDF document now keeps each line of text as its
+  own paragraph. Before, lines with no blank line between them were
+  joined into one paragraph, so reading a document and writing it back
+  merged all its paragraphs.
+- When an unattended run has saved a document beside the original,
+  temur's continue nudge now names the new file as the result and says
+  the original must stay unchanged.
+
 ## v0.46.4 - 2026-12-12
 
 - README: "Where it fits" is now "When to use it", with worked
