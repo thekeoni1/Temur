@@ -82,6 +82,11 @@
 #         EVAL_TRANSCRIPT_DIR  where per-task transcripts, per-run results,
 #                            temur's exit status per task (exit-status.txt)
 #                            and kept artifacts are stored
+#         EVAL_UNATTENDED_NUDGE  0 = write "unattended_nudge":false into the
+#                            eval config, so temur sends no continue nudge
+#                            and a session ends at its first reply. Unset or
+#                            1 (the default): the config is the same bytes
+#                            as before and the nudge stays on.
 #         EVAL_KEEP_SERVER_LOG  1 = copy the llama.cpp server's log (podman
 #                            logs --timestamps) to $EVAL_TRANSCRIPT_DIR/
 #                            llama-server.log before the pod is removed.
@@ -231,6 +236,7 @@ EVAL_KEEP_ALL="${EVAL_KEEP_ALL:-0}"
 EVAL_ONLY="${EVAL_ONLY:-}"
 EVAL_TRANSCRIPT_DIR="${EVAL_TRANSCRIPT_DIR:-/tmp/temur-weak-eval}"
 EVAL_KEEP_SERVER_LOG="${EVAL_KEEP_SERVER_LOG:-0}"
+EVAL_UNATTENDED_NUDGE="${EVAL_UNATTENDED_NUDGE:-}"
 # T34: substitute chat template, off unless set. Proven shape from the
 # template experiment of 2026-08-17, which took Phi-4-mini from 0/9 to 4/9
 # by serving it a Qwen2.5 template instead of its own broken one.
@@ -350,6 +356,10 @@ for knob_pair in "EVAL_RUNS=$EVAL_RUNS" "EVAL_MAX_TOKENS=$EVAL_MAX_TOKENS"; do
     esac
     [ "$knob_val" -ge 1 ] || { echo "FAIL: $knob_name must be at least 1 (got '$knob_val')"; exit 1; }
 done
+case "$EVAL_UNATTENDED_NUDGE" in
+    ''|0|1) ;;
+    *) echo "FAIL: EVAL_UNATTENDED_NUDGE must be 0 or 1 (got '$EVAL_UNATTENDED_NUDGE')"; exit 1 ;;
+esac
 # T59: a one-task run, validated here for the same reason the knobs above
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
@@ -431,8 +441,12 @@ mkdir -p "$CFG_DIR/temur" "$EVAL_TRANSCRIPT_DIR"
 # context size is not itself refused (measured 2026-08-15 on ctx 8192:
 # prompt 5948 with max_tokens 3072 returns HTTP 200; an oversized prompt
 # returns exceed_context_size_error naming n_prompt_tokens only).
-printf '{"provider":"openai-compat","max_tokens":%s,"prompt_profile":"%s","openai_compat":{"model":"local-gguf","context_window":%s}}\n' \
-    "$EVAL_MAX_TOKENS" "$PROMPT_PROFILE" "$CTX" > "$CFG_DIR/temur/config.json"
+# EVAL_UNATTENDED_NUDGE=0 appends one key; unset or 1 adds nothing, so the
+# config bytes are what they were before the knob existed.
+NUDGE_CFG=""
+[ "$EVAL_UNATTENDED_NUDGE" != 0 ] || NUDGE_CFG=',"unattended_nudge":false'
+printf '{"provider":"openai-compat","max_tokens":%s,"prompt_profile":"%s","openai_compat":{"model":"local-gguf","context_window":%s}%s}\n' \
+    "$EVAL_MAX_TOKENS" "$PROMPT_PROFILE" "$CTX" "$NUDGE_CFG" > "$CFG_DIR/temur/config.json"
 if [ "$EVAL_TASK_TIMEOUT" -gt 0 ]; then
     TIMEOUT_BANNER="${EVAL_TASK_TIMEOUT}s (enforced)"
 else
