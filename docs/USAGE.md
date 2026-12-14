@@ -1698,7 +1698,7 @@ cannot read one.
 |---|---|
 | `.pdf` | the text layer, page by page |
 | `.xlsx` `.xlsm` `.xls` `.ods` | one block per sheet, `== Sheet: <name> ==` then rows as CSV lines |
-| `.docx` | paragraphs as lines, a heading paragraph starting with Markdown `#` marks, one per level up to six (Title and Heading 1 get one), tables as tab-separated rows |
+| `.docx` | paragraphs as lines, a heading paragraph starting with Markdown `#` marks, one per level up to six (Title and Heading 1 get one), a paragraph in a Word list starting with `- ` or `N. ` and indented under its parent item, with a blank line around each run of list items, tables as tab-separated rows |
 
 Spreadsheet cells come back as their CACHED VALUES: a cell holding
 `=SUM(B2:B8)` reads as `47`, what a person looking at the sheet sees.
@@ -1720,10 +1720,11 @@ is rendered: headings 1 to 3, paragraphs, bold, italic, inline code,
 fenced code blocks, bullet lists and numbered lists. Each line of text
 becomes its own paragraph, so paragraphs need no blank line between
 them. Tables, images and
-links are not rendered (a link becomes its text), and a nested list is
-flattened to one level. List items carry a literal `- ` or `1. ` in the
-text rather than Word numbering, so they read the same in every
-viewer. A `.docx` has Normal, Heading 1 to 3 and a Code style on
+links are not rendered (a link becomes its text). A `.docx` gets real
+Word lists, with Word's own bullets and numbers, nested where the
+Markdown is nested. In a `.pdf` a nested list is flattened to one level
+and list items carry a literal `- ` or `1. ` in the text.
+A `.docx` has Normal, Heading 1 to 3 and a Code style on
 Courier New; a `.pdf` is Helvetica with Courier for code, US Letter,
 one inch margins, and its text is WinAnsi (Latin-1 plus the Windows
 extras such as curly quotes and dashes). A character outside WinAnsi
