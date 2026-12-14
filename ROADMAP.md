@@ -1725,6 +1725,19 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.5 (v0.46.6, 2026-12-14)
+
+- Done: the .docx reader marks heading paragraphs with # (`9511ec9`).
+  GPU, Qwen3.5-4B, task 15 (change one line of an existing .docx
+  whose first paragraph is a Heading 1), nudge on, 40 runs: the copy
+  kept the heading 40/40, against 0/40 on v0.46.5's code
+  (nudge-copy-p1 runs); copy right 40/40; originals changed 0/40
+  (docx-headings-p1 report).
+- Known limit: a heading style with no w:type is recognised only when
+  its styleId is a built-in one (Heading1..Heading9, Title).
+- Not done: lists, bold and italic in a .docx read, and headings in a
+  .pdf read. Each would be measured first, as headings were.
+
 ### Fixes after v0.46.4 (v0.46.5, 2026-12-13)
 
 - Done: a line break in a document's Markdown starts a new paragraph

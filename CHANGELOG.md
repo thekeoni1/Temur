@@ -2,6 +2,13 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.6 - 2026-12-14
+
+- Reading a Word document now shows its headings as Markdown
+  headings, so a document that is read, changed and written back
+  keeps them. Before, headings were read as plain lines and the
+  written copy lost them.
+
 ## v0.46.5 - 2026-12-13
 
 - Writing a Word or PDF document now keeps each line of text as its
