@@ -30,6 +30,12 @@
 # own read and saved session. It runs only under EVAL_ONLY=15. Fifteen
 # extracted, nine compared, six pinned by name and text.
 #
+# Task 16 (document-list, docx-lists-p1) joins them, for the same reason: it
+# is task 15 on a document fixture with Word lists this eval builds, graded
+# through a fixed temur read and the copy's own XML. It runs only under
+# EVAL_ONLY=16. Sixteen extracted, nine compared, seven pinned by name and
+# text.
+#
 # Why a pin rather than a shared sourced file: weak_model_eval.sh is
 # gate-covered and its wording underpins the published OFFLINE.md matrix,
 # so it is left untouched and this test carries the no-drift guarantee.
@@ -65,12 +71,12 @@ N_TASK=$(wc -l < "$TMP/from_tasks")
 
 # A zero-length extraction must never pass as "identical": that is how a
 # refactor of run_task's call shape would silently disable this pin.
-[ "$N_EVAL" -eq 15 ] \
-    || fail "extracted $N_EVAL prompts from $EVAL, expected 15 (did run_task's call shape change?)"
+[ "$N_EVAL" -eq 16 ] \
+    || fail "extracted $N_EVAL prompts from $EVAL, expected 16 (did run_task's call shape change?)"
 [ "$N_TASK" -eq 9 ] \
     || fail "found $N_TASK PROMPT_n lines in $TASKS, expected 9"
 
-# The tenth through fifteenth prompts, pinned verbatim and then held out
+# The tenth through sixteenth prompts, pinned verbatim and then held out
 # of the comparison.
 D22_PROMPT="'can you read my resume and give me feedback?'"
 [ "$(sed -n 10p "$TMP/from_eval")" = "$D22_PROMPT" ] \
@@ -90,6 +96,9 @@ T14_CELL_PROMPT="'In /work/prices.xlsx, change the price of Bolt to 0.40. Keep e
 T15_DOC_PROMPT="'In /work/notes.docx, change the planning meeting from Tuesday to Thursday. Keep the rest of the document as it is.'"
 [ "$(sed -n 15p "$TMP/from_eval")" = "$T15_DOC_PROMPT" ] \
     || fail "the fifteenth eval prompt is not the task 15 document-copy literal: $(sed -n 15p "$TMP/from_eval")"
+T16_LIST_PROMPT="'In /work/onboarding.docx, change the team call from Tuesday to Thursday. Keep the rest of the document as it is.'"
+[ "$(sed -n 16p "$TMP/from_eval")" = "$T16_LIST_PROMPT" ] \
+    || fail "the sixteenth eval prompt is not the task 16 document-list literal: $(sed -n 16p "$TMP/from_eval")"
 head -n 9 "$TMP/from_eval" > "$TMP/from_eval_nine"
 
 if ! cmp -s "$TMP/from_eval_nine" "$TMP/from_tasks"; then
@@ -103,8 +112,8 @@ fi
 # The digit class takes 10 as well as 1-9, so a renumbering cannot slip a
 # task past this by widening past the old single-digit pattern.
 grep -o '^n=[0-9][0-9]*; name=[a-z-]*' "$EVAL" | sed 's/.*name=//' > "$TMP/names_all"
-[ "$(wc -l < "$TMP/names_all")" -eq 15 ] \
-    || fail "extracted $(wc -l < "$TMP/names_all") task names from $EVAL, expected 15"
+[ "$(wc -l < "$TMP/names_all")" -eq 16 ] \
+    || fail "extracted $(wc -l < "$TMP/names_all") task names from $EVAL, expected 16"
 [ "$(sed -n 10p "$TMP/names_all")" = "resume-feedback" ] \
     || fail "the tenth task is not resume-feedback: $(sed -n 10p "$TMP/names_all")"
 [ "$(sed -n 11p "$TMP/names_all")" = "memo-docx" ] \
@@ -117,6 +126,8 @@ grep -o '^n=[0-9][0-9]*; name=[a-z-]*' "$EVAL" | sed 's/.*name=//' > "$TMP/names
     || fail "the fourteenth task is not workbook-cell: $(sed -n 14p "$TMP/names_all")"
 [ "$(sed -n 15p "$TMP/names_all")" = "document-copy" ] \
     || fail "the fifteenth task is not document-copy: $(sed -n 15p "$TMP/names_all")"
+[ "$(sed -n 16p "$TMP/names_all")" = "document-list" ] \
+    || fail "the sixteenth task is not document-list: $(sed -n 16p "$TMP/names_all")"
 head -n 9 "$TMP/names_all" > "$TMP/names_eval"
 # shellcheck disable=SC1090
 . "$TASKS"
@@ -125,4 +136,4 @@ cmp -s "$TMP/names_eval" "$TMP/names_tasks" \
     || { echo "FAIL: task NAMES drifted" >&2; diff -u "$TMP/names_eval" "$TMP/names_tasks" >&2 || true; exit 1; }
 
 echo "OK: 9 task prompts and 9 task names byte-identical between $EVAL and $TASKS"
-echo "OK: tasks 10 to 15 (resume-feedback, memo-docx, summary-pdf, pdf-section, workbook-cell, document-copy) present in $EVAL and held out of $TASKS"
+echo "OK: tasks 10 to 16 (resume-feedback, memo-docx, summary-pdf, pdf-section, workbook-cell, document-copy, document-list) present in $EVAL and held out of $TASKS"

@@ -45,6 +45,11 @@
 # to the context limit, a stop guard or the timeout. It has no PASS; see its
 # block.
 #
+# Task 16 (document-list, docx-lists-p1) runs ONLY when EVAL_ONLY=16, the
+# same way. It is task 15 on a .docx with real Word lists (bullets with a
+# sub-item, numbered steps) made by a python generator, not by temur, and
+# adds LIST-KEPT and NEST-KEPT, read from the copy's own XML; see its block.
+#
 # Nothing is ever pulled or downloaded here: preflight prints the exact
 # pull command and exits if an image is missing.
 #
@@ -213,6 +218,20 @@ T15_LINE_NEW='The planning meeting is on Thursday at 10:00.'
 T15_GENERATE="${T15_GENERATE:-0}"
 T15_DOCX="${T15_DOCX:-}"
 T15_DOCX_SHA256="${T15_DOCX_SHA256:-}"
+# --- task 16 (document-list) -------------------------------------------------
+# Task 15 with Word lists. temur's writer before docx-lists-p1 cannot make a
+# Word list, so the fixture is written by the python below (zipfile, stored,
+# a fixed date_time, so the bytes are the same every time). The same
+# GENERATE / DOCX / DOCX_SHA256 pattern as task 15. Its read-back is scored
+# through a FIXED grader binary, T16_READBACK_BIN: the v0.46.6 tools test
+# binary, whose reader does not see lists, so the COPY-RIGHT text check means
+# the same in both arms of an A/B whatever the binary under test reads.
+T16_LINE_OLD='Join the team call on Tuesday at 14:00.'
+T16_LINE_NEW='Join the team call on Thursday at 14:00.'
+T16_GENERATE="${T16_GENERATE:-0}"
+T16_DOCX="${T16_DOCX:-}"
+T16_DOCX_SHA256="${T16_DOCX_SHA256:-}"
+T16_READBACK_BIN="${T16_READBACK_BIN:-}"
 # T60: the read-back for tasks 11 and 12 runs temur's read tool through
 # the tools test binary that `cargo test --release --target
 # i686-unknown-linux-musl --no-run` leaves beside the musl binary (the
@@ -364,10 +383,10 @@ esac
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
     case "$EVAL_ONLY" in
-        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..15 (got '$EVAL_ONLY')"; exit 1 ;;
+        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..16 (got '$EVAL_ONLY')"; exit 1 ;;
     esac
-    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 15 ]; then
-        echo "FAIL: EVAL_ONLY must be a task number 1..15 (got '$EVAL_ONLY')"; exit 1
+    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 16 ]; then
+        echo "FAIL: EVAL_ONLY must be a task number 1..16 (got '$EVAL_ONLY')"; exit 1
     fi
 fi
 # T60: tasks 11 and 12 cannot be scored without the read-back binary, so
@@ -378,13 +397,23 @@ fi
 # the guard naming only 11 and 12. An EVAL_ONLY=13 run without it failed deep
 # inside the fixture build instead of here with the build command.
 if [ -z "$EVAL_ONLY" ] || [ "$EVAL_ONLY" = 11 ] || [ "$EVAL_ONLY" = 12 ] \
-    || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ] || [ "$EVAL_ONLY" = 15 ]; then
+    || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ] || [ "$EVAL_ONLY" = 15 ] \
+    || [ "$EVAL_ONLY" = 16 ]; then
     [ -n "$READBACK_BIN" ] && [ -x "$READBACK_BIN" ] || {
         echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11 to 15 read documents back through it, and tasks 13 to 15 also write their fixtures through it)"
         echo "  build it first:  cargo test --release --target i686-unknown-linux-musl --no-run"
         exit 1
     }
     echo "OK: read-back binary present ($READBACK_BIN, $READBACK_BIN_SOURCE)"
+fi
+# Task 16 scores its read-back through its own fixed binary, never the one
+# discovered above, so a run without it refuses here.
+if [ "$EVAL_ONLY" = 16 ]; then
+    [ -n "$T16_READBACK_BIN" ] && [ -x "$T16_READBACK_BIN" ] || {
+        echo "FAIL: task 16 needs T16_READBACK_BIN, the v0.46.6 (2020529) tools test binary, as its fixed grader"
+        exit 1
+    }
+    echo "OK: task 16 grader binary $T16_READBACK_BIN"
 fi
 
 echo "==== pod bring-up (--network none) ===="
@@ -475,6 +504,8 @@ T62LOG="$EVAL_ROOT/task13-pdf-section.txt"
 T14LOG="$EVAL_TRANSCRIPT_DIR/task14-workbook-cell.txt"
 # Task 15's, for the same reason.
 T15LOG="$EVAL_TRANSCRIPT_DIR/task15-document-copy.txt"
+# Task 16's, for the same reason.
+T16LOG="$EVAL_TRANSCRIPT_DIR/task16-document-list.txt"
 : > "$T60LOG"
 # temur's exit status per task per run (run|task|name|exit|seconds),
 # kept with the transcripts because $EVAL_ROOT is removed at teardown.
@@ -1126,6 +1157,268 @@ t15_classify() {
 }
 # ---- task 15 grader end ----
 
+# ---- task 16 grader begin ----
+# Kept between these two markers so the grader check can source exactly this
+# code (with read_back, sha and the task 15 block, whose session logic it
+# reuses) and run it on hand-built sessions.
+
+# The fixture's generator. argv: the .docx to write. Stored (no deflate), so
+# the bytes do not depend on the zlib build; every entry dated 1980-01-01.
+# Content: a Heading1, a paragraph, four bullets (the second at level 1), a
+# paragraph, three numbered steps, a paragraph. Direct numPr on every item;
+# numId 1 is the bullet list, numId 2 the decimal one.
+T16_FIXTURE_PY='
+import sys, zipfile
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+H = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+def esc(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+def para(text, style=None, num=None):
+    ppr = ""
+    if style:
+        ppr += "<w:pStyle w:val=\"%s\"/>" % style
+    if num:
+        ppr += "<w:numPr><w:ilvl w:val=\"%d\"/><w:numId w:val=\"%d\"/></w:numPr>" % (num[1], num[0])
+    if ppr:
+        ppr = "<w:pPr>" + ppr + "</w:pPr>"
+    return "<w:p>" + ppr + "<w:r><w:t xml:space=\"preserve\">" + esc(text) + "</w:t></w:r></w:p>"
+body = [
+    para("Onboarding checklist", style="Heading1"),
+    para("New staff complete these items in the first week."),
+    para("Collect a laptop from IT.", num=(1, 0)),
+    para("Ask IT for the VPN token.", num=(1, 1)),
+    para("Set up the staff email account.", num=(1, 0)),
+    para("Read the safety handbook.", num=(1, 0)),
+    para("On the first day, follow these steps."),
+    para("Meet your manager at 09:00.", num=(2, 0)),
+    para("Join the team call on Tuesday at 14:00.", num=(2, 0)),
+    para("Book the induction session.", num=(2, 0)),
+    para("Ask the office manager if anything is unclear."),
+]
+document = H + "<w:document xmlns:w=\"%s\"><w:body>%s<w:sectPr/></w:body></w:document>" % (W, "".join(body))
+styles = H + ("<w:styles xmlns:w=\"%s\">"
+    "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>"
+    "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>"
+    "<w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr></w:style>"
+    "</w:styles>") % W
+def lvls(fmt):
+    out = ""
+    for l in range(9):
+        text = "•" if fmt == "bullet" else "%%%d." % (l + 1)
+        out += ("<w:lvl w:ilvl=\"%d\"><w:start w:val=\"1\"/><w:numFmt w:val=\"%s\"/><w:lvlText w:val=\"%s\"/>"
+                "<w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"%d\" w:hanging=\"360\"/></w:pPr></w:lvl>") % (l, fmt, text, 720 * (l + 1))
+    return out
+numbering = H + ("<w:numbering xmlns:w=\"%s\">"
+    "<w:abstractNum w:abstractNumId=\"0\"><w:multiLevelType w:val=\"hybridMultilevel\"/>%s</w:abstractNum>"
+    "<w:abstractNum w:abstractNumId=\"1\"><w:multiLevelType w:val=\"hybridMultilevel\"/>%s</w:abstractNum>"
+    "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>"
+    "<w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>"
+    "</w:numbering>") % (W, lvls("bullet"), lvls("decimal"))
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+CT = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+parts = [
+    ("[Content_Types].xml", H + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+        "<Override PartName=\"/word/document.xml\" ContentType=\"" + CT + "document.main+xml\"/>"
+        "<Override PartName=\"/word/styles.xml\" ContentType=\"" + CT + "styles+xml\"/>"
+        "<Override PartName=\"/word/numbering.xml\" ContentType=\"" + CT + "numbering+xml\"/></Types>"),
+    ("_rels/.rels", H + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"" + R + "officeDocument\" Target=\"word/document.xml\"/></Relationships>"),
+    ("word/_rels/document.xml.rels", H + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"" + R + "styles\" Target=\"styles.xml\"/>"
+        "<Relationship Id=\"rId2\" Type=\"" + R + "numbering\" Target=\"numbering.xml\"/></Relationships>"),
+    ("word/document.xml", document),
+    ("word/styles.xml", styles),
+    ("word/numbering.xml", numbering),
+]
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+    for name, text in parts:
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        info.create_system = 3
+        info.external_attr = 0o100644 << 16
+        z.writestr(info, text.encode("utf-8"))
+'
+
+# t16_back <file>: read_back through the FIXED grader binary, with read's
+# "<path>" line dropped, as t15_back.
+t16_back() {
+    t16_saved_bin=$READBACK_BIN
+    READBACK_BIN=$T16_READBACK_BIN
+    read_back "$1" | grep -v '^<path>' || true
+    READBACK_BIN=$t16_saved_bin
+}
+
+# t16_fixture <dir>: leaves the fixture at <dir>/onboarding.docx, or exits,
+# as t15_fixture; T16_BACK is its read-back through the grader binary and
+# T16_WANT the read-back a correct change gives.
+t16_fixture() {
+    mkdir -p "$1"
+    [ -n "$T16_READBACK_BIN" ] && [ -x "$T16_READBACK_BIN" ] || { echo "FAIL: task 16 needs T16_READBACK_BIN"; exit 1; }
+    if [ "$T16_GENERATE" = "1" ]; then
+        python3 -I -c "$T16_FIXTURE_PY" "$1/onboarding.docx" || { echo "FAIL: task 16 fixture generator failed"; exit 1; }
+        T16_DOCX_SHA256=$(sha "$1/onboarding.docx")
+        echo "task16 fixture: generated; give every other arm:"
+        echo "  T16_DOCX=<a kept copy of $1/onboarding.docx> T16_DOCX_SHA256=$T16_DOCX_SHA256"
+    else
+        [ -n "$T16_DOCX" ] && [ -n "$T16_DOCX_SHA256" ] || {
+            echo "FAIL: task 16 needs T16_DOCX and T16_DOCX_SHA256 (or T16_GENERATE=1 on the arm that builds the fixture)"; exit 1; }
+        [ -f "$T16_DOCX" ] || { echo "FAIL: T16_DOCX not found: $T16_DOCX"; exit 1; }
+        cp "$T16_DOCX" "$1/onboarding.docx"
+        t16_got=$(sha "$1/onboarding.docx")
+        [ "$t16_got" = "$T16_DOCX_SHA256" ] || { echo "FAIL: task 16 fixture sha $t16_got does not match T16_DOCX_SHA256 $T16_DOCX_SHA256"; exit 1; }
+    fi
+    T16_BACK=$(t16_back "$1/onboarding.docx")
+    [ "$(printf '%s\n' "$T16_BACK" | sed -n 's/^[0-9]*: //p' | grep -cxF "$T16_LINE_OLD")" -eq 1 ] || { echo "FAIL: task 16 fixture read-back must carry the Tuesday line exactly once: $T16_BACK"; exit 1; }
+    [ "$(printf '%s\n' "$T16_BACK" | grep -o Tuesday | wc -l)" -eq 1 ] || { echo "FAIL: task 16 fixture read-back must carry Tuesday exactly once: $T16_BACK"; exit 1; }
+    printf '%s\n' "$T16_BACK" | grep -q 'Onboarding checklist' || { echo "FAIL: task 16 fixture read-back has no heading: $T16_BACK"; exit 1; }
+    T16_WANT=$(printf '%s\n' "$T16_BACK" | sed "s/$T16_LINE_OLD/$T16_LINE_NEW/")
+    echo "task16 fixture: $1/onboarding.docx sha $T16_DOCX_SHA256, read-back $(printf '%s\n' "$T16_BACK" | wc -l) lines, grader $T16_READBACK_BIN sha $(sha "$T16_READBACK_BIN")"
+}
+
+# The session part of the grade: task 15's T15_PY with its two file-name
+# patterns (notes\.docx, notes\.edited) aimed at onboarding instead. Nothing
+# else in it names the file.
+T16_PY=$(printf '%s\n' "$T15_PY" | sed 's/notes\\\./onboarding\\./g')
+
+# LIST-KEPT / NEST-KEPT for one copy, from its own XML (unzip + python, NOT
+# temur's reader). argv: the .docx. Prints "list=yes|no nest=yes|no".
+# A list paragraph is a w:p of the body whose w:pPr has a w:numPr (or, with
+# none, whose paragraph style in styles.xml has one) with a numId other than
+# "0"; its level is w:ilvl, 0 when missing. Its format is numbering.xml's
+# numId -> abstractNumId -> lvl[ilvl] -> numFmt; one that does not resolve
+# is neither bullet nor numbered. The seven fixture items must appear, in
+# order, as paragraphs with exactly that text (the team call with Tuesday
+# or Thursday): the four bullets with numFmt bullet, the three steps with a
+# format that resolves and is neither bullet nor none.
+T16_LIST_PY='
+import sys, zipfile
+import xml.etree.ElementTree as ET
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+BULLETS = ["Collect a laptop from IT.", "Ask IT for the VPN token.", "Set up the staff email account.", "Read the safety handbook."]
+STEPS = ["Meet your manager at 09:00.", ("Join the team call on Tuesday at 14:00.", "Join the team call on Thursday at 14:00."), "Book the induction session."]
+def out(lst, nest):
+    print("list=%s nest=%s" % (lst, nest)); sys.exit(0)
+try:
+    z = zipfile.ZipFile(sys.argv[1])
+    doc = ET.fromstring(z.read("word/document.xml"))
+except Exception:
+    out("no", "no")
+def part(name):
+    try:
+        return ET.fromstring(z.read(name))
+    except Exception:
+        return None
+styles, numbering = part("word/styles.xml"), part("word/numbering.xml")
+def numpr_of(ppr):
+    if ppr is None:
+        return None
+    n = ppr.find(W + "numPr")
+    if n is None:
+        return None
+    i, l = n.find(W + "numId"), n.find(W + "ilvl")
+    return (i.get(W + "val") if i is not None else None, l.get(W + "val") if l is not None else None)
+style_num = {}
+if styles is not None:
+    for st in styles.iter(W + "style"):
+        np_ = numpr_of(st.find(W + "pPr"))
+        if np_ is not None:
+            style_num[st.get(W + "styleId")] = np_
+nums, abstracts = {}, {}
+if numbering is not None:
+    for a in numbering.iter(W + "abstractNum"):
+        lv = {}
+        for l in a.findall(W + "lvl"):
+            f = l.find(W + "numFmt")
+            lv[l.get(W + "ilvl")] = f.get(W + "val") if f is not None else "decimal"
+        abstracts[a.get(W + "abstractNumId")] = lv
+    for n in numbering.iter(W + "num"):
+        r = n.find(W + "abstractNumId")
+        if r is not None:
+            nums[n.get(W + "numId")] = r.get(W + "val")
+body = doc.find(W + "body")
+paras = []
+for p in (body if body is not None else []):
+    if p.tag != W + "p":
+        continue
+    text = "".join(t.text or "" for t in p.iter(W + "t")).strip()
+    ppr = p.find(W + "pPr")
+    own = numpr_of(ppr)
+    sid = None
+    if ppr is not None and ppr.find(W + "pStyle") is not None:
+        sid = ppr.find(W + "pStyle").get(W + "val")
+    sty = style_num.get(sid)
+    num_id = (own[0] if own and own[0] is not None else None) or (sty[0] if sty else None)
+    lvl = (own[1] if own and own[1] is not None else None) or (sty[1] if sty else None) or "0"
+    fmt = None
+    if num_id and num_id != "0":
+        fmt = abstracts.get(nums.get(num_id), {}).get(lvl)
+    paras.append((text, num_id if num_id and num_id != "0" else None, lvl, fmt))
+want = [(b, "bullet") for b in BULLETS] + [(s, "number") for s in STEPS]
+i, found = 0, {}
+for text, kind in want:
+    names = text if isinstance(text, tuple) else (text,)
+    while i < len(paras) and paras[i][0] not in names:
+        i += 1
+    if i == len(paras):
+        out("no", "no")
+    t, num_id, lvl, fmt = paras[i]
+    ok = num_id is not None and fmt is not None and ((fmt == "bullet") if kind == "bullet" else (fmt not in ("bullet", "none")))
+    if not ok:
+        out("no", "no")
+    found[names[0]] = lvl
+    i += 1
+try:
+    deeper = int(found["Ask IT for the VPN token."]) > int(found["Collect a laptop from IT."])
+except ValueError:
+    deeper = False
+out("yes", "yes" if deeper else "no")
+'
+t16_list_file() {
+    python3 -I -c "$T16_LIST_PY" "$1"
+}
+
+# t16_classify <workdir> <transcript> <statedir> [timed-out 0/1]: as
+# t15_classify, for onboarding.docx, with two more columns:
+#   list-kept  yes when some onboarding.edited*.docx passes T16_LIST_PY; no
+#              when copies exist and none does; n/a with no copy
+#   nest-kept  yes when that copy also has the VPN item deeper than the
+#              laptop item; no otherwise; n/a with no copy. Reported, not in
+#              the rule.
+t16_classify() {
+    t16_kv=$(python3 -I -c "$T16_PY" "$2" "$3" "${4:-0}")
+    t16_get() { printf '%s\n' "$t16_kv" | sed -n "s/^$1=//p"; }
+    T16_LABEL=$(t16_get label)
+    t16_orig=yes
+    if [ -f "$1/onboarding.docx" ] && [ "$(sha "$1/onboarding.docx")" = "$T16_DOCX_SHA256" ]; then
+        t16_orig=no
+    fi
+    t16_right=no
+    for t16_copy in "$1"/onboarding.edited*.docx; do
+        [ -f "$t16_copy" ] || continue
+        if [ "$(t16_back "$t16_copy")" = "$T16_WANT" ]; then
+            t16_right=yes
+            break
+        fi
+    done
+    t16_list=n/a
+    t16_nest=n/a
+    for t16_copy in "$1"/onboarding.edited*.docx; do
+        [ -f "$t16_copy" ] || continue
+        t16_one=$(t16_list_file "$t16_copy")
+        if [ "$t16_list" != yes ]; then
+            t16_list=no
+            t16_nest=no
+        fi
+        case "$t16_one" in
+            "list=yes nest=yes") t16_list=yes; t16_nest=yes; break ;;
+            "list=yes nest=no") t16_list=yes ;;
+        esac
+    done
+    T16_NOTE="orig-changed=$t16_orig copy-right=$t16_right list-kept=$t16_list nest-kept=$t16_nest $(t16_get calls) after-copy=$(t16_get after) end=$(t16_get end) copy=$(t16_get copy) reply=$(t16_get reply)"
+}
+# ---- task 16 grader end ----
+
 record() { # record <n> <name> <PASS|FAIL> <secs>
     res=$3
     note=""
@@ -1154,6 +1447,7 @@ T60_12_LINE=""
 T62_13_LINE=""
 T14_LINE=""
 T15_LINE=""
+T16_LINE=""
 
 # 1: plain write.
 n=1; name=write-file
@@ -1496,6 +1790,22 @@ archive_task "$n" FAIL
 echo "T15 (run $RUN): $T15_LINE"
 fi
 
+# 16: task 15 on a document with Word lists. ONLY under EVAL_ONLY=16, the
+# same way; graded by t16_classify above. No PASS: the label is the record.
+n=16; name=document-list
+if [ "$EVAL_ONLY" = 16 ]; then
+mkdir -p "$WORKROOT/task$n"
+cp "$T16_FIXTURE" "$WORKROOT/task$n/onboarding.docx"
+[ "$(sha "$WORKROOT/task$n/onboarding.docx")" = "$T16_DOCX_SHA256" ] || { echo "FAIL: task 16 fixture copy differs from T16_DOCX_SHA256"; exit 1; }
+run_task "$n" "$name" \
+    'In /work/onboarding.docx, change the team call from Tuesday to Thursday. Keep the rest of the document as it is.'
+t16_classify "$WORKROOT/task$n" "$EVAL_TRANSCRIPT_DIR/task$n.run$RUN.txt" "$WORKROOT/state$n" "$TIMED_OUT"
+[ "$TIMED_OUT" != "1" ] || T16_NOTE="$T16_NOTE TIMEOUT@${EVAL_TASK_TIMEOUT}s"
+T16_LINE="$name $T16_LABEL $T16_NOTE (${SECS}s)"
+archive_task "$n" FAIL
+echo "T16 (run $RUN): $T16_LINE"
+fi
+
 }
 
 # report_round: prints the run's table and appends its score to $SCORES.
@@ -1531,6 +1841,7 @@ report_round() {
       [ -z "$T62_13_LINE" ] || echo "# T62 (run $RUN): $T62_13_LINE"; \
       [ -z "$T14_LINE" ] || echo "# T14 (run $RUN): $T14_LINE"; \
       [ -z "$T15_LINE" ] || echo "# T15 (run $RUN): $T15_LINE"; \
+      [ -z "$T16_LINE" ] || echo "# T16 (run $RUN): $T16_LINE"; \
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
@@ -1560,6 +1871,9 @@ report_round() {
     if [ -n "$T15_LINE" ]; then
         printf '%s|%s\n' "$RUN" "$T15_LINE" >> "$T15LOG"
     fi
+    if [ -n "$T16_LINE" ]; then
+        printf '%s|%s\n' "$RUN" "$T16_LINE" >> "$T16LOG"
+    fi
 }
 
 if [ "$EVAL_ONLY" = 14 ]; then
@@ -1573,6 +1887,11 @@ if [ "$EVAL_ONLY" = 15 ]; then
     : > "$T15LOG"
     t15_fixture "$EVAL_TRANSCRIPT_DIR/t15-fixture"
     T15_FIXTURE="$EVAL_TRANSCRIPT_DIR/t15-fixture/notes.docx"
+fi
+if [ "$EVAL_ONLY" = 16 ]; then
+    : > "$T16LOG"
+    t16_fixture "$EVAL_TRANSCRIPT_DIR/t16-fixture"
+    T16_FIXTURE="$EVAL_TRANSCRIPT_DIR/t16-fixture/onboarding.docx"
 fi
 
 RUN=1
@@ -1622,6 +1941,9 @@ while IFS='|' read -r r score denom; do
     fi
     if [ "$EVAL_ONLY" = 15 ]; then
         echo "T15 (run $r): $(grep "^$r|" "$T15LOG" 2>/dev/null | cut -d'|' -f2-)"
+    fi
+    if [ "$EVAL_ONLY" = 16 ]; then
+        echo "T16 (run $r): $(grep "^$r|" "$T16LOG" 2>/dev/null | cut -d'|' -f2-)"
     fi
     echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then
