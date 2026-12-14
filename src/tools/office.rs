@@ -1099,9 +1099,18 @@ fn docx(path: &Path) -> Result<String, ToolError> {
     let xml = zip_entry_to_string(path, "word/document.xml")?;
     // docx-headings-p1: styles.xml is optional to the read; without it the
     // built-in style ids still mark headings (heading_level).
-    let styles = zip_entry_to_string(path, "word/styles.xml")
+    let styles_xml = zip_entry_to_string(path, "word/styles.xml").ok();
+    let styles = styles_xml.as_deref().and_then(heading_styles);
+    // docx-lists-p1: a paragraph style can carry the list numbering (Word's
+    // "List Bullet" and "List Number" do), and numbering.xml says what kind
+    // of marker each list level has. Both are optional: without them a
+    // numbered paragraph still reads as a bullet item, and the read never
+    // fails because of numbering.
+    let style_nums = styles_xml.as_deref().and_then(style_numbering).unwrap_or_default();
+    let numbering = zip_entry_to_string(path, "word/numbering.xml")
         .ok()
-        .and_then(|s| heading_styles(&s));
+        .and_then(|s| parse_numbering(&s));
+    let mut lists = ListState::default();
     let mut reader = Reader::from_str(&xml);
     let mut out = String::new();
     let mut cur = String::new();
@@ -1126,6 +1135,11 @@ fn docx(path: &Path) -> Result<String, ToolError> {
     // The old pStyle a tracked change keeps inside w:pPrChange is not the
     // paragraph's style.
     let mut in_pprchange = false;
+    // docx-lists-p1: the paragraph's own w:numPr (outside w:pPrChange) and
+    // its style id, for the style's numPr when it has none of its own.
+    let mut in_numpr = false;
+    let mut num = NumPr::default();
+    let mut style_id: Option<String> = None;
 
     loop {
         match reader.read_event() {
@@ -1146,23 +1160,42 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                     cur.clear();
                     code = false;
                     heading = 0;
+                    num = NumPr::default();
+                    style_id = None;
                 } else if n == b"pStyle" {
                     code = is_code_style(&e);
                     if !in_pprchange {
                         heading = heading_level(&e, styles.as_ref());
+                        style_id = attr(&e, b"val");
                     }
                 } else if n == b"pPrChange" {
                     in_pprchange = true;
+                } else if n == b"numPr" {
+                    in_numpr = !in_pprchange;
+                    num.direct |= in_numpr;
+                } else if in_numpr {
+                    num.set(n, &e);
                 } else if n == b"t" {
                     in_t = true;
                 }
             }
             Ok(Event::Empty(e)) => {
-                if e.local_name().as_ref() == b"pStyle" {
+                let ln = e.local_name();
+                let n: &[u8] = ln.as_ref();
+                if n == b"pStyle" {
                     code = is_code_style(&e);
                     if !in_pprchange {
                         heading = heading_level(&e, styles.as_ref());
+                        style_id = attr(&e, b"val");
                     }
+                } else if n == b"numPr" {
+                    // An empty numPr names no list; it still counts as the
+                    // paragraph's own, so the style's is not used.
+                    if !in_pprchange {
+                        num.direct = true;
+                    }
+                } else if in_numpr {
+                    num.set(n, &e);
                 }
             }
             Ok(Event::Text(t)) => {
@@ -1192,18 +1225,43 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                 } else if n == b"tc" {
                     cells.push(cur.trim().to_string());
                 } else if n == b"tr" {
-                    out.push_str(&cells.join("\t"));
+                    let row = cells.join("\t");
+                    lists.end_run(&mut out, &row);
+                    out.push_str(&row);
                     out.push('\n');
                 } else if n == b"p" && !in_table {
                     let text = if code { cur.trim_end() } else { cur.trim() };
-                    if heading > 0 && !code && !text.is_empty() {
-                        for _ in 0..heading.min(6) {
-                            out.push('#');
+                    // Headings and code keep their own output even with a
+                    // numPr; an empty paragraph has no item to mark.
+                    let item = if heading == 0 && !code && !text.is_empty() {
+                        let style = style_id.as_ref().and_then(|id| style_nums.get(id));
+                        num.resolve(style)
+                            .and_then(|(id, lvl)| lists.marker(&id, lvl, numbering.as_ref()))
+                    } else {
+                        None
+                    };
+                    match item {
+                        Some((indent, marker)) => {
+                            lists.start_run(&mut out);
+                            for _ in 0..indent {
+                                out.push(' ');
+                            }
+                            out.push_str(&marker);
                         }
-                        out.push(' ');
+                        None => {
+                            lists.end_run(&mut out, text);
+                            if heading > 0 && !code && !text.is_empty() {
+                                for _ in 0..heading.min(6) {
+                                    out.push('#');
+                                }
+                                out.push(' ');
+                            }
+                        }
                     }
                     out.push_str(text);
                     out.push('\n');
+                } else if n == b"numPr" {
+                    in_numpr = false;
                 } else if n == b"pPrChange" {
                     in_pprchange = false;
                 } else if n == b"t" {
@@ -1321,6 +1379,302 @@ fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
             let raw = String::from_utf8_lossy(&a.value);
             quick_xml::escape::unescape(&raw).map(|v| v.into_owned()).unwrap_or_else(|_| raw.into_owned())
         })
+}
+
+// ------------------------------------------------------ docx list reading
+
+/// docx-lists-p1: what a paragraph's own `w:numPr` says. `direct` is set
+/// by any numPr outside `w:pPrChange`, even one naming nothing.
+#[derive(Default)]
+struct NumPr {
+    direct: bool,
+    num_id: Option<String>,
+    ilvl: Option<u32>,
+}
+
+impl NumPr {
+    /// Record a `w:numId` or `w:ilvl` child of the open numPr.
+    fn set(&mut self, name: &[u8], e: &quick_xml::events::BytesStart) {
+        self.direct = true;
+        if name == b"numId" {
+            self.num_id = attr(e, b"val").map(|v| v.trim().to_string());
+        } else if name == b"ilvl" {
+            // Missing or unparseable is level 0; past 8 is clamped to 8.
+            self.ilvl = Some(attr(e, b"val").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0).min(8));
+        }
+    }
+
+    /// The paragraph's (numId, level), its own numPr over its style's, or
+    /// None when it is not a list item. A numId of "0" switches numbering
+    /// off, including the style's.
+    fn resolve(&self, style: Option<&(Option<String>, Option<u32>)>) -> Option<(String, u32)> {
+        let (style_id, style_lvl) = match style {
+            Some((i, l)) => (i.clone(), *l),
+            None => (None, None),
+        };
+        let id = if self.direct { self.num_id.clone().or(style_id) } else { style_id }?;
+        if id == "0" || id.is_empty() {
+            return None;
+        }
+        let lvl = if self.direct { self.ilvl.or(style_lvl) } else { style_lvl };
+        Some((id, lvl.unwrap_or(0).min(8)))
+    }
+}
+
+/// Paragraph styleId -> the (numId, ilvl) of the style's own `w:numPr`.
+/// None when styles.xml is malformed, which reads as no list styles.
+fn style_numbering(xml: &str) -> Option<HashMap<String, (Option<String>, Option<u32>)>> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    let mut map = HashMap::new();
+    let mut id: Option<String> = None;
+    let mut num = NumPr::default();
+    let mut in_numpr = false;
+    let mut depth = 0u32;
+    loop {
+        match reader.read_event() {
+            Err(_) => return None,
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                depth += 1;
+                let ln = e.local_name();
+                let n: &[u8] = ln.as_ref();
+                if n == b"style" {
+                    id = None;
+                    num = NumPr::default();
+                    if attr(&e, b"type").as_deref() == Some("paragraph") {
+                        id = attr(&e, b"styleId");
+                    }
+                } else if n == b"numPr" {
+                    in_numpr = true;
+                } else if in_numpr {
+                    num.set(n, &e);
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let ln = e.local_name();
+                if in_numpr {
+                    num.set(ln.as_ref(), &e);
+                }
+            }
+            Ok(Event::End(e)) => {
+                depth = depth.saturating_sub(1);
+                let ln = e.local_name();
+                let n: &[u8] = ln.as_ref();
+                if n == b"numPr" {
+                    in_numpr = false;
+                } else if n == b"style" {
+                    if let (Some(i), true) = (id.take(), num.direct) {
+                        map.insert(i, (num.num_id.take(), num.ilvl));
+                    }
+                    num = NumPr::default();
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(map)
+}
+
+/// What a list level's marker is, from its `w:numFmt`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ListKind {
+    Bullet,
+    /// numFmt "none": the paragraph reads as a plain paragraph.
+    Unmarked,
+    /// Any other format, with the level's first number.
+    Numbered(u64),
+}
+
+/// numbering.xml, the parts the reader needs: each w:num's abstractNumId
+/// and startOverride per level, each w:abstractNum's numFmt and start per
+/// level.
+#[derive(Default)]
+struct Numbering {
+    nums: HashMap<String, (String, HashMap<u32, u64>)>,
+    abstracts: HashMap<String, HashMap<u32, (String, u64)>>,
+}
+
+impl Numbering {
+    /// The kind of (numId, level); a bullet when anything does not resolve.
+    fn kind(&self, num_id: &str, lvl: u32) -> ListKind {
+        let Some((abs_id, overrides)) = self.nums.get(num_id) else { return ListKind::Bullet };
+        let Some((fmt, start)) = self.abstracts.get(abs_id).and_then(|a| a.get(&lvl)) else {
+            return ListKind::Bullet;
+        };
+        match fmt.as_str() {
+            "bullet" => ListKind::Bullet,
+            "none" => ListKind::Unmarked,
+            _ => ListKind::Numbered(overrides.get(&lvl).copied().unwrap_or(*start)),
+        }
+    }
+}
+
+/// None when numbering.xml is malformed: every list item is then a bullet.
+fn parse_numbering(xml: &str) -> Option<Numbering> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let mut reader = Reader::from_str(xml);
+    let mut out = Numbering::default();
+    // The open w:abstractNum / w:num id, and the open w:lvl / w:lvlOverride
+    // level with what has been read of it.
+    let mut abs: Option<String> = None;
+    let mut num: Option<String> = None;
+    let mut lvl: Option<u32> = None;
+    let mut fmt = String::new();
+    let mut start: u64 = 1;
+    let mut abs_ref = String::new();
+    let mut depth = 0u32;
+    let level_of = |e: &quick_xml::events::BytesStart| {
+        attr(e, b"ilvl").and_then(|v| v.trim().parse::<u32>().ok())
+    };
+    loop {
+        let ev = match reader.read_event() {
+            Err(_) => return None,
+            Ok(Event::Eof) => break,
+            Ok(ev) => ev,
+        };
+        let (e, is_start) = match &ev {
+            Event::Start(e) => (e.clone(), true),
+            Event::Empty(e) => (e.clone(), false),
+            Event::End(e) => {
+                depth = depth.saturating_sub(1);
+                let ln = e.local_name();
+                match ln.as_ref() {
+                    b"abstractNum" => abs = None,
+                    b"num" => {
+                        if let Some(id) = num.take() {
+                            out.nums.entry(id).or_default().0 = std::mem::take(&mut abs_ref);
+                        }
+                    }
+                    b"lvl" if abs.is_some() && num.is_none() => {
+                        if let (Some(a), Some(l)) = (abs.as_ref(), lvl.take()) {
+                            out.abstracts
+                                .entry(a.clone())
+                                .or_default()
+                                .insert(l, (std::mem::take(&mut fmt), start));
+                        }
+                    }
+                    b"lvlOverride" => lvl = None,
+                    _ => {}
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if is_start {
+            depth += 1;
+        }
+        let ln = e.local_name();
+        match ln.as_ref() {
+            b"abstractNum" => abs = attr(&e, b"abstractNumId").map(|v| v.trim().to_string()),
+            b"num" => {
+                num = attr(&e, b"numId").map(|v| v.trim().to_string());
+                abs_ref.clear();
+            }
+            b"abstractNumId" if num.is_some() => {
+                abs_ref = attr(&e, b"val").map(|v| v.trim().to_string()).unwrap_or_default();
+            }
+            // A w:lvl inside a w:lvlOverride is not read: only its
+            // startOverride is.
+            b"lvl" if abs.is_some() && num.is_none() => {
+                lvl = level_of(&e);
+                fmt = "decimal".to_string();
+                start = 1;
+            }
+            b"numFmt" if abs.is_some() && lvl.is_some() => {
+                fmt = attr(&e, b"val").unwrap_or_default();
+            }
+            b"start" if abs.is_some() && lvl.is_some() => {
+                start = attr(&e, b"val").and_then(|v| v.trim().parse().ok()).unwrap_or(1);
+            }
+            b"lvlOverride" if num.is_some() => lvl = level_of(&e),
+            b"startOverride" => {
+                if let (Some(id), Some(l)) = (num.as_ref(), lvl) {
+                    if let Some(v) = attr(&e, b"val").and_then(|v| v.trim().parse::<u64>().ok()) {
+                        out.nums.entry(id.clone()).or_default().1.insert(l, v);
+                    }
+                }
+            }
+            _ => {}
+        }
+        // A self-closing w:abstractNum or w:num has no End event: close it
+        // here, so it holds nothing and the next one starts clean.
+        if !is_start {
+            match ln.as_ref() {
+                b"abstractNum" => abs = None,
+                b"num" => num = None,
+                _ => {}
+            }
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(out)
+}
+
+/// The list state of one docx read: Word's counters, and the text column
+/// of the last item at each level of the current run of list paragraphs.
+#[derive(Default)]
+struct ListState {
+    /// (numId, level) -> the next number.
+    counters: HashMap<(String, u32), u64>,
+    /// cols[k]: where the text of the run's last level-k item starts.
+    cols: Vec<usize>,
+    in_run: bool,
+}
+
+impl ListState {
+    /// The (indent, marker) of a list paragraph, or None when its level's
+    /// format is "none". Counts it either way, as Word does.
+    fn marker(&mut self, num_id: &str, lvl: u32, numbering: Option<&Numbering>) -> Option<(usize, String)> {
+        let kind = numbering.map_or(ListKind::Bullet, |n| n.kind(num_id, lvl));
+        // An item at level k restarts the deeper levels of its list.
+        self.counters.retain(|(id, l), _| id != num_id || *l <= lvl);
+        let marker = match kind {
+            ListKind::Unmarked => return None,
+            ListKind::Bullet => "- ".to_string(),
+            ListKind::Numbered(first) => {
+                let next = self.counters.entry((num_id.to_string(), lvl)).or_insert(first);
+                let this = *next;
+                *next = next.saturating_add(1);
+                format!("{this}. ")
+            }
+        };
+        // Nest under the run's last item one level up; with none there,
+        // the item is taken as one level shallower, until one is found.
+        let lvl = (lvl as usize).min(if self.in_run { self.cols.len() } else { 0 });
+        let indent = if lvl == 0 { 0 } else { self.cols[lvl - 1] };
+        self.cols.truncate(lvl);
+        self.cols.push(indent + marker.len());
+        Some((indent, marker))
+    }
+
+    /// A list line is about to be written: a run starts after a blank line,
+    /// so the item is not read as part of the paragraph before it.
+    fn start_run(&mut self, out: &mut String) {
+        if !self.in_run && !out.is_empty() && !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        self.in_run = true;
+    }
+
+    /// A line that is not a list item is about to be written: a run ends
+    /// with a blank line, so that line is not read as part of the last item.
+    fn end_run(&mut self, out: &mut String, next: &str) {
+        if self.in_run && !next.is_empty() {
+            out.push('\n');
+        }
+        self.in_run = false;
+        self.cols.clear();
+    }
 }
 
 /// One named entry out of a zip container, with the decompression cap
@@ -2524,6 +2878,193 @@ mod tests {
         .concat();
         let p = hand_docx(dir.path(), &body, Some(styles));
         assert_eq!(extract(&p, 0, u64::MAX).unwrap().0, "Intro\nSecond & third\n\na\tb\n  x = 1\n");
+    }
+
+    // --------------------------------------------------- docx-lists-p1
+
+    /// A minimal .docx from a document.xml body and optional styles.xml and
+    /// numbering.xml bodies (inside their root elements).
+    fn list_docx(dir: &Path, body: &str, styles: Option<&str>, numbering: Option<&str>) -> std::path::PathBuf {
+        use std::io::Write;
+        let p = dir.join("list.docx");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        let head = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+        let mut parts = vec![("word/document.xml", format!(r#"{head}<w:document xmlns:w="{W_NS}"><w:body>{body}</w:body></w:document>"#))];
+        if let Some(st) = styles {
+            parts.push(("word/styles.xml", format!(r#"{head}<w:styles xmlns:w="{W_NS}">{st}</w:styles>"#)));
+        }
+        if let Some(n) = numbering {
+            parts.push(("word/numbering.xml", format!(r#"{head}<w:numbering xmlns:w="{W_NS}">{n}</w:numbering>"#)));
+        }
+        for (name, text) in parts {
+            zip.start_file(name, o).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        p
+    }
+
+    /// A paragraph with a direct numPr; `ilvl` None leaves w:ilvl out.
+    fn item(num_id: &str, ilvl: Option<u32>, text: &str) -> String {
+        let lvl = ilvl.map(|l| format!(r#"<w:ilvl w:val="{l}"/>"#)).unwrap_or_default();
+        format!(r#"<w:p><w:pPr><w:numPr>{lvl}<w:numId w:val="{num_id}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+    }
+
+    /// An abstractNum of one numFmt for levels 0-2, `start` on level 0.
+    fn abstract_num(id: u32, fmt: &str, start: u32) -> String {
+        let lvls: String = (0..3)
+            .map(|l| {
+                let s = if l == 0 { start } else { 1 };
+                format!(r#"<w:lvl w:ilvl="{l}"><w:start w:val="{s}"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="x"/></w:lvl>"#)
+            })
+            .collect();
+        format!(r#"<w:abstractNum w:abstractNumId="{id}"><w:multiLevelType w:val="hybridMultilevel"/>{lvls}</w:abstractNum>"#)
+    }
+
+    /// abstractNum 10 bullet, 20 decimal, 30 lowerRoman starting at 5, 40
+    /// "none"; num 1 -> 10, 2 -> 20, 3 -> 30, 4 -> 20 with a startOverride
+    /// of 7 on level 0, 5 -> 40, 6 -> 20.
+    fn numbering_xml() -> String {
+        [
+            abstract_num(10, "bullet", 1),
+            abstract_num(20, "decimal", 1),
+            abstract_num(30, "lowerRoman", 5),
+            abstract_num(40, "none", 1),
+            r#"<w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>"#.to_string(),
+            r#"<w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>"#.to_string(),
+            r#"<w:num w:numId="3"><w:abstractNumId w:val="30"/></w:num>"#.to_string(),
+            r#"<w:num w:numId="4"><w:abstractNumId w:val="20"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="7"/></w:lvlOverride></w:num>"#.to_string(),
+            r#"<w:num w:numId="5"><w:abstractNumId w:val="40"/></w:num>"#.to_string(),
+            r#"<w:num w:numId="6"><w:abstractNumId w:val="20"/></w:num>"#.to_string(),
+        ]
+        .concat()
+    }
+
+    fn read_text(p: &Path) -> String {
+        extract(p, 0, u64::MAX).unwrap().0
+    }
+
+    /// (i) bullets with a sub-item, a decimal list, and a paragraph between
+    /// two items of the same decimal list, which keeps counting.
+    #[test]
+    fn docx_list_paragraphs_read_as_markdown_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            para(None, "Intro"),
+            item("1", Some(0), "a"),
+            item("1", Some(1), "a1"),
+            item("1", None, "b"),
+            item("2", Some(0), "one"),
+            item("2", Some(0), "two"),
+            para(None, "middle"),
+            item("2", Some(0), "three"),
+            para(None, "end"),
+        ]
+        .concat();
+        let p = list_docx(dir.path(), &body, None, Some(&numbering_xml()));
+        assert_eq!(read_text(&p), "Intro\n\n- a\n  - a1\n- b\n1. one\n2. two\n\nmiddle\n\n3. three\n\nend\n");
+    }
+
+    /// (ii) numbering through the paragraph style; a direct numId "0" on a
+    /// paragraph of that style switches it off.
+    #[test]
+    fn docx_list_from_paragraph_style() {
+        let dir = tempfile::tempdir().unwrap();
+        let styles = r#"<w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style><w:style w:type="paragraph" w:styleId="ListNumber2"><w:name w:val="List Number 2"/><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="2"/></w:numPr></w:pPr></w:style>"#;
+        let off = r#"<w:p><w:pPr><w:pStyle w:val="ListBullet"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>not an item</w:t></w:r></w:p>"#;
+        let body = [para(Some("ListBullet"), "x"), para(Some("ListNumber2"), "x1"), para(Some("ListBullet"), "y"), off.to_string()].concat();
+        let p = list_docx(dir.path(), &body, Some(styles), Some(&numbering_xml()));
+        assert_eq!(read_text(&p), "- x\n  1. x1\n- y\n\nnot an item\n");
+    }
+
+    /// (iii) no numbering.xml, or a malformed one: every item is a bullet.
+    #[test]
+    fn docx_list_without_numbering_xml_is_bullets() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [item("2", Some(0), "one"), item("2", Some(1), "sub"), item("9", Some(0), "two")].concat();
+        let p = list_docx(dir.path(), &body, None, None);
+        assert_eq!(read_text(&p), "- one\n  - sub\n- two\n");
+        let p = list_docx(dir.path(), &body, None, Some("<w:num><w:abstractNumId"));
+        assert_eq!(read_text(&p), "- one\n  - sub\n- two\n");
+        // A numId or level numbering.xml does not have is a bullet too.
+        let p = list_docx(dir.path(), &[item("2", Some(0), "one"), item("2", Some(5), "deep"), item("77", Some(0), "x")].concat(), None, Some(&numbering_xml()));
+        assert_eq!(read_text(&p), "1. one\n   - deep\n- x\n");
+    }
+
+    /// (iv) w:start and w:startOverride give the first number; any format
+    /// that is not a bullet is written in decimal; "none" reads as text.
+    #[test]
+    fn docx_list_start_and_start_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            item("3", Some(0), "v"),
+            item("3", Some(0), "vi"),
+            para(None, "p"),
+            item("4", Some(0), "seven"),
+            item("4", Some(0), "eight"),
+            para(None, "q"),
+            item("5", Some(0), "no marker"),
+        ]
+        .concat();
+        let p = list_docx(dir.path(), &body, None, Some(&numbering_xml()));
+        assert_eq!(read_text(&p), "5. v\n6. vi\n\np\n\n7. seven\n8. eight\n\nq\nno marker\n");
+    }
+
+    /// An item restarts the deeper levels of its own list; nesting skips
+    /// no level, and a wide number nests its children at its text column.
+    #[test]
+    fn docx_list_levels_restart_and_nest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut body = vec![
+            item("6", Some(0), "a"),
+            item("6", Some(1), "a.1"),
+            item("6", Some(1), "a.2"),
+            item("6", Some(0), "b"),
+            item("6", Some(1), "b.1"),
+            item("1", Some(2), "skips a level"),
+            para(None, "p"),
+            item("1", Some(1), "no parent"),
+        ];
+        for i in 1..=10 {
+            body.push(item("2", Some(0), &format!("n{i}")));
+        }
+        body.push(item("1", Some(1), "under ten"));
+        let p = list_docx(dir.path(), &body.concat(), None, Some(&numbering_xml()));
+        assert_eq!(
+            read_text(&p),
+            "1. a\n   1. a.1\n   2. a.2\n2. b\n   1. b.1\n      - skips a level\n\np\n\n- no parent\n\
+             1. n1\n2. n2\n3. n3\n4. n4\n5. n5\n6. n6\n7. n7\n8. n8\n9. n9\n10. n10\n    - under ten\n"
+        );
+    }
+
+    /// (v) a numPr only inside w:pPrChange, a table cell with a numPr and a
+    /// heading with a numPr read as they did before lists were read.
+    #[test]
+    fn docx_list_ignored_in_pprchange_table_and_heading() {
+        let dir = tempfile::tempdir().unwrap();
+        let changed = r#"<w:p><w:pPr><w:pPrChange w:id="1" w:author="x"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:pPrChange></w:pPr><w:r><w:t>was a list</w:t></w:r></w:p>"#;
+        let heading = r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Numbered heading</w:t></w:r></w:p>"#;
+        let body = [
+            changed.to_string(),
+            format!("<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>", item("1", Some(0), "cell"), item("2", Some(0), "c2")),
+            heading.to_string(),
+            para(None, "end"),
+        ]
+        .concat();
+        let p = list_docx(dir.path(), &body, None, Some(&numbering_xml()));
+        assert_eq!(read_text(&p), "was a list\ncell\tc2\n# Numbered heading\nend\n");
+    }
+
+    /// (vii) a docx temur wrote before lists had numbering (the 2020529
+    /// writer: a literal marker run and an indent, no numPr) reads as before.
+    #[test]
+    fn docx_old_temur_list_reads_as_typed_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = |m: &str, t: &str| format!(r#"<w:p><w:pPr><w:ind w:left="720"/></w:pPr><w:r><w:t xml:space="preserve">{m}</w:t></w:r><w:r><w:t xml:space="preserve">{t}</w:t></w:r></w:p>"#);
+        let body = [para(None, "Intro"), old("- ", "item"), old("- ", "other"), old("3. ", "three")].concat();
+        let p = list_docx(dir.path(), &body, Some(&DOCX_STYLES[DOCX_STYLES.find("<w:style ").unwrap()..DOCX_STYLES.rfind("</w:styles>").unwrap()]), None);
+        assert_eq!(read_text(&p), "Intro\n- item\n- other\n3. three\n");
     }
 
     #[test]
