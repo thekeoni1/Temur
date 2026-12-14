@@ -1241,8 +1241,11 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                         None
                     };
                     match item {
-                        Some((indent, marker)) => {
+                        Some((indent, marker, blank)) => {
                             lists.start_run(&mut out);
+                            if blank {
+                                out.push('\n');
+                            }
                             for _ in 0..indent {
                                 out.push(' ');
                             }
@@ -1632,9 +1635,9 @@ struct ListState {
 }
 
 impl ListState {
-    /// The (indent, marker) of a list paragraph, or None when its level's
-    /// format is "none". Counts it either way, as Word does.
-    fn marker(&mut self, num_id: &str, lvl: u32, numbering: Option<&Numbering>) -> Option<(usize, String)> {
+    /// The (indent, marker, blank line first) of a list paragraph, or None
+    /// when its level's format is "none". Counts it either way, as Word does.
+    fn marker(&mut self, num_id: &str, lvl: u32, numbering: Option<&Numbering>) -> Option<(usize, String, bool)> {
         let kind = numbering.map_or(ListKind::Bullet, |n| n.kind(num_id, lvl));
         // An item at level k restarts the deeper levels of its list.
         self.counters.retain(|(id, l), _| id != num_id || *l <= lvl);
@@ -1652,9 +1655,14 @@ impl ListState {
         // the item is taken as one level shallower, until one is found.
         let lvl = (lvl as usize).min(if self.in_run { self.cols.len() } else { 0 });
         let indent = if lvl == 0 { 0 } else { self.cols[lvl - 1] };
+        // CommonMark lets a numbered list interrupt a paragraph only when it
+        // starts at 1, so the first item of a nested list numbered from 2 or
+        // more, right under its parent's text, would be read as more of that
+        // text: a blank line first makes it a list of its own.
+        let blank = lvl > 0 && self.cols.len() == lvl && !marker.starts_with("1. ") && marker != "- ";
         self.cols.truncate(lvl);
         self.cols.push(indent + marker.len());
-        Some((indent, marker))
+        Some((indent, marker, blank))
     }
 
     /// A list line is about to be written: a run starts after a blank line,
@@ -2051,8 +2059,21 @@ enum Block {
     Heading(u8, Vec<Run>),
     Paragraph(Vec<Run>),
     Code(Vec<String>),
+    Item(ListItem),
+}
+
+/// One list item. docx-lists-p1: the depth and the list it belongs to are
+/// kept for the docx writer's Word numbering; the PDF writer uses only
+/// `number` and `runs`, as before.
+struct ListItem {
     /// `Some(n)` for the n-th item of a numbered list, `None` for a bullet.
-    Item(Option<u64>, Vec<Run>),
+    number: Option<u64>,
+    /// 0 for a top-level list, 1 for a list inside one of its items, ...
+    depth: u32,
+    /// Which Markdown list, counted from 0 in the order the lists open; a
+    /// nested list is a list of its own.
+    list: u32,
+    runs: Vec<Run>,
 }
 
 /// Markdown text into blocks, with pulldown-cmark, the parser the TUI
@@ -2067,9 +2088,10 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
     let mut italic = 0u32;
     let mut heading: Option<u8> = None;
     let mut code: Option<String> = None;
-    // One counter per open list: the next number for a numbered list,
-    // None for a bullet list.
-    let mut lists: Vec<Option<u64>> = Vec::new();
+    // One entry per open list: the next number for a numbered list (None
+    // for a bullet list) and the list's id.
+    let mut lists: Vec<(Option<u64>, u32)> = Vec::new();
+    let mut next_list = 0u32;
     let mut in_item = 0u32;
 
     fn push_text(runs: &mut Vec<Run>, text: &str, bold: bool, italic: bool, code: bool) {
@@ -2089,19 +2111,26 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
             code,
         });
     }
-    fn take_item(lists: &mut [Option<u64>], runs: &mut Vec<Run>, blocks: &mut Vec<Block>) {
+    fn take_item(lists: &mut [(Option<u64>, u32)], runs: &mut Vec<Run>, blocks: &mut Vec<Block>) {
         if runs.is_empty() {
             return;
         }
-        let number = match lists.last_mut() {
-            Some(Some(n)) => {
+        let depth = u32::try_from(lists.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        let (number, list) = match lists.last_mut() {
+            Some((Some(n), id)) => {
                 let this = *n;
                 *n += 1;
-                Some(this)
+                (Some(this), *id)
             }
-            _ => None,
+            Some((None, id)) => (None, *id),
+            None => (None, 0),
         };
-        blocks.push(Block::Item(number, std::mem::take(runs)));
+        blocks.push(Block::Item(ListItem {
+            number,
+            depth,
+            list,
+            runs: std::mem::take(runs),
+        }));
     }
 
     for ev in Parser::new(content) {
@@ -2121,7 +2150,8 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
                     if in_item > 0 {
                         take_item(&mut lists, &mut runs, &mut blocks);
                     }
-                    lists.push(start);
+                    lists.push((start, next_list));
+                    next_list = next_list.saturating_add(1);
                 }
                 Tag::Item => {
                     in_item += 1;
@@ -2200,8 +2230,7 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
     blocks
 }
 
-/// The list prefix the reader will see: a literal marker, since v1 writes
-/// no numbering.xml.
+/// The list prefix the PDF writer prints.
 fn item_prefix(number: Option<u64>) -> String {
     match number {
         Some(n) => format!("{n}. "),
@@ -2214,6 +2243,11 @@ fn item_prefix(number: Option<u64>) -> String {
 const DOCX_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
 
+/// docx-lists-p1: the same, with the numbering part, for a document that
+/// has list items. A document without any keeps the parts above unchanged.
+const DOCX_CONTENT_TYPES_LISTS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#;
+
 const DOCX_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
 
@@ -2221,6 +2255,54 @@ const DOCX_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"
 /// binds styles.xml to the document, and every heading renders as Normal.
 const DOCX_DOCUMENT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+
+/// The same, with the numbering part bound, for a document with lists.
+const DOCX_DOCUMENT_RELS_LISTS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
+
+/// The abstractNum ids of word/numbering.xml.
+const ABSTRACT_BULLET: u32 = 0;
+const ABSTRACT_DECIMAL: u32 = 1;
+
+/// word/numbering.xml: two abstract lists, bullet and decimal, levels 0 to
+/// 8 each, then one w:num per Markdown list (`nums`: numId, abstractNumId,
+/// and for a numbered list its level and first number). A numbered list
+/// always carries its first number as a startOverride: Word continues the
+/// count of every w:num that shares an abstractNum unless the num restarts
+/// it, so without one the second numbered list would carry on from the
+/// first.
+fn docx_numbering_xml(nums: &[(u32, u32, Option<(u32, u64)>)]) -> String {
+    let mut out = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+    );
+    for abs in [ABSTRACT_BULLET, ABSTRACT_DECIMAL] {
+        out.push_str(&format!(r#"<w:abstractNum w:abstractNumId="{abs}"><w:multiLevelType w:val="hybridMultilevel"/>"#));
+        for lvl in 0u32..9 {
+            let (fmt, text) = if abs == ABSTRACT_BULLET {
+                // U+2022 in the text font: every Word and LibreOffice font
+                // has it, so no Symbol-font private-use glyph is needed.
+                ("bullet", "\u{2022}".to_string())
+            } else {
+                ("decimal", format!("%{}.", lvl + 1))
+            };
+            let left = 720 * (lvl + 1);
+            out.push_str(&format!(
+                r#"<w:lvl w:ilvl="{lvl}"><w:start w:val="1"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{left}" w:hanging="360"/></w:pPr></w:lvl>"#
+            ));
+        }
+        out.push_str("</w:abstractNum>");
+    }
+    for (num, abs, start) in nums {
+        out.push_str(&format!(r#"<w:num w:numId="{num}"><w:abstractNumId w:val="{abs}"/>"#));
+        if let Some((lvl, first)) = start {
+            out.push_str(&format!(r#"<w:lvlOverride w:ilvl="{lvl}"><w:startOverride w:val="{first}"/></w:lvlOverride>"#));
+        }
+        out.push_str("</w:num>");
+    }
+    out.push_str("</w:numbering>");
+    out
+}
 
 /// Normal, three heading styles and a Code paragraph style on Courier
 /// New. Sizes are half-points: 32 is 16 pt.
@@ -2273,7 +2355,12 @@ fn plain_run(text: &str) -> Run {
     }
 }
 
-fn docx_document_xml(blocks: &[Block]) -> String {
+/// The document part, and the w:num entries its list items use (empty when
+/// it has none) for docx_numbering_xml.
+fn docx_document_xml(blocks: &[Block]) -> (String, Vec<(u32, u32, Option<(u32, u64)>)>) {
+    // Markdown list id -> its numId, in the order the lists first appear.
+    let mut num_ids: HashMap<u32, u32> = HashMap::new();
+    let mut nums: Vec<(u32, u32, Option<(u32, u64)>)> = Vec::new();
     let mut out = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
@@ -2293,22 +2380,30 @@ fn docx_document_xml(blocks: &[Block]) -> String {
                     );
                 }
             }
-            Block::Item(number, runs) => {
-                // A literal marker in the text and a left indent, since v1
-                // writes no numbering.xml; the reader gets "- item" back.
-                let mut with_marker = vec![plain_run(&item_prefix(*number))];
-                with_marker.extend(runs.iter().map(|r| Run {
-                    text: r.text.clone(),
-                    bold: r.bold,
-                    italic: r.italic,
-                    code: r.code,
-                }));
-                docx_paragraph(&mut out, r#"<w:ind w:left="720"/>"#, &with_marker);
+            Block::Item(item) => {
+                // docx-lists-p1: a real Word list paragraph. The marker and
+                // the indent come from the numbering level, so the runs are
+                // the item's text and nothing else.
+                let ilvl = item.depth.min(8);
+                let next = u32::try_from(nums.len()).unwrap_or(u32::MAX).saturating_add(1);
+                let num_id = *num_ids.entry(item.list).or_insert_with(|| {
+                    let (abs, start) = match item.number {
+                        Some(first) => (ABSTRACT_DECIMAL, Some((ilvl, first))),
+                        None => (ABSTRACT_BULLET, None),
+                    };
+                    nums.push((next, abs, start));
+                    next
+                });
+                docx_paragraph(
+                    &mut out,
+                    &format!(r#"<w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{num_id}"/></w:numPr>"#),
+                    &item.runs,
+                );
             }
         }
     }
     out.push_str("</w:body></w:document>");
-    out
+    (out, nums)
 }
 
 /// Write Markdown as a Word document. Used by the write tool when
@@ -2320,20 +2415,31 @@ pub fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolErro
     // the plain forms for fractions and roots.
     let content = latex::substitute_for_document(content, latex::Mode::DocumentUnicode);
     let blocks = markdown_blocks(&content);
-    let document = docx_document_xml(&blocks);
+    let (document, nums) = docx_document_xml(&blocks);
+    // docx-lists-p1: the numbering part, its relationship and its content
+    // type only when there is a list; otherwise the five parts as before.
+    let numbering = (!nums.is_empty()).then(|| docx_numbering_xml(&nums));
+    let (content_types, document_rels) = match numbering {
+        Some(_) => (DOCX_CONTENT_TYPES_LISTS, DOCX_DOCUMENT_RELS_LISTS),
+        None => (DOCX_CONTENT_TYPES, DOCX_DOCUMENT_RELS),
+    };
     let file = std::fs::File::create(path).map_err(|e| ToolError::failed(e.to_string()))?;
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     let failed = |e: zip::result::ZipError| ToolError::failed(format!("temur could not write this document: {e}"));
     let io_failed = |e: std::io::Error| ToolError::failed(format!("temur could not write this document: {e}"));
-    for (name, body) in [
-        ("[Content_Types].xml", DOCX_CONTENT_TYPES),
+    let mut parts = vec![
+        ("[Content_Types].xml", content_types),
         ("_rels/.rels", DOCX_RELS),
-        ("word/_rels/document.xml.rels", DOCX_DOCUMENT_RELS),
+        ("word/_rels/document.xml.rels", document_rels),
         ("word/document.xml", document.as_str()),
         ("word/styles.xml", DOCX_STYLES),
-    ] {
+    ];
+    if let Some(n) = numbering.as_deref() {
+        parts.push(("word/numbering.xml", n));
+    }
+    for (name, body) in parts {
         zip.start_file(name, options).map_err(failed)?;
         zip.write_all(body.as_bytes()).map_err(io_failed)?;
     }
@@ -2507,14 +2613,14 @@ fn pdf_lines(blocks: &[Block], replaced: &mut u64) -> Vec<PdfLine> {
                     });
                 }
             }
-            Block::Item(number, runs) => {
+            Block::Item(item) => {
                 // Items of one list sit on consecutive lines; the gap
                 // comes only before the first item after another block.
                 if !last_was_item {
                     gap(&mut lines, 14);
                 }
-                let prefix = item_prefix(*number);
-                let text = format!("{prefix}{}", runs_text(runs));
+                let prefix = item_prefix(item.number);
+                let text = format!("{prefix}{}", runs_text(&item.runs));
                 let mut first = true;
                 for l in wrap_chars(&text, PDF_BODY_WIDTH - 2) {
                     let l = if first { l } else { format!("  {l}") };
@@ -3065,6 +3171,249 @@ mod tests {
         let body = [para(None, "Intro"), old("- ", "item"), old("- ", "other"), old("3. ", "three")].concat();
         let p = list_docx(dir.path(), &body, Some(&DOCX_STYLES[DOCX_STYLES.find("<w:style ").unwrap()..DOCX_STYLES.rfind("</w:styles>").unwrap()]), None);
         assert_eq!(read_text(&p), "Intro\n- item\n- other\n3. three\n");
+    }
+
+    /// FNV-1a 64 of a file's bytes, for pinning a whole file against what
+    /// 2020529 wrote (measured there: release-logs/docx-lists-p1).
+    fn fnv(b: &[u8]) -> u64 {
+        b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// (ilvl, numId, text) for each body paragraph of a written docx;
+    /// ("", "", text) for one without a numPr. Read from the XML here, not
+    /// through the reader under test.
+    fn doc_list_paragraphs(p: &Path) -> Vec<(String, String, String)> {
+        use quick_xml::events::Event;
+        let xml = zip_entry_to_string(p, "word/document.xml").unwrap();
+        let mut r = quick_xml::Reader::from_str(&xml);
+        let (mut out, mut lvl, mut id, mut text, mut in_t) = (Vec::new(), String::new(), String::new(), String::new(), false);
+        loop {
+            match r.read_event().unwrap() {
+                Event::Eof => break,
+                Event::Start(e) if e.local_name().as_ref() == b"p" => {
+                    lvl.clear();
+                    id.clear();
+                    text.clear();
+                }
+                Event::Start(e) if e.local_name().as_ref() == b"t" => in_t = true,
+                Event::Empty(e) if e.local_name().as_ref() == b"ilvl" => lvl = attr(&e, b"val").unwrap(),
+                Event::Empty(e) if e.local_name().as_ref() == b"numId" => id = attr(&e, b"val").unwrap(),
+                Event::Text(t) if in_t => text.push_str(&t.decode().unwrap()),
+                Event::End(e) if e.local_name().as_ref() == b"t" => in_t = false,
+                Event::End(e) if e.local_name().as_ref() == b"p" => out.push((lvl.clone(), id.clone(), text.clone())),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// numId -> (numFmt of the level asked, startOverride of that level),
+    /// from a written docx's numbering.xml, by plain string search.
+    fn num_format(p: &Path, num_id: &str, lvl: &str) -> (String, Option<String>) {
+        let xml = zip_entry_to_string(p, "word/numbering.xml").unwrap();
+        let after = |hay: &str, pat: &str| hay[hay.find(pat).unwrap_or_else(|| panic!("{pat}")) + pat.len()..].to_string();
+        let num = after(&xml, &format!(r#"<w:num w:numId="{num_id}">"#));
+        let num = &num[..num.find("</w:num>").unwrap()];
+        let abs = after(num, r#"<w:abstractNumId w:val=""#);
+        let abs = &abs[..abs.find('"').unwrap()];
+        let a = after(&xml, &format!(r#"<w:abstractNum w:abstractNumId="{abs}">"#));
+        let l = after(&a, &format!(r#"<w:lvl w:ilvl="{lvl}">"#));
+        let f = after(&l, r#"<w:numFmt w:val=""#);
+        let over = num
+            .find(&format!(r#"<w:lvlOverride w:ilvl="{lvl}"><w:startOverride w:val=""#))
+            .map(|_| {
+                let o = after(num, r#"<w:startOverride w:val=""#);
+                o[..o.find('"').unwrap()].to_string()
+            });
+        (f[..f.find('"').unwrap()].to_string(), over)
+    }
+
+    fn zip_names(p: &Path) -> Vec<String> {
+        let a = zip::ZipArchive::new(std::fs::File::open(p).unwrap()).unwrap();
+        a.file_names().map(str::to_string).collect()
+    }
+
+    /// (vi) Markdown with a nested bullet list and a numbered list from 3:
+    /// real Word list paragraphs, the right numbering per numId, and the
+    /// same list text back on read.
+    #[test]
+    fn docx_list_write_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.docx");
+        let md = "Intro\n\n- a\n  - a1\n- b\n\n3. three\n4. four\n\nEnd\n";
+        write_markdown_as_docx(&p, md).unwrap();
+        let s = |v: &str| v.to_string();
+        assert_eq!(
+            doc_list_paragraphs(&p),
+            [
+                (s(""), s(""), s("Intro")),
+                (s("0"), s("1"), s("a")),
+                (s("1"), s("2"), s("a1")),
+                (s("0"), s("1"), s("b")),
+                (s("0"), s("3"), s("three")),
+                (s("0"), s("3"), s("four")),
+                (s(""), s(""), s("End")),
+            ]
+        );
+        // No marker run and no w:ind on a list paragraph.
+        let xml = zip_entry_to_string(&p, "word/document.xml").unwrap();
+        assert!(!xml.contains("<w:ind") && !xml.contains(">- <") && !xml.contains(">3. <"), "{xml}");
+        assert_eq!(num_format(&p, "1", "0"), (s("bullet"), None));
+        assert_eq!(num_format(&p, "2", "1"), (s("bullet"), None));
+        assert_eq!(num_format(&p, "3", "0"), (s("decimal"), Some(s("3"))));
+        assert_eq!(read_text(&p), "Intro\n\n- a\n  - a1\n- b\n3. three\n4. four\n\nEnd\n");
+        // ... and the read text writes back to the same list paragraphs.
+        let q = dir.path().join("q.docx");
+        write_markdown_as_docx(&q, &read_text(&p)).unwrap();
+        assert_eq!(doc_list_paragraphs(&q), doc_list_paragraphs(&p));
+    }
+
+    /// The numbering part, its relationship and its content type, only with
+    /// a list; every numbered list restarts with its own startOverride.
+    #[test]
+    fn docx_list_write_numbering_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.docx");
+        write_markdown_as_docx(&p, "1. a\n2. b\n\npara\n\n1. c\n   1. c1\n").unwrap();
+        assert_eq!(zip_names(&p), ["[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/document.xml", "word/styles.xml", "word/numbering.xml"]);
+        assert!(zip_entry_to_string(&p, "[Content_Types].xml").unwrap().contains(r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>"#));
+        assert!(zip_entry_to_string(&p, "word/_rels/document.xml.rels").unwrap().contains(r#"Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml""#));
+        let s = |v: &str| v.to_string();
+        assert_eq!(num_format(&p, "1", "0"), (s("decimal"), Some(s("1"))));
+        assert_eq!(num_format(&p, "2", "0"), (s("decimal"), Some(s("1"))));
+        assert_eq!(num_format(&p, "3", "1"), (s("decimal"), Some(s("1"))));
+        let xml = zip_entry_to_string(&p, "word/numbering.xml").unwrap();
+        for lvl in 0..9 {
+            let left = 720 * (lvl + 1);
+            assert_eq!(xml.matches(&format!(r#"<w:lvl w:ilvl="{lvl}"><w:start w:val="1"/>"#)).count(), 2);
+            assert_eq!(xml.matches(&format!(r#"<w:ind w:left="{left}" w:hanging="360"/>"#)).count(), 2);
+        }
+        assert_eq!(read_text(&p), "1. a\n2. b\n\npara\n\n1. c\n   1. c1\n");
+        // Deeper than nine levels stays on level 8.
+        let deep: String = (0..11).map(|d| format!("{}- d{d}\n", "  ".repeat(d))).collect();
+        write_markdown_as_docx(&p, &deep).unwrap();
+        let lv: Vec<String> = doc_list_paragraphs(&p).into_iter().map(|(l, _, _)| l).collect();
+        assert_eq!(lv, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "8", "8"]);
+    }
+
+    /// A nested list numbered from 3 reads back after a blank line, so the
+    /// write keeps it a list rather than more of its parent's text.
+    #[test]
+    fn docx_list_nested_numbered_from_three_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.docx");
+        write_markdown_as_docx(&p, "- a\n\n  3. x\n  4. y\n- b\n").unwrap();
+        let text = read_text(&p);
+        assert_eq!(text, "- a\n\n  3. x\n  4. y\n- b\n");
+        let q = dir.path().join("q.docx");
+        write_markdown_as_docx(&q, &text).unwrap();
+        assert_eq!(doc_list_paragraphs(&q), doc_list_paragraphs(&p));
+    }
+
+    /// Reads `p`, writes the read text to a fresh docx beside it, and returns
+    /// (the read text, the copy's paragraphs, the copy's read text).
+    fn read_write_read(p: &Path) -> (String, Vec<(String, String, String)>, String) {
+        let text = read_text(p);
+        let q = p.with_file_name("copy.docx");
+        write_markdown_as_docx(&q, &text).unwrap();
+        (text, doc_list_paragraphs(&q), read_text(&q))
+    }
+
+    /// Ruling 2e (a), D1: a Word list followed by a plain paragraph goes
+    /// read -> write -> read with the paragraph still its own paragraph (no
+    /// numPr in the copy) and the item's text unchanged.
+    #[test]
+    fn docx_list_then_paragraph_stays_apart_on_write_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [item("1", Some(0), "Read the safety handbook."), para(None, "On the first day, follow these steps.")].concat();
+        let p = list_docx(dir.path(), &body, None, Some(&numbering_xml()));
+        let (text, copy, again) = read_write_read(&p);
+        let s = |v: &str| v.to_string();
+        assert_eq!(copy, [(s("0"), s("1"), s("Read the safety handbook.")), (s(""), s(""), s("On the first day, follow these steps."))]);
+        assert_eq!(again, text);
+    }
+
+    /// Ruling 2e (b), D1: a numbered list that resumes at 3 after a
+    /// paragraph stays a list on write-back.
+    #[test]
+    fn docx_numbered_list_resuming_at_three_stays_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [item("2", Some(0), "one"), item("2", Some(0), "two"), para(None, "between"), item("2", Some(0), "three")].concat();
+        let p = list_docx(dir.path(), &body, None, Some(&numbering_xml()));
+        let (text, copy, again) = read_write_read(&p);
+        assert_eq!(text, "1. one\n2. two\n\nbetween\n\n3. three\n");
+        let (lvl, id, t) = &copy[3];
+        assert_eq!((lvl.as_str(), t.as_str()), ("0", "three"));
+        assert!(!id.is_empty());
+        assert_eq!(num_format(&p.with_file_name("copy.docx"), id, "0").1.as_deref(), Some("3"));
+        assert_eq!(again, text);
+    }
+
+    /// Ruling 2e (c), D1b: a nested numbered list that starts at 2 or more
+    /// stays nested on write-back.
+    #[test]
+    fn docx_nested_numbered_list_from_two_stays_nested() {
+        let dir = tempfile::tempdir().unwrap();
+        let numbering = numbering_xml() + r#"<w:num w:numId="7"><w:abstractNumId w:val="20"/><w:lvlOverride w:ilvl="1"><w:startOverride w:val="2"/></w:lvlOverride></w:num>"#;
+        let body = [item("1", Some(0), "a"), item("7", Some(1), "x"), item("7", Some(1), "y"), item("1", Some(0), "b")].concat();
+        let p = list_docx(dir.path(), &body, None, Some(&numbering));
+        let (text, copy, again) = read_write_read(&p);
+        assert_eq!(text, "- a\n\n  2. x\n  3. y\n- b\n");
+        let levels: Vec<(&str, &str)> = copy.iter().map(|(l, _, t)| (l.as_str(), t.as_str())).collect();
+        assert_eq!(levels, [("0", "a"), ("1", "x"), ("1", "y"), ("0", "b")]);
+        assert_eq!(again, text);
+    }
+
+    /// Ruling 2e (d): a table cell with a numPr gets no marker and no blank
+    /// line.
+    #[test]
+    fn docx_table_cell_with_numpr_gets_no_marker_or_blank_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            para(None, "before"),
+            format!("<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>", item("1", Some(0), "cell"), item("2", Some(1), "c2")),
+            para(None, "after"),
+        ]
+        .concat();
+        let p = list_docx(dir.path(), &body, None, Some(&numbering_xml()));
+        assert_eq!(read_text(&p), "before\ncell\tc2\nafter\n");
+    }
+
+    /// 2a: depth and list id per item; a nested list is a list of its own.
+    #[test]
+    fn markdown_blocks_keep_list_depth_and_id() {
+        let got: Vec<(Option<u64>, u32, u32, String)> = markdown_blocks("- a\n  - a1\n    1. x\n- b\n\npara\n\n5. five\n")
+            .iter()
+            .filter_map(|b| match b {
+                Block::Item(i) => Some((i.number, i.depth, i.list, runs_text(&i.runs))),
+                _ => None,
+            })
+            .collect();
+        let s = |v: &str| v.to_string();
+        assert_eq!(got, [(None, 0, 0, s("a")), (None, 1, 1, s("a1")), (Some(1), 2, 2, s("x")), (None, 0, 0, s("b")), (Some(5), 0, 3, s("five"))]);
+    }
+
+    /// (viii) a document with no list items writes byte for byte what
+    /// 2020529 wrote: the five parts, the same bytes.
+    #[test]
+    fn docx_without_lists_writes_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("n.docx");
+        write_markdown_as_docx(&p, "# Notes\n\nPlain *em* and **bold** with `code` & <tags>.\n\n## Two\n\n```\nlet x = 1;\n```\n\nLast line.\n").unwrap();
+        let b = std::fs::read(&p).unwrap();
+        assert_eq!((b.len(), fnv(&b)), (1905, 0xc449_a6b4_fa53_e923));
+        assert_eq!(zip_names(&p), ["[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/document.xml", "word/styles.xml"]);
+    }
+
+    /// 2a: the PDF writer's output for a nested list is byte for byte what
+    /// 2020529 wrote.
+    #[test]
+    fn pdf_nested_list_writes_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("n.pdf");
+        write_markdown_as_pdf(&p, "# Title\n\nText.\n\n- a\n  - a1\n    - a1x\n- b\n\n3. three\n4. four\n   1. sub\n\nAfter.\n").unwrap();
+        let b = std::fs::read(&p).unwrap();
+        assert_eq!((b.len(), fnv(&b)), (1130, 0x9ce5_401e_42cd_a361));
     }
 
     #[test]
