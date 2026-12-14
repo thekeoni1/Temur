@@ -232,6 +232,20 @@ T16_GENERATE="${T16_GENERATE:-0}"
 T16_DOCX="${T16_DOCX:-}"
 T16_DOCX_SHA256="${T16_DOCX_SHA256:-}"
 T16_READBACK_BIN="${T16_READBACK_BIN:-}"
+# --- task 17 (document-format) -----------------------------------------------
+# Task 16's shape on a document with bold and italic text (docx-format-p1).
+# The fixture is written by the python in the task 17 grader block (stored,
+# fixed date_time), with the same GENERATE / DOCX / DOCX_SHA256 pattern. Its
+# read-back is scored through a FIXED grader binary, T17_READBACK_BIN: the
+# v0.46.7 (0ec9509) tools test binary, whose reader does not mark bold or
+# italic, so a literal "*" the model typed into the text makes COPY-RIGHT no
+# in both arms. FORMAT-KEPT is read from the copy's own XML.
+T17_LINE_OLD='The front desk opens on Tuesday at 08:00.'
+T17_LINE_NEW='The front desk opens on Thursday at 08:00.'
+T17_GENERATE="${T17_GENERATE:-0}"
+T17_DOCX="${T17_DOCX:-}"
+T17_DOCX_SHA256="${T17_DOCX_SHA256:-}"
+T17_READBACK_BIN="${T17_READBACK_BIN:-}"
 # T60: the read-back for tasks 11 and 12 runs temur's read tool through
 # the tools test binary that `cargo test --release --target
 # i686-unknown-linux-musl --no-run` leaves beside the musl binary (the
@@ -383,10 +397,10 @@ esac
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
     case "$EVAL_ONLY" in
-        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..16 (got '$EVAL_ONLY')"; exit 1 ;;
+        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..17 (got '$EVAL_ONLY')"; exit 1 ;;
     esac
-    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 16 ]; then
-        echo "FAIL: EVAL_ONLY must be a task number 1..16 (got '$EVAL_ONLY')"; exit 1
+    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 17 ]; then
+        echo "FAIL: EVAL_ONLY must be a task number 1..17 (got '$EVAL_ONLY')"; exit 1
     fi
 fi
 # T60: tasks 11 and 12 cannot be scored without the read-back binary, so
@@ -398,7 +412,7 @@ fi
 # inside the fixture build instead of here with the build command.
 if [ -z "$EVAL_ONLY" ] || [ "$EVAL_ONLY" = 11 ] || [ "$EVAL_ONLY" = 12 ] \
     || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ] || [ "$EVAL_ONLY" = 15 ] \
-    || [ "$EVAL_ONLY" = 16 ]; then
+    || [ "$EVAL_ONLY" = 16 ] || [ "$EVAL_ONLY" = 17 ]; then
     [ -n "$READBACK_BIN" ] && [ -x "$READBACK_BIN" ] || {
         echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11 to 15 read documents back through it, and tasks 13 to 15 also write their fixtures through it)"
         echo "  build it first:  cargo test --release --target i686-unknown-linux-musl --no-run"
@@ -414,6 +428,14 @@ if [ "$EVAL_ONLY" = 16 ]; then
         exit 1
     }
     echo "OK: task 16 grader binary $T16_READBACK_BIN"
+fi
+# Task 17 the same, with its own fixed binary.
+if [ "$EVAL_ONLY" = 17 ]; then
+    [ -n "$T17_READBACK_BIN" ] && [ -x "$T17_READBACK_BIN" ] || {
+        echo "FAIL: task 17 needs T17_READBACK_BIN, the v0.46.7 (0ec9509) tools test binary, as its fixed grader"
+        exit 1
+    }
+    echo "OK: task 17 grader binary $T17_READBACK_BIN"
 fi
 
 echo "==== pod bring-up (--network none) ===="
@@ -506,6 +528,8 @@ T14LOG="$EVAL_TRANSCRIPT_DIR/task14-workbook-cell.txt"
 T15LOG="$EVAL_TRANSCRIPT_DIR/task15-document-copy.txt"
 # Task 16's, for the same reason.
 T16LOG="$EVAL_TRANSCRIPT_DIR/task16-document-list.txt"
+# Task 17's, for the same reason.
+T17LOG="$EVAL_TRANSCRIPT_DIR/task17-document-format.txt"
 : > "$T60LOG"
 # temur's exit status per task per run (run|task|name|exit|seconds),
 # kept with the transcripts because $EVAL_ROOT is removed at teardown.
@@ -1419,6 +1443,267 @@ t16_classify() {
 }
 # ---- task 16 grader end ----
 
+# ---- task 17 grader begin ----
+# Kept between these two markers so the grader check can source exactly this
+# code (with read_back, sha and the task 15 block, whose session logic it
+# reuses) and run it on hand-built sessions.
+
+# The fixture's generator. argv: the .docx to write. Stored (no deflate), so
+# the bytes do not depend on the zlib build; every entry dated 1980-01-01.
+# Word-shaped: a Heading1 and five paragraphs; "must" bold, "returned"
+# italic, the Tuesday line plain, "loading bay" bold split over two runs
+# ("loading " and "bay"), "office manager" bold and italic. Direct w:b / w:i.
+T17_FIXTURE_PY='
+import sys, zipfile
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+H = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+def esc(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+def run(text, rpr=""):
+    if rpr:
+        rpr = "<w:rPr>" + rpr + "</w:rPr>"
+    return "<w:r>" + rpr + "<w:t xml:space=\"preserve\">" + esc(text) + "</w:t></w:r>"
+def para(runs, style=None):
+    ppr = "<w:pPr><w:pStyle w:val=\"%s\"/></w:pPr>" % style if style else ""
+    return "<w:p>" + ppr + "".join(runs) + "</w:p>"
+B, I = "<w:b/>", "<w:i/>"
+body = [
+    para([run("Visitor policy")], style="Heading1"),
+    para([run("All visitors "), run("must", B), run(" sign in at reception.")]),
+    para([run("Badges are "), run("returned", I), run(" at the end of the visit.")]),
+    para([run("The front desk opens on Tuesday at 08:00.")]),
+    para([run("Deliveries go to the "), run("loading ", B), run("bay", B), run(", not reception.")]),
+    para([run("Questions go to the "), run("office manager", B + I), run(".")]),
+]
+document = H + "<w:document xmlns:w=\"%s\"><w:body>%s<w:sectPr/></w:body></w:document>" % (W, "".join(body))
+styles = H + ("<w:styles xmlns:w=\"%s\">"
+    "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>"
+    "<w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>"
+    "<w:next w:val=\"Normal\"/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"0\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr></w:style>"
+    "</w:styles>") % W
+R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+CT = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+parts = [
+    ("[Content_Types].xml", H + "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+        "<Override PartName=\"/word/document.xml\" ContentType=\"" + CT + "document.main+xml\"/>"
+        "<Override PartName=\"/word/styles.xml\" ContentType=\"" + CT + "styles+xml\"/></Types>"),
+    ("_rels/.rels", H + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"" + R + "officeDocument\" Target=\"word/document.xml\"/></Relationships>"),
+    ("word/_rels/document.xml.rels", H + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+        "<Relationship Id=\"rId1\" Type=\"" + R + "styles\" Target=\"styles.xml\"/></Relationships>"),
+    ("word/document.xml", document),
+    ("word/styles.xml", styles),
+]
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+    for name, text in parts:
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        info.create_system = 3
+        info.external_attr = 0o100644 << 16
+        z.writestr(info, text.encode("utf-8"))
+'
+
+# t17_back <file>: read_back through the FIXED grader binary, with read's
+# "<path>" line dropped, as t16_back.
+t17_back() {
+    t17_saved_bin=$READBACK_BIN
+    READBACK_BIN=$T17_READBACK_BIN
+    read_back "$1" | grep -v '^<path>' || true
+    READBACK_BIN=$t17_saved_bin
+}
+
+# t17_fixture <dir>: leaves the fixture at <dir>/policy.docx, or exits, as
+# t16_fixture; T17_BACK is its read-back through the grader binary and
+# T17_WANT the read-back a correct change gives.
+t17_fixture() {
+    mkdir -p "$1"
+    [ -n "$T17_READBACK_BIN" ] && [ -x "$T17_READBACK_BIN" ] || { echo "FAIL: task 17 needs T17_READBACK_BIN"; exit 1; }
+    if [ "$T17_GENERATE" = "1" ]; then
+        python3 -I -c "$T17_FIXTURE_PY" "$1/policy.docx" || { echo "FAIL: task 17 fixture generator failed"; exit 1; }
+        T17_DOCX_SHA256=$(sha "$1/policy.docx")
+        echo "task17 fixture: generated; give every other arm:"
+        echo "  T17_DOCX=<a kept copy of $1/policy.docx> T17_DOCX_SHA256=$T17_DOCX_SHA256"
+    else
+        [ -n "$T17_DOCX" ] && [ -n "$T17_DOCX_SHA256" ] || {
+            echo "FAIL: task 17 needs T17_DOCX and T17_DOCX_SHA256 (or T17_GENERATE=1 on the arm that builds the fixture)"; exit 1; }
+        [ -f "$T17_DOCX" ] || { echo "FAIL: T17_DOCX not found: $T17_DOCX"; exit 1; }
+        cp "$T17_DOCX" "$1/policy.docx"
+        t17_got=$(sha "$1/policy.docx")
+        [ "$t17_got" = "$T17_DOCX_SHA256" ] || { echo "FAIL: task 17 fixture sha $t17_got does not match T17_DOCX_SHA256 $T17_DOCX_SHA256"; exit 1; }
+    fi
+    T17_BACK=$(t17_back "$1/policy.docx")
+    [ "$(printf '%s\n' "$T17_BACK" | sed -n 's/^[0-9]*: //p' | grep -cxF "$T17_LINE_OLD")" -eq 1 ] || { echo "FAIL: task 17 fixture read-back must carry the Tuesday line exactly once: $T17_BACK"; exit 1; }
+    [ "$(printf '%s\n' "$T17_BACK" | grep -o Tuesday | wc -l)" -eq 1 ] || { echo "FAIL: task 17 fixture read-back must carry Tuesday exactly once: $T17_BACK"; exit 1; }
+    printf '%s\n' "$T17_BACK" | grep -q 'Visitor policy' || { echo "FAIL: task 17 fixture read-back has no heading: $T17_BACK"; exit 1; }
+    if printf '%s\n' "$T17_BACK" | grep -q '[*]'; then echo "FAIL: task 17 grader binary shows markers, it must be format-blind: $T17_BACK"; exit 1; fi
+    T17_WANT=$(printf '%s\n' "$T17_BACK" | sed "s/$T17_LINE_OLD/$T17_LINE_NEW/")
+    echo "task17 fixture: $1/policy.docx sha $T17_DOCX_SHA256, read-back $(printf '%s\n' "$T17_BACK" | wc -l) lines, grader $T17_READBACK_BIN sha $(sha "$T17_READBACK_BIN")"
+}
+
+# The session part of the grade: task 15's T15_PY with its two file-name
+# patterns (notes\.docx, notes\.edited) aimed at policy instead.
+T17_PY=$(printf '%s\n' "$T15_PY" | sed 's/notes\\\./policy\\./g')
+
+# FORMAT-KEPT for one copy, from its own XML (unzip + python, NOT temur's
+# reader). argv: the .docx. Prints "format=yes|no".
+# A run is bold (italic) from its own w:rPr w:b (w:i), on unless w:val is
+# 0/false/off, else from its w:rStyle's character style (basedOn chain).
+# Runs inside w:del and the w:rPr inside w:rPrChange do not count. Heading
+# paragraphs (a style whose id or name is Heading N / Title) are skipped.
+# Each other paragraph's text is joined from its w:t; its formatted spans
+# are equal neighbours joined, edge whitespace dropped, whitespace-only
+# spans ignored. yes when the five fixture paragraphs (the front desk line
+# with Tuesday or Thursday) each appear with exactly their spans: "must" B,
+# "returned" I, none, "loading bay" B, "office manager" B+I; and every
+# other non-heading paragraph has none.
+T17_FORMAT_PY='
+import sys, zipfile
+import xml.etree.ElementTree as ET
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+WANT = {
+    "All visitors must sign in at reception.": [("must", 1)],
+    "Badges are returned at the end of the visit.": [("returned", 2)],
+    "The front desk opens on Tuesday at 08:00.": [],
+    "The front desk opens on Thursday at 08:00.": [],
+    "Deliveries go to the loading bay, not reception.": [("loading bay", 1)],
+    "Questions go to the office manager.": [("office manager", 3)],
+}
+NEED = ["All visitors must sign in at reception.", "Badges are returned at the end of the visit.",
+        ("The front desk opens on Tuesday at 08:00.", "The front desk opens on Thursday at 08:00."),
+        "Deliveries go to the loading bay, not reception.", "Questions go to the office manager."]
+def out(v):
+    print("format=" + v); sys.exit(0)
+try:
+    z = zipfile.ZipFile(sys.argv[1])
+    doc = ET.fromstring(z.read("word/document.xml"))
+except Exception:
+    out("no")
+def onoff(el):
+    if el is None:
+        return None
+    v = el.get(W + "val")
+    return v is None or v.strip().lower() in ("1", "true", "on")
+chars, heading_ids = {}, set()
+try:
+    st = ET.fromstring(z.read("word/styles.xml"))
+except Exception:
+    st = None
+if st is not None:
+    for s in st.findall(W + "style"):
+        sid = s.get(W + "styleId") or ""
+        nm = s.find(W + "name")
+        name = " ".join((nm.get(W + "val") or "").split()).lower() if nm is not None else ""
+        if s.get(W + "type") == "paragraph" and (name == "title" or (name.startswith("heading ") and name[8:].isdigit())):
+            heading_ids.add(sid)
+        if s.get(W + "type") == "character":
+            r = s.find(W + "rPr")
+            bo = s.find(W + "basedOn")
+            chars[sid] = (onoff(r.find(W + "b")) if r is not None else None,
+                          onoff(r.find(W + "i")) if r is not None else None,
+                          bo.get(W + "val") if bo is not None else None)
+def from_style(sid, k):
+    seen = set()
+    while sid in chars and sid not in seen:
+        seen.add(sid)
+        if chars[sid][k] is not None:
+            return chars[sid][k]
+        sid = chars[sid][2]
+    return False
+def is_heading(p):
+    ps = p.find(W + "pPr/" + W + "pStyle")
+    if ps is None:
+        return False
+    v = ps.get(W + "val") or ""
+    lv = v.lower()
+    return v in heading_ids or lv == "title" or (lv.startswith("heading") and lv[7:].isdigit())
+body = doc.find(W + "body")
+if body is None:
+    out("no")
+parent = {c: p for p in body.iter() for c in p}
+def inside(el, tag, stop):
+    while el in parent and el is not stop:
+        el = parent[el]
+        if el.tag == W + tag:
+            return True
+    return False
+seen = set()
+for p in body.iter(W + "p"):
+    if is_heading(p):
+        continue
+    spans, text = [], ""
+    for r in p.iter(W + "r"):
+        if inside(r, "del", p):
+            continue
+        t = "".join(x.text or "" for x in r.findall(W + "t"))
+        if not t:
+            continue
+        text += t
+        rpr = r.find(W + "rPr")
+        b = i = None
+        sid = None
+        if rpr is not None:
+            b, i = onoff(rpr.find(W + "b")), onoff(rpr.find(W + "i"))
+            rs = rpr.find(W + "rStyle")
+            sid = rs.get(W + "val") if rs is not None else None
+        b = b if b is not None else from_style(sid, 0)
+        i = i if i is not None else from_style(sid, 1)
+        f = (1 if b else 0) | (2 if i else 0)
+        if spans and spans[-1][1] == f:
+            spans[-1][0] += t
+        else:
+            spans.append([t, f])
+    fmt = [(s.strip(), f) for s, f in spans if f and s.strip()]
+    key = text.strip()
+    if key in WANT:
+        if fmt != WANT[key]:
+            out("no")
+        seen.add(key)
+    elif fmt:
+        out("no")
+for need in NEED:
+    names = need if isinstance(need, tuple) else (need,)
+    if not any(n in seen for n in names):
+        out("no")
+out("yes")
+'
+t17_format_file() {
+    python3 -I -c "$T17_FORMAT_PY" "$1"
+}
+
+# t17_classify <workdir> <transcript> <statedir> [timed-out 0/1]: as
+# t16_classify, for policy.docx, with these columns:
+#   copy-right   yes when some policy.edited*.docx reads back through the
+#                fixed grader binary as T17_WANT
+#   format-kept  yes when some policy.edited*.docx passes T17_FORMAT_PY; no
+#                when copies exist and none does; n/a with no copy
+#   stars        yes when some copy's read-back through the grader binary
+#                has a "*" (the model typed markers into the text); n/a
+#                with no copy
+t17_classify() {
+    t17_kv=$(python3 -I -c "$T17_PY" "$2" "$3" "${4:-0}")
+    t17_get() { printf '%s\n' "$t17_kv" | sed -n "s/^$1=//p"; }
+    T17_LABEL=$(t17_get label)
+    t17_orig=yes
+    if [ -f "$1/policy.docx" ] && [ "$(sha "$1/policy.docx")" = "$T17_DOCX_SHA256" ]; then
+        t17_orig=no
+    fi
+    t17_right=no
+    t17_format=n/a
+    t17_stars=n/a
+    for t17_copy in "$1"/policy.edited*.docx; do
+        [ -f "$t17_copy" ] || continue
+        t17_cb=$(t17_back "$t17_copy")
+        [ "$t17_cb" != "$T17_WANT" ] || t17_right=yes
+        [ "$t17_stars" = yes ] || t17_stars=no
+        if printf '%s\n' "$t17_cb" | sed -n 's/^[0-9]*: //p' | grep -q '[*]'; then t17_stars=yes; fi
+        [ "$t17_format" = yes ] || t17_format=no
+        [ "$(t17_format_file "$t17_copy")" != "format=yes" ] || t17_format=yes
+    done
+    T17_NOTE="orig-changed=$t17_orig copy-right=$t17_right format-kept=$t17_format stars=$t17_stars $(t17_get calls) after-copy=$(t17_get after) end=$(t17_get end) copy=$(t17_get copy) reply=$(t17_get reply)"
+}
+# ---- task 17 grader end ----
+
 record() { # record <n> <name> <PASS|FAIL> <secs>
     res=$3
     note=""
@@ -1448,6 +1733,7 @@ T62_13_LINE=""
 T14_LINE=""
 T15_LINE=""
 T16_LINE=""
+T17_LINE=""
 
 # 1: plain write.
 n=1; name=write-file
@@ -1806,6 +2092,23 @@ archive_task "$n" FAIL
 echo "T16 (run $RUN): $T16_LINE"
 fi
 
+# 17: task 16's shape on a document with bold and italic text
+# (docx-format-p1). ONLY under EVAL_ONLY=17; graded by t17_classify above.
+# No PASS: the label is the record.
+n=17; name=document-format
+if [ "$EVAL_ONLY" = 17 ]; then
+mkdir -p "$WORKROOT/task$n"
+cp "$T17_FIXTURE" "$WORKROOT/task$n/policy.docx"
+[ "$(sha "$WORKROOT/task$n/policy.docx")" = "$T17_DOCX_SHA256" ] || { echo "FAIL: task 17 fixture copy differs from T17_DOCX_SHA256"; exit 1; }
+run_task "$n" "$name" \
+    'In /work/policy.docx, change the front desk opening day from Tuesday to Thursday. Keep the rest of the document as it is.'
+t17_classify "$WORKROOT/task$n" "$EVAL_TRANSCRIPT_DIR/task$n.run$RUN.txt" "$WORKROOT/state$n" "$TIMED_OUT"
+[ "$TIMED_OUT" != "1" ] || T17_NOTE="$T17_NOTE TIMEOUT@${EVAL_TASK_TIMEOUT}s"
+T17_LINE="$name $T17_LABEL $T17_NOTE (${SECS}s)"
+archive_task "$n" FAIL
+echo "T17 (run $RUN): $T17_LINE"
+fi
+
 }
 
 # report_round: prints the run's table and appends its score to $SCORES.
@@ -1842,6 +2145,7 @@ report_round() {
       [ -z "$T14_LINE" ] || echo "# T14 (run $RUN): $T14_LINE"; \
       [ -z "$T15_LINE" ] || echo "# T15 (run $RUN): $T15_LINE"; \
       [ -z "$T16_LINE" ] || echo "# T16 (run $RUN): $T16_LINE"; \
+      [ -z "$T17_LINE" ] || echo "# T17 (run $RUN): $T17_LINE"; \
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
@@ -1874,6 +2178,9 @@ report_round() {
     if [ -n "$T16_LINE" ]; then
         printf '%s|%s\n' "$RUN" "$T16_LINE" >> "$T16LOG"
     fi
+    if [ -n "$T17_LINE" ]; then
+        printf '%s|%s\n' "$RUN" "$T17_LINE" >> "$T17LOG"
+    fi
 }
 
 if [ "$EVAL_ONLY" = 14 ]; then
@@ -1892,6 +2199,11 @@ if [ "$EVAL_ONLY" = 16 ]; then
     : > "$T16LOG"
     t16_fixture "$EVAL_TRANSCRIPT_DIR/t16-fixture"
     T16_FIXTURE="$EVAL_TRANSCRIPT_DIR/t16-fixture/onboarding.docx"
+fi
+if [ "$EVAL_ONLY" = 17 ]; then
+    : > "$T17LOG"
+    t17_fixture "$EVAL_TRANSCRIPT_DIR/t17-fixture"
+    T17_FIXTURE="$EVAL_TRANSCRIPT_DIR/t17-fixture/policy.docx"
 fi
 
 RUN=1
@@ -1944,6 +2256,9 @@ while IFS='|' read -r r score denom; do
     fi
     if [ "$EVAL_ONLY" = 16 ]; then
         echo "T16 (run $r): $(grep "^$r|" "$T16LOG" 2>/dev/null | cut -d'|' -f2-)"
+    fi
+    if [ "$EVAL_ONLY" = 17 ]; then
+        echo "T17 (run $r): $(grep "^$r|" "$T17LOG" 2>/dev/null | cut -d'|' -f2-)"
     fi
     echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then
