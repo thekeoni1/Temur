@@ -2,6 +2,14 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.7 - 2026-12-14
+
+- Word documents keep their lists. Reading one now shows bulleted
+  and numbered items as Markdown list items, and writing a .docx
+  makes real Word lists, nested where the Markdown is nested.
+  Before, a read showed list items as plain lines and the written
+  copy lost the lists.
+
 ## v0.46.6 - 2026-12-14
 
 - Reading a Word document now shows its headings as Markdown

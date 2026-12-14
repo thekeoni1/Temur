@@ -1725,6 +1725,22 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.6 (v0.46.7, 2026-12-14)
+
+- Done: the .docx reader marks Word list paragraphs as Markdown items
+  (`d96a77d`) and the .docx writer emits Word list numbering
+  (`1c4f2f6`). GPU, Qwen3.5-4B, task 16 (change one step in a
+  Word-made .docx with a bullet list, a nested item and a numbered
+  list), nudge on, 40 runs each: lists kept in the copy 40/40 against
+  0/40 on v0.46.6; nesting kept 40/40 against 0/40; copy right 40/40
+  in both; originals changed 0/40 against 1/40 (docx-lists-p1 report).
+- Known limit: numbers are always shown in decimal on read (a letter
+  or roman list reads as "1.", "2."); a nested list is written as its
+  own Word list instance; lists in a .pdf are still typed markers and
+  flattened.
+- Not done: bold and italic in a .docx read, and headings in a .pdf
+  read. Each would be measured first.
+
 ### Fixes after v0.46.5 (v0.46.6, 2026-12-14)
 
 - Done: the .docx reader marks heading paragraphs with # (`9511ec9`).
