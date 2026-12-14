@@ -20187,3 +20187,212 @@ HEAD` was logged at the start of every gate and eval run.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.6 ship record
+
+2026-12-14. **Fixes after v0.46.5, shipped at tag `v0.46.6`.** A PATCH
+release: reading a Word document shows its heading paragraphs as
+Markdown headings, so a document that is read, changed and written back
+keeps them. The range is `5f0dcda..2020529`, 5 commits:
+
+- fix: `9511ec9` (the `.docx` reader marks heading paragraphs with `#`)
+- eval: `de1b228` (the task 15 grader reports HEADING-KEPT from the
+  copy's `document.xml`)
+- text: `1df03e1` (USAGE says a `.docx` read marks headings)
+- the docs (`636684b`) and the bump (`2020529`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 10 files changed, 328 insertions and 16
+deletions; under `src/` and `tests/`, 2 files, 260 insertions and 4
+deletions.
+
+- **Product code change:** in `src/tools/office.rs`, a body paragraph
+  whose style is a heading now reads with one `#` per level, up to six;
+  Title and Heading 1 get one. A style is a heading when its `w:name`
+  in `styles.xml` is "heading N" (N 1-9) or "Title", whatever id the
+  document gave it, so a localized style id is found by its name. A
+  style id that `styles.xml` does not name, or any id when `styles.xml`
+  is missing or malformed, counts when it is a built-in one
+  (`Heading1`..`Heading9`, `Title`, case-insensitive). Table cells,
+  code paragraphs, unknown styles and empty headings get no prefix, the
+  old style a tracked change keeps is ignored, and a `.docx` with no
+  headings reads exactly as before. No prompt file changed. The asset
+  sizes changed (below).
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+
+### The fix's measurement
+
+The measurement behind the fix is the GPU run in the docx-headings-p1
+report, not this release's CPU smoke eval. Qwen3.5-4B, task 15 (change
+one line of an existing `.docx` whose first paragraph is a Heading 1),
+nudge on, 40 runs per arm: the copy kept the heading 40/40, against
+0/40 on v0.46.5's code (the nudge-copy-p1 runs). The copy was right
+40/40 and originals changed 0/40.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1696 s (28m16s). Of the tasks outside the nine,
+resume-feedback (D22), memo-docx and summary-pdf passed, and
+pdf-section (T62) failed: "quoted the section but ran bash 3 times".
+On the same i686 asset (sha256 `b0fd192d...`) the eval before the
+re-date (below) had D22 failing and T62 passing. One run each cannot
+tell those flips from run-to-run model variance. T59 find-needle
+printed `glob=none none` (informational). Tasks 14 and 15 were not in
+the default task list and did not run; a dry run of the task list with
+`EVAL_ONLY=15` showed task 15, as a control. That dry run was made at
+`6be0de6`, before the re-date; `scripts/weak_model_eval.sh` is
+unchanged from there to `2020529`.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was the tools
+  test binary `tools-a03d4e94f0521a64`.
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256.
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`, and its summary names
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 28 of 29 samples.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.5 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,714,164 | 8.71 | 8,705,268 | +8,896 | 1,285,836 under |
+| x86_64 | 10,314,896 | 10.31 | 10,306,192 | +8,704 | 314,896 over |
+| aarch64 | 8,385,176 | 8.39 | 8,376,344 | +8,832 | 1,614,824 under |
+| armv7 | 8,070,048 | 8.07 | 8,061,360 | +8,688 | 1,929,952 under |
+
+The README gives exact sizes: 8,714,164 bytes on i686 and 10,314,896
+bytes on x86_64, equal to the gated assets. The i686 asset is 285,836
+bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0466-r2/`; the runs before the
+re-date are in `/home/dev/release-logs/v0466/`. The test-result sums
+below strip ANSI codes, ESC ( B, the \x0e/\x0f bytes and CR. `git
+rev-parse HEAD` was logged at the start of every gate and eval run.
+
+- **Nothing on :8080:** every gate ran with nothing answering on
+  127.0.0.1:8080. Before and after each release.sh run: 0 listeners,
+  0 temur-llama containers, and `curl http://127.0.0.1:8080/health`
+  returned 000 (rc=7). During the runs the port was probed with each
+  memory sample: 27 samples in the gate and 23 in the final run, all
+  with 0 listeners.
+- **serve.sh:** `git diff --stat 5f0dcda HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.6` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and 5 README
+  pin lines. The size sentence was updated by hand in the docs commit,
+  from the gated assets. Nothing was reverted.
+- **release.sh at `2020529`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,563 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8714164 bytes, 285836
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD (release.sh does
+    not call them): `scripts/metadata_drift.sh` matched all 4
+    profiles, and `scripts/install_test.sh` passed 6/6 against file://
+    mirrors, with no server.
+- **Final release.sh at the tag:** exited 0 with the same counts (54
+  lines, 3,563 passed, 0 failed). Its `SHA256SUMS` is byte-identical
+  to the gate's (sha256 `ba977cf6...`), and to the gate run before the
+  re-date.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.6` points at `2020529`, tag object
+  `02c25779dd1d2c1cbeea4e7ce33b8c0e622ea589`. The message is
+  `temur v0.46.6 - reading a Word document keeps its headings`.
+- **Push:** `git push origin main v0.46.6` moved main
+  `5f0dcda..2020529` and added the tag. The remote carries 70 tags.
+- **CI:** run 49310472842 on `2020529` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.6`, release id
+  481792414.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.6 section body (216 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG is dated 2026-12-14. The tag was made
+  2026-12-14T14:27:11Z and the release published 2026-12-14T14:40:54Z
+  (UTC), the same day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.6`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `b0fd192da51c3e1fb3da6ba5e932d83ba5390b1310515a8d7c98969a417e7424` |
+| x86_64-unknown-linux-musl | `993c52a0413c757aa319c8350644de059876ed928d1d7e6cc1b16f8d239ce56b` |
+| aarch64-unknown-linux-musl | `e09201f0a43bb150798053352442595eaf7ce0aaa5f689df4223effee4e4ccae` |
+| armv7-unknown-linux-musleabihf | `00989c69cd523a5cadf941ca4527d2ac9103239c60f4621212a751521a91c290` |
+| SHA256SUMS (428 bytes) | `ba977cf6557d90fbcad98735620cdc4523aa05f54eb3575e82525ddc56bb9fc0` |
+
+### Re-date
+
+The release was first prepared and verified on 2026-12-13 with the
+date 2026-12-13 (bump `9a42701`). Nothing was tagged that day. On
+2026-12-14 the CHANGELOG and ROADMAP v0.46.6 dates were changed to
+2026-12-14 and the docs and bump commits were rebuilt from `1df03e1`
+(`171e9f4` to `636684b`, `9a42701` to `2020529`). `git diff 9a42701
+2020529` is those two date lines only. The gate, installer, drift
+check and CPU eval were run again at `2020529`.
+
+### Corrections
+
+- **Implementation, first STOP 1 report:** each wrong assumption is
+  named:
+  1. A build before the bump was assumed to give the shipped size. The
+     x86_64 asset measured 10,314,960 bytes there and 10,314,896 after
+     the bump. The README figure was corrected and the chain rebuilt
+     (`6babf18` to `171e9f4`, `6be0de6` to `9a42701`); the cause is
+     unconfirmed.
+  2. A `git fetch` piped to `tail` was assumed to leave evidence; it
+     printed nothing. The same mistake as v0.46.5's second correction.
+  3. A step 1 log label was assumed to show the `/health` URL.
+  4. Log paths alone were assumed to meet "log paths with sha256s".
+  5. The serve.sh diff was re-logged at `9a42701`.
+- **Implementation, re-date:** after `git cherry-pick --no-commit`,
+  `git commit` was assumed to pick up working-tree edits. It commits
+  only the index, so the first rebuild (`44026e2`, `e5f4ba0`) had the
+  old dates. The log line `status: 2 changed` and an empty diff against
+  `9a42701` caught it before any build, and the rebuild was redone with
+  `git add`. Those two commits were never built
+  or pushed.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The PASSes outside the /9 are one run each, and
+  T62 failed once.
+- **One model, one task:** the fix was measured only on Qwen3.5-4B,
+  one task and one fixture written by temur, whose first paragraph is
+  the only heading.
+- **Other writers:** `.docx` files from Word or LibreOffice with
+  localized or custom style names were tested only by unit tests.
+- **Styles with no `w:type`:** such a heading style is recognised only
+  when its styleId is a built-in one (`Heading1`..`Heading9`,
+  `Title`).
+- **Other formatting:** lists, bold, italic and PDF headings are still
+  lost on a read-then-write round trip.
+- **Container side effects:** in 3 of the 40 runs the model installed
+  packages or wrote files inside the test container. This fix does not
+  address that.
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with nothing on :8080.
+- **Assets:** no dogfood or soak of the published v0.46.6 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
