@@ -3659,7 +3659,9 @@ fn writing_a_docx_round_trips_through_the_read_tool() {
     let lines = doc_lines(&out.output);
     let expected = [
         "# Title",
-        "First paragraph with bold, italic and code.",
+        // docx-format-p1: bold and italic read back as Markdown markers;
+        // the code run stays plain text.
+        "First paragraph with **bold**, *italic* and code.",
         "## Section",
         "",
         "- alpha item",

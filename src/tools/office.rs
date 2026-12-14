@@ -1111,9 +1111,24 @@ fn docx(path: &Path) -> Result<String, ToolError> {
         .ok()
         .and_then(|s| parse_numbering(&s));
     let mut lists = ListState::default();
+    // docx-format-p1: character styles that make a run bold or italic
+    // (Word's "Strong" and "Emphasis"). Optional like the rest of styles.xml.
+    let char_fmt = styles_xml.as_deref().map(char_formats).unwrap_or_default();
     let mut reader = Reader::from_str(&xml);
     let mut out = String::new();
     let mut cur = String::new();
+    // docx-format-p1: the same text as `cur`, in pieces with each piece's
+    // bold/italic bits (FMT_BOLD, FMT_ITALIC), for the paragraph's markers.
+    // `cur` stays the plain text, so a paragraph without a formatted run
+    // reads exactly as before.
+    let mut segs: Vec<(String, u8)> = Vec::new();
+    // The open run's own properties. Only a w:rPr directly in a w:r counts
+    // (the paragraph mark's w:rPr in w:pPr does not), and nothing inside a
+    // w:rPrChange, which holds the run's OLD formatting.
+    let mut in_run = false;
+    let mut in_rpr = false;
+    let mut in_rprchange = false;
+    let mut run = RunFmt::default();
     let mut cells: Vec<String> = Vec::new();
     let mut in_table = false;
     // T64 P0 (R4): the paragraph carries our writer's "Code" style, so its
@@ -1152,12 +1167,24 @@ fn docx(path: &Path) -> Result<String, ToolError> {
             Ok(Event::Start(e)) => {
                 let ln = e.local_name();
                 let n: &[u8] = ln.as_ref();
+                match n {
+                    b"r" => {
+                        in_run = true;
+                        in_rpr = false;
+                        run = RunFmt::default();
+                    }
+                    b"rPr" if in_run && !in_rprchange => in_rpr = true,
+                    b"rPrChange" => in_rprchange = true,
+                    _ if in_rpr && !in_rprchange => run.set(n, &e),
+                    _ => {}
+                }
                 if n == b"tbl" {
                     in_table = true;
                 } else if n == b"tr" {
                     cells.clear();
                 } else if n == b"tc" || (n == b"p" && !in_table) {
                     cur.clear();
+                    segs.clear();
                     code = false;
                     heading = 0;
                     num = NumPr::default();
@@ -1182,6 +1209,9 @@ fn docx(path: &Path) -> Result<String, ToolError> {
             Ok(Event::Empty(e)) => {
                 let ln = e.local_name();
                 let n: &[u8] = ln.as_ref();
+                if in_rpr && !in_rprchange {
+                    run.set(n, &e);
+                }
                 if n == b"pStyle" {
                     code = is_code_style(&e);
                     if !in_pprchange {
@@ -1202,6 +1232,8 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                 if in_t {
                     if let Ok(d) = t.decode() {
                         cur.push_str(&d);
+                        let f = if in_run { run.fmt(&char_fmt) } else { 0 };
+                        push_seg(&mut segs, &d, f);
                     }
                 }
             }
@@ -1210,16 +1242,30 @@ fn docx(path: &Path) -> Result<String, ToolError> {
             // T54 P0 spike, where a sentence lost its ampersand.
             Ok(Event::GeneralRef(r)) if in_t => {
                 if let Ok(d) = r.decode() {
+                    let f = if in_run { run.fmt(&char_fmt) } else { 0 };
                     if let Some(res) = quick_xml::escape::resolve_predefined_entity(&d) {
                         cur.push_str(res);
+                        push_seg(&mut segs, res, f);
                     } else if let Ok(Some(ch)) = r.resolve_char_ref() {
                         cur.push(ch);
+                        push_seg(&mut segs, ch.encode_utf8(&mut [0u8; 4]), f);
                     }
                 }
             }
             Ok(Event::End(e)) => {
                 let ln = e.local_name();
                 let n: &[u8] = ln.as_ref();
+                match n {
+                    b"r" => {
+                        in_run = false;
+                        in_rpr = false;
+                    }
+                    // The w:rPr inside a w:rPrChange closes first; the run's
+                    // own w:rPr is still open around it.
+                    b"rPr" if !in_rprchange => in_rpr = false,
+                    b"rPrChange" => in_rprchange = false,
+                    _ => {}
+                }
                 if n == b"tbl" {
                     in_table = false;
                 } else if n == b"tc" {
@@ -1231,6 +1277,25 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                     out.push('\n');
                 } else if n == b"p" && !in_table {
                     let text = if code { cur.trim_end() } else { cur.trim() };
+                    // docx-format-p1: bold and italic as Markdown markers,
+                    // only in a body paragraph that is neither a heading nor
+                    // code, and only when a run with text other than
+                    // whitespace is formatted. Every other paragraph is
+                    // written from `cur` exactly as before.
+                    // The markers are kept only when the writer's own parse
+                    // of the line gives back this text with exactly these
+                    // spans; otherwise the paragraph reads with none, as
+                    // before (planning's step 2 ruling: a marker CommonMark
+                    // does not close would pair with one on the next line).
+                    let marked = if heading == 0
+                        && !code
+                        && segs.iter().any(|(s, f)| *f != 0 && !s.trim().is_empty())
+                    {
+                        Some(mark_segments(&segs)).filter(|m| markers_parse_back(m.trim(), &segs))
+                    } else {
+                        None
+                    };
+                    let shown = marked.as_deref().map_or(text, str::trim);
                     // Headings and code keep their own output even with a
                     // numPr; an empty paragraph has no item to mark.
                     let item = if heading == 0 && !code && !text.is_empty() {
@@ -1261,7 +1326,7 @@ fn docx(path: &Path) -> Result<String, ToolError> {
                             }
                         }
                     }
-                    out.push_str(text);
+                    out.push_str(shown);
                     out.push('\n');
                 } else if n == b"numPr" {
                     in_numpr = false;
@@ -1382,6 +1447,261 @@ fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> Option<String> {
             let raw = String::from_utf8_lossy(&a.value);
             quick_xml::escape::unescape(&raw).map(|v| v.into_owned()).unwrap_or_else(|_| raw.into_owned())
         })
+}
+
+// ---------------------------------------------- docx bold and italic reading
+
+/// docx-format-p1: a run's bold and italic bits.
+const FMT_BOLD: u8 = 1;
+const FMT_ITALIC: u8 = 2;
+
+/// An ST_OnOff property such as `<w:b/>`: on when w:val is absent or
+/// "1", "true" or "on"; "0", "false", "off" (or anything else) is off.
+fn on_off(e: &quick_xml::events::BytesStart) -> bool {
+    match attr(e, b"val") {
+        None => true,
+        Some(v) => matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"),
+    }
+}
+
+/// What one run's own w:rPr says. `None` is "not set here", so the
+/// character style decides; a direct w:b w:val="0" turns a bold style off.
+/// w:bCs / w:iCs (complex-script bold/italic) alone do not count.
+#[derive(Default)]
+struct RunFmt {
+    bold: Option<bool>,
+    italic: Option<bool>,
+    style: Option<String>,
+}
+
+impl RunFmt {
+    /// Record a child of the run's w:rPr.
+    fn set(&mut self, name: &[u8], e: &quick_xml::events::BytesStart) {
+        match name {
+            b"b" => self.bold = Some(on_off(e)),
+            b"i" => self.italic = Some(on_off(e)),
+            b"rStyle" => self.style = attr(e, b"val"),
+            _ => {}
+        }
+    }
+
+    /// The run's FMT_* bits, direct properties over its character style's.
+    fn fmt(&self, styles: &HashMap<String, u8>) -> u8 {
+        let from_style = self.style.as_ref().and_then(|s| styles.get(s)).copied().unwrap_or(0);
+        let bold = self.bold.unwrap_or(from_style & FMT_BOLD != 0);
+        let italic = self.italic.unwrap_or(from_style & FMT_ITALIC != 0);
+        (if bold { FMT_BOLD } else { 0 }) | (if italic { FMT_ITALIC } else { 0 })
+    }
+}
+
+/// A character style's (bold, italic, basedOn) as the style itself sets them.
+type StyleOwn = (Option<bool>, Option<bool>, Option<String>);
+
+/// One element inside an open character style: its w:basedOn (a direct
+/// child) or a w:b / w:i of its own w:rPr.
+fn style_elem(e: &quick_xml::events::BytesStart, depth: u32, style_depth: u32, in_rpr: bool, entry: &mut StyleOwn) {
+    let ln = e.local_name();
+    let n: &[u8] = ln.as_ref();
+    if n == b"basedOn" && depth == style_depth + 1 {
+        entry.2 = attr(e, b"val");
+    } else if in_rpr {
+        match n {
+            b"b" => entry.0 = Some(on_off(e)),
+            b"i" => entry.1 = Some(on_off(e)),
+            _ => {}
+        }
+    }
+}
+
+/// Character styleId -> FMT_* bits from styles.xml, each style's own w:rPr
+/// over the styles it is w:basedOn. Paragraph styles are not read: a bold
+/// heading style is the heading, not bold text. Empty when the XML is
+/// malformed, so the read falls back to direct formatting only.
+fn char_formats(xml: &str) -> HashMap<String, u8> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    // id -> (bold, italic, basedOn) as the style itself sets them.
+    let mut own: HashMap<String, StyleOwn> = HashMap::new();
+    let mut reader = Reader::from_str(xml);
+    let mut id: Option<String> = None;
+    let mut depth = 0u32;
+    // Depth of the open character w:style, and whether its own w:rPr (a
+    // direct child, not one inside a w:rPrChange) is open.
+    let mut style_depth = 0u32;
+    let mut in_rpr = false;
+    let mut in_change = false;
+    let mut entry: StyleOwn = (None, None, None);
+    loop {
+        match reader.read_event() {
+            Err(_) => return HashMap::new(),
+            Ok(Event::Eof) => break,
+            Ok(Event::Start(e)) => {
+                depth += 1;
+                let ln = e.local_name();
+                let n: &[u8] = ln.as_ref();
+                if n == b"style" {
+                    id = None;
+                    if attr(&e, b"type").as_deref() == Some("character") {
+                        id = attr(&e, b"styleId");
+                        style_depth = depth;
+                        entry = (None, None, None);
+                    }
+                } else if id.is_some() {
+                    if n == b"rPr" && depth == style_depth + 1 {
+                        in_rpr = true;
+                    } else if n == b"rPrChange" {
+                        in_change = true;
+                    } else {
+                        style_elem(&e, depth, style_depth, in_rpr && !in_change, &mut entry);
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                if id.is_some() {
+                    style_elem(&e, depth + 1, style_depth, in_rpr && !in_change, &mut entry);
+                }
+            }
+            Ok(Event::End(e)) => {
+                let ln = e.local_name();
+                let n: &[u8] = ln.as_ref();
+                if n == b"style" {
+                    if let Some(i) = id.take() {
+                        own.insert(i, std::mem::replace(&mut entry, (None, None, None)));
+                    }
+                    in_rpr = false;
+                    in_change = false;
+                } else if n == b"rPrChange" {
+                    in_change = false;
+                } else if n == b"rPr" && depth == style_depth + 1 {
+                    in_rpr = false;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    // Resolve basedOn chains; a loop or a missing parent ends the chain.
+    let resolve = |start: &str, pick: fn(&StyleOwn) -> Option<bool>| -> bool {
+        let mut cur = Some(start.to_string());
+        let mut seen = 0usize;
+        while let Some(s) = cur {
+            let Some(o) = own.get(&s) else { return false };
+            if let Some(v) = pick(o) {
+                return v;
+            }
+            seen += 1;
+            if seen > own.len() {
+                return false;
+            }
+            cur = o.2.clone();
+        }
+        false
+    };
+    let mut map = HashMap::new();
+    for k in own.keys() {
+        let mut f = 0u8;
+        if resolve(k, |o| o.0) {
+            f |= FMT_BOLD;
+        }
+        if resolve(k, |o| o.1) {
+            f |= FMT_ITALIC;
+        }
+        if f != 0 {
+            map.insert(k.clone(), f);
+        }
+    }
+    map
+}
+
+/// Append text to a paragraph's segments, joining it onto the last one when
+/// the formatting is the same: a phrase Word split over several runs with
+/// equal formatting is marked once.
+fn push_seg(segs: &mut Vec<(String, u8)>, text: &str, fmt: u8) {
+    match segs.last_mut() {
+        Some((s, f)) if *f == fmt => s.push_str(text),
+        _ => segs.push((text.to_string(), fmt)),
+    }
+}
+
+/// A paragraph's segments as Markdown: "**bold**", "*italic*",
+/// "***both***". Whitespace at either edge of a formatted segment goes
+/// outside its markers, since CommonMark does not close "**word **"; a
+/// segment of only whitespace gets none.
+fn mark_segments(segs: &[(String, u8)]) -> String {
+    let mut out = String::new();
+    for (s, f) in segs {
+        let core = s.trim();
+        let mk = match *f {
+            0 => "",
+            FMT_BOLD => "**",
+            FMT_ITALIC => "*",
+            _ => "***",
+        };
+        if mk.is_empty() || core.is_empty() {
+            out.push_str(s);
+            continue;
+        }
+        let lead = &s[..s.len() - s.trim_start().len()];
+        let trail = &s[s.trim_end().len()..];
+        out.push_str(lead);
+        out.push_str(mk);
+        out.push_str(core);
+        out.push_str(mk);
+        out.push_str(trail);
+    }
+    out
+}
+
+/// The spans a paragraph's segments stand for once marked and trimmed:
+/// whitespace at a formatted segment's edge, and a segment of only
+/// whitespace, are plain; equal neighbours are joined; the paragraph's own
+/// leading and trailing whitespace is gone, as the read trims it.
+fn intended_spans(segs: &[(String, u8)]) -> Vec<(String, u8)> {
+    let mut out: Vec<(String, u8)> = Vec::new();
+    for (s, f) in segs {
+        let core = s.trim();
+        if *f == 0 || core.is_empty() {
+            push_seg(&mut out, s, 0);
+            continue;
+        }
+        push_seg(&mut out, &s[..s.len() - s.trim_start().len()], 0);
+        push_seg(&mut out, core, *f);
+        push_seg(&mut out, &s[s.trim_end().len()..], 0);
+    }
+    if let Some((s, _)) = out.first_mut() {
+        *s = s.trim_start().to_string();
+    }
+    if let Some((s, _)) = out.last_mut() {
+        *s = s.trim_end().to_string();
+    }
+    out.retain(|(s, _)| !s.is_empty());
+    // Trimming can leave two equal neighbours only when an empty span
+    // between them was dropped; join them again.
+    let mut joined: Vec<(String, u8)> = Vec::new();
+    for (s, f) in out {
+        push_seg(&mut joined, &s, f);
+    }
+    joined
+}
+
+/// Does the writer's parser (markdown_blocks, the same pulldown-cmark
+/// options) read this one marked line back as a single paragraph with the
+/// paragraph's exact text and bold/italic on exactly the intended spans?
+/// Any other shape (a heading, a list item, code, a literal "*" left from
+/// a marker, a span that moved) is a no.
+fn markers_parse_back(line: &str, segs: &[(String, u8)]) -> bool {
+    let blocks = markdown_blocks(line);
+    let [Block::Paragraph(runs)] = blocks.as_slice() else { return false };
+    let mut got: Vec<(String, u8)> = Vec::new();
+    for r in runs {
+        if r.code {
+            return false;
+        }
+        let f = (if r.bold { FMT_BOLD } else { 0 }) | (if r.italic { FMT_ITALIC } else { 0 });
+        push_seg(&mut got, &r.text, f);
+    }
+    got == intended_spans(segs)
 }
 
 // ------------------------------------------------------ docx list reading
@@ -3419,6 +3739,415 @@ mod tests {
     #[test]
     fn pdf_line_breaks_become_paragraphs() {
         assert_eq!(lines(&round_trip("pdf", "A\nB\nC\n")), ["A", "B", "C"]);
+    }
+
+    // ------------------------------------------------- docx-format-p1
+
+    /// Character styles for the bold/italic tests: Word's Strong and
+    /// Emphasis, a style based on Strong, one that turns Strong's bold off,
+    /// a basedOn loop, and a bold PARAGRAPH style.
+    const FMT_STYLES: &str = concat!(
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="BoldPara"><w:name w:val="Bold Para"/><w:rPr><w:b/></w:rPr></w:style>"#,
+        r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:basedOn w:val="DefaultParagraphFont"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/><w:basedOn w:val="DefaultParagraphFont"/><w:rPr><w:i/><w:iCs/></w:rPr></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="MyStrong"><w:name w:val="My Strong"/><w:basedOn w:val="Strong"/></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="NotBold"><w:name w:val="Not Bold"/><w:basedOn w:val="Strong"/><w:rPr><w:b w:val="0"/></w:rPr></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="LoopA"><w:name w:val="Loop A"/><w:basedOn w:val="LoopB"/></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="LoopB"><w:name w:val="Loop B"/><w:basedOn w:val="LoopA"/></w:style>"#,
+        r#"<w:style w:type="character" w:styleId="CsOnly"><w:name w:val="Cs Only"/><w:rPr><w:bCs/><w:iCs/></w:rPr></w:style>"#,
+    );
+
+    /// One run; `rpr` is the inside of its w:rPr, "" for none.
+    fn frun(rpr: &str, text: &str) -> String {
+        let rpr = if rpr.is_empty() { String::new() } else { format!("<w:rPr>{rpr}</w:rPr>") };
+        format!(r#"<w:r>{rpr}<w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    }
+
+    /// A paragraph of runs; `ppr` is the inside of its w:pPr, "" for none.
+    fn fpara(ppr: &str, runs: &[String]) -> String {
+        let ppr = if ppr.is_empty() { String::new() } else { format!("<w:pPr>{ppr}</w:pPr>") };
+        format!("<w:p>{ppr}{}</w:p>", runs.concat())
+    }
+
+    /// The step-1a probe (release-logs/docx-format-p1/probe/gen_probe.py),
+    /// the same document.xml body.
+    fn probe_body() -> String {
+        let (b, i) = ("<w:b/>", "<w:i/>");
+        [
+            fpara(r#"<w:pStyle w:val="Heading1"/>"#, &[frun("", "Probe heading with "), frun(b, "bold"), frun("", " inside")]),
+            fpara("", &[frun("", "01 bold phrase: the "), frun(b, "quick brown"), frun("", " fox.")]),
+            fpara("", &[frun("", "02 italic phrase: the "), frun(i, "lazy dog"), frun("", " sleeps.")]),
+            fpara("", &[frun("", "03 bold-italic word: a "), frun("<w:b/><w:i/>", "very"), frun("", " big cat.")]),
+            fpara("", &[frun("", "04 split bold: go to the "), frun(b, "loading "), frun(b, "bay"), frun("", " now.")]),
+            fpara("", &[frun("", "05 trailing space: "), frun(b, "word "), frun("", "then plain.")]),
+            fpara("", &[frun("", "06 val 0: "), frun(r#"<w:b w:val="0"/>"#, "not bold zero"), frun("", " end.")]),
+            fpara("", &[frun("", "07 val false: "), frun(r#"<w:b w:val="false"/>"#, "not bold false"), frun("", " end.")]),
+            fpara("", &[frun("", "08 Strong style: "), frun(r#"<w:rStyle w:val="Strong"/>"#, "strong text"), frun("", " end.")]),
+            fpara("", &[frun("", "09 Emphasis style: "), frun(r#"<w:rStyle w:val="Emphasis"/>"#, "emphasis text"), frun("", " end.")]),
+            fpara(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, &[frun("", "10 list item with "), frun(b, "bold"), frun("", " inside.")]),
+            format!(
+                "<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>",
+                fpara("", &[frun("", "11 cell with "), frun(b, "bold"), frun("", " inside")]),
+                fpara("", &[frun("", "plain cell")])
+            ),
+            fpara("", &[frun("", "12 literal: 5 * 3 and a_b")]),
+        ]
+        .concat()
+    }
+
+    const PROBE_READ: &str = "# Probe heading with bold inside\n\
+        01 bold phrase: the **quick brown** fox.\n\
+        02 italic phrase: the *lazy dog* sleeps.\n\
+        03 bold-italic word: a ***very*** big cat.\n\
+        04 split bold: go to the **loading bay** now.\n\
+        05 trailing space: **word** then plain.\n\
+        06 val 0: not bold zero end.\n\
+        07 val false: not bold false end.\n\
+        08 Strong style: **strong text** end.\n\
+        09 Emphasis style: *emphasis text* end.\n\
+        \n\
+        - 10 list item with **bold** inside.\n\
+        \n\
+        11 cell with bold inside\tplain cell\n\
+        12 literal: 5 * 3 and a_b\n";
+
+    fn fmt_docx(dir: &Path, body: &str) -> std::path::PathBuf {
+        list_docx(dir, body, Some(FMT_STYLES), Some(&numbering_xml()))
+    }
+
+    /// 2d: every step-1a case reads as the rulings say: markers on body and
+    /// list text, merged over split runs, whitespace outside them; none for
+    /// val 0/false, in the heading or in the table cell; the literal "*"
+    /// and "_" left as they are (ruling (q)).
+    #[test]
+    fn docx_format_probe_reads_bold_and_italic_as_markdown() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_text(&fmt_docx(dir.path(), &probe_body())), PROBE_READ);
+    }
+
+    /// 2a: w:val "0", "false" and "off" are not bold or italic; w:bCs and
+    /// w:iCs alone (direct or through a style) do not count; neither does the
+    /// paragraph mark's w:rPr nor a bold paragraph style.
+    #[test]
+    fn docx_format_off_values_and_complex_script_only_stay_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            fpara("", &[frun(r#"<w:b w:val="0"/><w:i w:val="0"/>"#, "zero "), frun(r#"<w:b w:val="false"/><w:i w:val="false"/>"#, "false "), frun(r#"<w:b w:val="off"/><w:i w:val="off"/>"#, "off")]),
+            fpara("", &[frun("<w:bCs/>", "cs bold "), frun("<w:iCs/>", "cs italic "), frun(r#"<w:rStyle w:val="CsOnly"/>"#, "cs style")]),
+            fpara("<w:rPr><w:b/><w:i/></w:rPr>", &[frun("", "mark only")]),
+            fpara(r#"<w:pStyle w:val="BoldPara"/>"#, &[frun("", "bold paragraph style")]),
+        ]
+        .concat();
+        assert_eq!(
+            read_text(&fmt_docx(dir.path(), &body)),
+            "zero false off\ncs bold cs italic cs style\nmark only\nbold paragraph style\n"
+        );
+    }
+
+    /// 2a: "1", "true" and "on" are on; a style's bold comes through its
+    /// basedOn chain; a direct w:b w:val="0" turns a bold style off; a
+    /// basedOn loop ends without bold.
+    #[test]
+    fn docx_format_on_values_and_character_style_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            fpara("", &[frun(r#"<w:b w:val="1"/>"#, "one"), frun("", " "), frun(r#"<w:b w:val="true"/>"#, "true"), frun("", " "), frun(r#"<w:i w:val="on"/>"#, "on")]),
+            fpara("", &[frun(r#"<w:rStyle w:val="MyStrong"/>"#, "based"), frun("", " "), frun(r#"<w:rStyle w:val="NotBold"/>"#, "unbolded"), frun("", " "), frun(r#"<w:rStyle w:val="LoopA"/>"#, "loop")]),
+            fpara("", &[frun(r#"<w:rStyle w:val="Strong"/><w:b w:val="0"/>"#, "direct off"), frun("", " "), frun(r#"<w:rStyle w:val="Emphasis"/><w:b/>"#, "both"), frun("", " "), frun(r#"<w:rStyle w:val="Missing"/>"#, "unknown")]),
+        ]
+        .concat();
+        assert_eq!(
+            read_text(&fmt_docx(dir.path(), &body)),
+            "**one** **true** *on*\n**based** unbolded loop\ndirect off ***both*** unknown\n"
+        );
+    }
+
+    /// 2a: the w:rPr inside a w:rPrChange is the run's OLD formatting.
+    #[test]
+    fn docx_format_ignores_rprchange() {
+        let dir = tempfile::tempdir().unwrap();
+        let chg = |inner: &str| format!(r#"<w:rPrChange w:id="1" w:author="a"><w:rPr>{inner}</w:rPr></w:rPrChange>"#);
+        let body = [
+            fpara("", &[frun("", "was "), frun(&chg("<w:b/>"), "bold"), frun("", " once")]),
+            fpara("", &[frun("", "now "), frun(&format!("<w:b/>{}", chg("<w:i/>")), "bold"), frun("", " only")]),
+        ]
+        .concat();
+        assert_eq!(read_text(&fmt_docx(dir.path(), &body)), "was bold once\nnow **bold** only\n");
+    }
+
+    /// 2b: whitespace at either edge goes outside the markers, a run of only
+    /// whitespace gets none, adjacent runs of equal formatting are one span,
+    /// and different formats side by side keep their own markers.
+    #[test]
+    fn docx_format_whitespace_and_adjacent_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = "<w:b/>";
+        let body = [
+            fpara("", &[frun("", "Go "), frun(b, " now "), frun("", "please")]),
+            fpara("", &[frun(b, "  start"), frun("", " x")]),
+            fpara("", &[frun("", "a"), frun(b, " "), frun("", "b")]),
+            fpara("", &[frun(b, "lo"), frun(r#"<w:rStyle w:val="Strong"/>"#, "ad"), frun(b, "ing")]),
+            fpara("", &[frun(b, "a"), frun("<w:i/>", "b"), frun(b, "c"), frun("<w:b/><w:i/>", "d")]),
+            fpara("", &[frun("", "tail "), frun(b, "end  ")]),
+        ]
+        .concat();
+        assert_eq!(
+            read_text(&fmt_docx(dir.path(), &body)),
+            "Go  **now** please\n**start** x\na b\n**loading**\n**a***b***c*****d***\ntail **end**\n"
+        );
+    }
+
+    /// 2c: no markers in headings, code paragraphs or table cells; list
+    /// items get them.
+    #[test]
+    fn docx_format_no_markers_in_heading_code_or_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = "<w:b/>";
+        let body = [
+            fpara(r#"<w:pStyle w:val="Heading1"/>"#, &[frun(b, "Bold heading")]),
+            fpara(r#"<w:pStyle w:val="Code"/>"#, &[frun(b, "    let x = 1;")]),
+            format!("<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", fpara("", &[frun(b, "cell")])),
+            fpara(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>"#, &[frun(b, "step")]),
+        ]
+        .concat();
+        assert_eq!(read_text(&fmt_docx(dir.path(), &body)), "# Bold heading\n    let x = 1;\ncell\n\n1. **step**\n");
+    }
+
+    /// (text, FMT bits) spans of each body paragraph of a written docx, equal
+    /// neighbours joined, read from the XML here (direct w:b / w:i only, as
+    /// temur's writer emits), not through the reader under test.
+    fn doc_format_spans(p: &Path) -> Vec<Vec<(String, u8)>> {
+        use quick_xml::events::Event;
+        let xml = zip_entry_to_string(p, "word/document.xml").unwrap();
+        let mut r = quick_xml::Reader::from_str(&xml);
+        let (mut out, mut cur, mut f, mut in_t) = (Vec::new(), Vec::new(), 0u8, false);
+        loop {
+            match r.read_event().unwrap() {
+                Event::Eof => break,
+                Event::Start(e) if e.local_name().as_ref() == b"p" => cur = Vec::new(),
+                Event::Start(e) if e.local_name().as_ref() == b"r" => f = 0,
+                Event::Empty(e) if e.local_name().as_ref() == b"b" && on_off(&e) => f |= FMT_BOLD,
+                Event::Empty(e) if e.local_name().as_ref() == b"i" && on_off(&e) => f |= FMT_ITALIC,
+                Event::Start(e) if e.local_name().as_ref() == b"t" => in_t = true,
+                Event::Text(t) if in_t => push_seg(&mut cur, &t.decode().unwrap(), f),
+                Event::End(e) if e.local_name().as_ref() == b"t" => in_t = false,
+                Event::End(e) if e.local_name().as_ref() == b"p" => out.push(std::mem::take(&mut cur)),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Only the formatted spans of each paragraph.
+    fn formatted(spans: &[Vec<(String, u8)>]) -> Vec<Vec<(String, u8)>> {
+        spans.iter().map(|p| p.iter().filter(|(_, f)| *f != 0).cloned().collect()).collect()
+    }
+
+    /// 2d: read -> write (the unchanged v0.46.7 writer) puts w:b / w:i on
+    /// exactly the intended text, and no "*" reaches the copy's text except
+    /// the literal one; read again gives the same text.
+    #[test]
+    fn docx_format_round_trip_keeps_bold_and_italic_on_the_right_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fmt_docx(dir.path(), &probe_body());
+        let text = read_text(&p);
+        let q = p.with_file_name("copy.docx");
+        write_markdown_as_docx(&q, &text).unwrap();
+        let spans = doc_format_spans(&q);
+        let s = |t: &str, f: u8| (t.to_string(), f);
+        let (b, i) = (FMT_BOLD, FMT_ITALIC);
+        assert_eq!(
+            formatted(&spans),
+            [
+                vec![],
+                vec![s("quick brown", b)],
+                vec![s("lazy dog", i)],
+                vec![s("very", b | i)],
+                vec![s("loading bay", b)],
+                vec![s("word", b)],
+                vec![],
+                vec![],
+                vec![s("strong text", b)],
+                vec![s("emphasis text", i)],
+                vec![s("bold", b)],
+                vec![],
+                vec![],
+            ]
+        );
+        let all: String = spans.iter().flatten().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(all.matches('*').count(), 1, "{all}");
+        assert_eq!(read_text(&q), text);
+    }
+
+    /// 2d: the 2b cases side by side, through the writer.
+    #[test]
+    fn docx_format_round_trip_of_adjacent_and_edge_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = "<w:b/>";
+        let body = [
+            fpara("", &[frun(b, "a"), frun("<w:i/>", "b"), frun(b, "c"), frun("<w:b/><w:i/>", "d")]),
+            fpara("", &[frun("", "Go "), frun(b, " now "), frun("", "please")]),
+        ]
+        .concat();
+        let p = fmt_docx(dir.path(), &body);
+        let q = p.with_file_name("copy.docx");
+        write_markdown_as_docx(&q, &read_text(&p)).unwrap();
+        let s = |t: &str, f: u8| (t.to_string(), f);
+        assert_eq!(
+            doc_format_spans(&q),
+            [
+                vec![s("a", FMT_BOLD), s("b", FMT_ITALIC), s("c", FMT_BOLD), s("d", FMT_BOLD | FMT_ITALIC)],
+                vec![s("Go  ", 0), s("now", FMT_BOLD), s(" please", 0)],
+            ]
+        );
+    }
+
+    /// 2c/2d byte identity: a document without a formatted body run reads
+    /// exactly as 0ec9509 (v0.46.7) read it. Formatting only in a heading,
+    /// a code paragraph, a table cell, a paragraph mark or a whitespace run,
+    /// off values, w:bCs and a w:rPrChange give no markers; literal "*" and
+    /// "_" stay as they are. Run against 0ec9509 as the control: it passes
+    /// there with the same expected text.
+    #[test]
+    fn docx_format_unformatted_document_reads_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = "<w:b/>";
+        let body = [
+            fpara(r#"<w:pStyle w:val="Heading1"/>"#, &[frun(b, "Title &amp; "), frun("<w:i/>", "more")]),
+            fpara("", &[frun("", "Plain 5 * 3 and a_b, *stars* and __under__ &lt;tag&gt;.")]),
+            fpara("", &[frun(r#"<w:b w:val="0"/>"#, "zero "), frun("<w:bCs/>", "cs "), frun(r#"<w:rPrChange w:id="1" w:author="a"><w:rPr><w:b/></w:rPr></w:rPrChange>"#, "changed")]),
+            fpara("<w:rPr><w:b/></w:rPr>", &[frun("", "mark"), frun(b, "  "), frun("", "space")]),
+            fpara(r#"<w:pStyle w:val="Code"/>"#, &[frun(b, "  code();  ")]),
+            format!("<w:tbl><w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr></w:tbl>", fpara("", &[frun(b, "cell")]), fpara("", &[frun("<w:i/>", "two")])),
+            fpara(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#, &[frun("", "item"), frun(r#"<w:rStyle w:val="Strong"/>"#, " ")]),
+            fpara("", &[]),
+            fpara("", &[frun("", "  last  ")]),
+        ]
+        .concat();
+        assert_eq!(
+            read_text(&fmt_docx(dir.path(), &body)),
+            "# Title & more\nPlain 5 * 3 and a_b, *stars* and __under__ <tag>.\nzero cs changed\nmark  space\n  code();\ncell\ttwo\n\n- item\n\nlast\n"
+        );
+    }
+
+    /// Read one paragraph's runs, write the read text back, and return the
+    /// read text and the copy's spans.
+    fn read_write_spans(dir: &Path, body: &str) -> (String, Vec<Vec<(String, u8)>>) {
+        let p = fmt_docx(dir, body);
+        let text = read_text(&p);
+        let q = p.with_file_name("copy.docx");
+        write_markdown_as_docx(&q, &text).unwrap();
+        (text, doc_format_spans(&q))
+    }
+
+    /// Step 2 ruling, test 1 (crossline): bold "x." before a letter and
+    /// bold ".x" after one cannot be written as Markdown that parses back,
+    /// so both paragraphs read with no markers, exactly as before; the
+    /// write-back has no bold run and no "*" in its text, and nothing
+    /// spreads to the neighbouring paragraph.
+    #[test]
+    fn docx_format_unparseable_markers_fall_back_to_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = "<w:b/>";
+        let body = [fpara("", &[frun(b, "x."), frun("", "y end")]), fpara("", &[frun("", "a"), frun(b, ".x"), frun("", " end")])].concat();
+        let (text, spans) = read_write_spans(dir.path(), &body);
+        assert_eq!(text, "x.y end\na.x end\n");
+        let s = |t: &str| vec![(t.to_string(), 0u8)];
+        assert_eq!(spans, [s("x.y end"), s("a.x end")]);
+        // Each alone, too.
+        let (text, _) = read_write_spans(dir.path(), &fpara("", &[frun(b, "x."), frun("", "y end")]));
+        assert_eq!(text, "x.y end\n");
+        // A paragraph falls back whole: its other, parseable span loses its
+        // markers too (never part of a paragraph's markers).
+        let (text, spans) = read_write_spans(dir.path(), &fpara("", &[frun(b, "ok"), frun("", " and "), frun(b, "x."), frun("", "y")]));
+        assert_eq!((text.as_str(), spans), ("ok and x.y\n", vec![s("ok and x.y")]));
+    }
+
+    /// Step 2 ruling, tests 2 and 3: every ordered pair of bold, italic and
+    /// both with no space between, and every such triple. The two triples
+    /// the writer cannot parse (both between bold and italic, either order)
+    /// read plain; the other ten and all six pairs keep their markers and
+    /// the write-back has the formatting on exactly the intended letters.
+    #[test]
+    fn docx_format_pairs_and_triples_keep_markers_unless_unparseable() {
+        let dir = tempfile::tempdir().unwrap();
+        let rpr = |f: u8| match f {
+            FMT_BOLD => "<w:b/>",
+            FMT_ITALIC => "<w:i/>",
+            _ => "<w:b/><w:i/>",
+        };
+        let all = [FMT_BOLD, FMT_ITALIC, FMT_BOLD | FMT_ITALIC];
+        let mut seqs: Vec<Vec<u8>> = Vec::new();
+        for &x in &all {
+            for &y in &all {
+                if x != y {
+                    seqs.push(vec![x, y]);
+                    for &z in &all {
+                        if y != z {
+                            seqs.push(vec![x, y, z]);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seqs.len(), 18);
+        let both = FMT_BOLD | FMT_ITALIC;
+        let mut plain = 0;
+        for seq in &seqs {
+            let letters = ["a", "b", "c"];
+            let mut runs = vec![frun("", "go ")];
+            runs.extend(seq.iter().zip(letters).map(|(f, l)| frun(rpr(*f), l)));
+            runs.push(frun("", " end"));
+            let (text, spans) = read_write_spans(dir.path(), &fpara("", &runs));
+            let word: String = letters[..seq.len()].concat();
+            let unparseable = seq.as_slice() == [FMT_BOLD, both, FMT_ITALIC] || seq.as_slice() == [FMT_ITALIC, both, FMT_BOLD];
+            if unparseable {
+                plain += 1;
+                assert_eq!(text, format!("go {word} end\n"), "{seq:?}");
+                assert_eq!(spans, [vec![(format!("go {word} end"), 0u8)]], "{seq:?}");
+            } else {
+                assert!(text.contains('*'), "{seq:?}: {text}");
+                let mut want = vec![("go ".to_string(), 0u8)];
+                want.extend(seq.iter().zip(letters).map(|(f, l)| (l.to_string(), *f)));
+                want.push((" end".to_string(), 0));
+                assert_eq!(spans, [want], "{seq:?}: {text}");
+            }
+        }
+        assert_eq!(plain, 2);
+    }
+
+    /// The check is the writer's own parse: a marked line that would become
+    /// a heading, a list item or code on write falls back too.
+    #[test]
+    fn docx_format_line_that_parses_as_another_block_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = "<w:b/>";
+        for lead in ["# not a heading ", "- not an item ", "1. not a step ", "`tick` "] {
+            let (text, _) = read_write_spans(dir.path(), &fpara("", &[frun("", lead), frun(b, "bold")]));
+            assert_eq!(text, format!("{lead}bold\n"), "{lead}");
+        }
+        // A literal "*" elsewhere in the text does not stop the markers when
+        // the parse still matches.
+        let (text, _) = read_write_spans(dir.path(), &fpara("", &[frun("", "5 * 3 is "), frun(b, "fifteen")]));
+        assert_eq!(text, "5 * 3 is **fifteen**\n");
+    }
+
+    /// Known limit (ruling (q)), pinned as it is and as v0.46.7 already did:
+    /// a literal "*word*" in a document's text is not escaped on read, so
+    /// the writer turns it italic.
+    #[test]
+    fn docx_format_known_limit_literal_stars_turn_italic_on_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fmt_docx(dir.path(), &fpara("", &[frun("", "a literal *word* here")]));
+        let text = read_text(&p);
+        assert_eq!(text, "a literal *word* here\n");
+        let q = p.with_file_name("copy.docx");
+        write_markdown_as_docx(&q, &text).unwrap();
+        let s = |t: &str, f: u8| (t.to_string(), f);
+        assert_eq!(doc_format_spans(&q), [vec![s("a literal ", 0), s("word", FMT_ITALIC), s(" here", 0)]]);
     }
 
     #[cfg(target_pointer_width = "32")]
