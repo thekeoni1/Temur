@@ -20820,3 +20820,225 @@ HEAD` was logged at the start of every gate and eval run.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.9 ship record
+
+2026-12-15. **Fixes after v0.46.8, shipped at tag `v0.46.9`.** A PATCH
+release: when temur has saved an edited document beside the original
+and a later shell command changes that original, the command's result
+says so and names both files. temur reports it and does not restore
+the file. The range is `0e78b8f..ccc46e4`, 5 commits:
+
+- fix: `2c1a6a7` (bash reports a change to an original temur saved a
+  copy beside)
+- eval: `59bc732` (task 16 and 17 fixtures store `document.xml`
+  deflated)
+- text: `92d8067` (USAGE says bash reports a change to a saved-beside
+  original)
+- the docs (`e814500`) and the bump (`ccc46e4`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 11 files changed, 645 insertions and
+20 deletions; under `src/` and `tests/`, 3 files and 570 insertions.
+
+- **Product code change:** once a `write` or `spreadsheet` call saves
+  an edit beside a document, temur fingerprints the original for the
+  rest of the session (length, modification time and, up to 16 MiB,
+  a SHA-256). After each `bash` command that was spawned, whatever its
+  outcome, a changed or missing original gets a note at the end of the
+  result naming both files; a changed `.docx` or `.xlsx` up to 16 MiB
+  that no longer opens also gets the reason. A change made between
+  commands is taken silently before the next command. With no
+  saved-beside pair the bash result is byte-identical to before. No
+  prompt file changed. The asset sizes changed (below).
+- **Dependency:** `sha2 0.10` became a direct dependency (one
+  Cargo.toml line; Cargo.lock adds it to temur's own entry). It was
+  already in the tree through lopdf, and the crate set is unchanged.
+- **Eval fixtures:** the task 16 and 17 test documents now store their
+  XML compressed, as Word does, instead of stored.
+- **USAGE after the tag:** the tagged USAGE says "`<reason>` is the
+  first of these that applies", which is imprecise for the last two
+  reasons: between "a part of it cannot be read" and "a part of it
+  fails its checksum", the part that fails first in entry order
+  decides. `c33524a` (docs: USAGE says which reason a broken document
+  gets) fixes the sentence on main after the tag; the shipped binary
+  is unchanged.
+
+### The fix's measurement
+
+The measurement behind the fix is the orig-shell-p1 GPU run and the
+orig-shell-p0 analysis, not this release's CPU smoke eval.
+
+- **orig-shell-p0:** all 5 originals changed in 240 earlier runs were
+  `sed` or `perl` byte edits that left the file unreadable, and the
+  same commands change nothing on a compressed file.
+- **orig-shell-p1:** Qwen3.5-4B, task 17 with the compressed document,
+  nudge on, 40 runs per arm: originals changed 0/40, against 1/40 on
+  v0.46.8's code (that one, A39, still opened and still read the same);
+  the copy was right and kept its formatting 40/40 in both arms.
+
+**The pre-registered rule held as written, but its note clause held
+only because no B run changed the original.** The note fired 0 times
+in the 40 B runs, so the note is shown by the 15 unit tests in
+`2c1a6a7` only. The operator approved the ship with this disclosed.
+
+**The test documents changed** (stored -> compressed), so task 16 and
+17 numbers from before v0.46.9 are not comparable with these.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1916 s (31m56s). The tasks outside the nine all passed:
+resume-feedback (D22), memo-docx, summary-pdf, and pdf-section (T62,
+"quoted the section, no bash"). T59 find-needle printed `glob=none
+none` (informational). Tasks 14, 15, 16 and 17 were not in the
+default task list and did not run; a dry run of the task list at
+`ccc46e4` with `EVAL_ONLY=15`, `16` and `17` showed each task, as
+controls.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was the tools
+  test binary `tools-17623c595649eb9a`, built by the step 5 gate.
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256.
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`, and its summary names
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 31 of 32 samples.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.8 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,788,276 | 8.79 | 8,770,804 | +17,472 | 1,211,724 under |
+| x86_64 | 10,392,464 | 10.39 | 10,375,408 | +17,056 | 392,464 over |
+| aarch64 | 8,448,984 | 8.45 | 8,435,704 | +13,280 | 1,551,016 under |
+| armv7 | 8,141,808 | 8.14 | 8,125,536 | +16,272 | 1,858,192 under |
+
+The README gives exact sizes: 8,788,276 bytes on i686 and 10,392,464
+bytes on x86_64, equal to the gated assets. They were measured before
+the docs commit from a build with the bump applied in the working tree
+only, then reverted, so the version string matched what ships. The
+i686 asset is 211,724 bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0469/`. The test-result sums below
+strip ANSI codes, ESC ( B, the \x0e/\x0f bytes and CR. `git rev-parse
+HEAD` was logged at the start of every gate and eval run.
+
+- **Nothing on :8080:** every gate ran with nothing answering on
+  127.0.0.1:8080. Before and after each release.sh run: 0 listeners,
+  0 temur-llama containers, and `curl http://127.0.0.1:8080/health`
+  returned 000 (rc=7). During the runs the port was probed with each
+  memory sample: 52 and 28 samples in the gate and 15 and 8 in the
+  final run, all with 0 listeners.
+- **Memory rule:** each release.sh run and the size build started with
+  no cargo or rustc running and `CARGO_BUILD_JOBS=2`, with `free -m`
+  sampled every 30 s (stop below 512 MiB available). The lowest
+  sample in the gate was 6,643 MiB available, and 6,149 MB from the
+  15 s sampler beside it; in the final run 9,117 MiB and 8,954 MB; in
+  the eval 6,742 MiB. Swap used stayed between 138 and 150 MiB. The
+  rule never fired.
+- **serve.sh:** `git diff --stat 0e78b8f HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.9` exited 0 and changed the
+  pinning files: Cargo.toml, the temur entry in Cargo.lock, install.sh,
+  and 6 README pin lines. The size figures were updated in the docs
+  commit. Nothing was reverted.
+- **release.sh at `ccc46e4`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,638 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8788276 bytes, 211724
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD (release.sh does
+    not call them): `scripts/metadata_drift.sh` matched all 4
+    profiles, and `scripts/install_test.sh` passed 6/6 against file://
+    mirrors, with no server.
+- **Final release.sh at the tag:** exited 0 with the same counts (54
+  lines, 3,638 passed, 0 failed). Its `SHA256SUMS` is byte-identical
+  to the gate's (sha256 `251170a1...`). A container plan was logged
+  before it.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.9` points at `ccc46e4`, tag object
+  `8522c55211e379e6e8f16f2b4fb1d16ed9b79697`. The message is
+  `temur v0.46.9 - bash reports a change to a saved-beside original`.
+- **Push:** `git push origin main v0.46.9` moved main
+  `0e78b8f..ccc46e4` and added the tag. The remote carries 73 tags.
+- **CI:** run 49634113095 on `ccc46e4` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.9`, release id
+  483814628.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.9 section body (220 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG is dated 2026-12-15. The tag was made
+  2026-12-15T19:56:03Z and the release published 2026-12-15T20:07:55Z
+  (UTC), 14:56 and 15:07 local, the same day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.9`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `b4a1f169c11721aef7695c05b2502c7cd9045fdac37b4c9034694b2527eee9d1` |
+| x86_64-unknown-linux-musl | `5d7e74f711fe036d2bcb4751116fc70482f32e486dfe8b4806ed4add0969f9bd` |
+| aarch64-unknown-linux-musl | `5e5f92a34b795b4f9709ac333a0c60cc8c5127fed0e33e73b65eb3475dc0b862` |
+| armv7-unknown-linux-musleabihf | `64886342dfa57ee9871257761de8f51970171adcceb62f2f84ddc18f518bc02b` |
+| SHA256SUMS (428 bytes) | `251170a1e28b3b719c5dc0c14026138bac1bb1d15c8d70dd059b5527c86344a6` |
+
+### Corrections
+
+- **Implementation, STOP 1 report:** each wrong assumption is named:
+  1. The container rule was assumed to cover only the eval's own
+     podman runs. It covers any podman command: check.sh (inside
+     release.sh) and install_test.sh run containers, and no plan was
+     logged for them at step 5 (v0.46.8 had the same gap). A plan was
+     logged before the final release.sh.
+  2. The serve.sh re-check file was assumed to be self-describing; it
+     held no HEAD or command. It was rerun with both logged.
+  3. The draft gave the gate's swap as 138-139 MiB; every gate sample
+     read 138.
+  4. The log sha256 list missed files cited as evidence; it was
+     regenerated.
+  5. The USAGE reason-order sentence (above) was caught by the
+     independent check; planning ruled it fixed after the tag, not
+     amended under the bump.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The PASSes outside the /9 are one run each.
+- **One model, one task:** the fix was measured only on Qwen3.5-4B,
+  one task and one fixture. The fixture is built by the eval script's
+  generator, not by Word or LibreOffice.
+- **The note in use:** what a model does after seeing the note is not
+  measured; the note never fired in the GPU run.
+- **Large files:** an original over 16 MiB is compared by size and
+  modification time only, and is not checked for whether it opens.
+- **Between commands:** a change made between commands (for example in
+  Word) is not reported, by design.
+- **Rendering:** the written copies were not opened in Word or
+  LibreOffice in this ship.
+- **Container side effects:** in the orig-shell-p1 runs the model ran
+  installs inside the `--network none` test container (A 5 runs, B 2).
+  This release does not address that.
+- **Other formatting:** headings in a `.pdf` read are still not marked.
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with nothing on :8080.
+- **Assets:** no dogfood or soak of the published v0.46.9 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
