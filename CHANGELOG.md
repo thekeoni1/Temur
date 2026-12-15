@@ -2,6 +2,13 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.9 - 2026-12-15
+
+- When temur has saved an edited document beside the original and
+  a later shell command changes that original, the command's
+  result now says so and names both files. temur reports it and
+  does not restore the file.
+
 ## v0.46.8 - 2026-12-15
 
 - Word documents keep bold and italic. Reading one now shows bold

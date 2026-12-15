@@ -1725,6 +1725,24 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.8 (v0.46.9, 2026-12-15)
+
+- Done: bash reports a change to an original temur saved a copy
+  beside (`2c1a6a7`); the eval's task 16 and 17 test documents now
+  store their XML compressed, as Word does (`59bc732`). Analysis
+  (orig-shell-p0): all 5 originals changed in 240 earlier runs were
+  sed or perl byte edits that left the file unreadable, and the same
+  commands change nothing on a compressed file. GPU, Qwen3.5-4B, task
+  17 with the compressed document, nudge on, 40 runs each: originals
+  changed 0/40 against 1/40 on v0.46.8 (that one still opened and
+  still read the same); copy right and formatting kept 40/40 in both
+  (orig-shell-p1 report).
+- Known limit: the note never fired in the GPU run (no run changed
+  the original), so it is shown by unit tests only; what a model does
+  after seeing it is not measured; a file over 16 MiB is compared by
+  size and time only.
+- Not done: headings in a .pdf read. Measured first.
+
 ### Fixes after v0.46.7 (v0.46.8, 2026-12-15)
 
 - Done: the .docx reader marks bold and italic runs with Markdown
