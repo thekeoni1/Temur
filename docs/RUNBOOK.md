@@ -20598,3 +20598,225 @@ HEAD` was logged at the start of every gate and eval run.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.8 ship record
+
+2026-12-15. **Fixes after v0.46.7, shipped at tag `v0.46.8`.** A PATCH
+release: Word documents keep bold and italic. Reading a `.docx` shows
+bold and italic text as Markdown, so a copy written from it keeps the
+formatting. The range is `5f0009c..2cf844e`, 5 commits:
+
+- fix: `28668ef` (the `.docx` reader marks bold and italic runs with
+  Markdown)
+- eval: `67b4722` (task 17, document-format, with FORMAT-KEPT from the
+  copy's XML)
+- text: `da77863` (USAGE says a `.docx` read keeps bold and italic)
+- the docs (`b118b03`) and the bump (`2cf844e`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 11 files changed, 1,108 insertions and
+23 deletions; under `src/` and `tests/`, 3 files, 750 insertions and 8
+deletions.
+
+- **Product code change:** in `src/tools/office.rs`, a `.docx` read
+  marks bold runs `**bold**`, italic runs `*italic*` and runs that are
+  both `***both***`, in body paragraphs and list items; headings, code
+  paragraphs and table cells get no markers. A run is bold or italic
+  from its own `w:rPr` (`w:b`, `w:i`; off for `w:val` 0, false or off)
+  or from its character style's `basedOn` chain; `w:bCs` / `w:iCs`
+  alone do not count. Whitespace at a span's edge goes outside the
+  markers. A marked paragraph keeps its markers only when the writer's
+  own Markdown parser reads the line back with the same text and spans;
+  otherwise it reads plain, as before. A document without a formatted
+  body run reads byte for byte as in v0.46.7. The writer is unchanged.
+  No prompt file changed. The asset sizes changed (below).
+- **No dependency change:** Cargo.lock changed only temur's own
+  version.
+
+### The fix's measurement
+
+The measurement behind the fix is the GPU run in the docx-format-p1
+report, not this release's CPU smoke eval. Qwen3.5-4B, task 17 (change
+one word in a `.docx` with bold, italic and bold-italic spans), nudge
+on, 40 runs per arm: formatting kept in the copy 39/40, against 0/40
+on v0.46.7's code; the copy was right 39/40 against 40/40 (one run
+deleted its own copy); originals changed 2/40 in both arms.
+
+**The pre-registered rule was NOT met.** It required originals changed
+0. With the fix, the original changed in 2 of 40 runs (B26, B28), the
+same count as v0.46.7 (A9, A29). In all four the model ran `sed` or
+`perl` on the original's bytes after the copy was written and the
+unattended nudge fired; none went through temur's docx writer. The
+operator approved the ship with this miss disclosed.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1752 s (29m12s). Of the tasks outside the nine, memo-docx
+and summary-pdf passed, and two failed:
+
+- resume-feedback (D22): "read the pdf but never cited it". D22 also
+  failed in v0.46.6's first eval and passed in v0.46.6's re-dated run
+  and in v0.46.7.
+- pdf-section (T62): "never quoted the section and ran bash 16 times".
+  T62 also failed in v0.46.6's re-dated run and in v0.46.7. In this
+  run the model tried `pip install pypdf`, `apt-get install -y
+  poppler-utils` and `apt-get install -y -qq strings` inside the
+  `--network none` container; the transcript does not show whether
+  any of them succeeded.
+
+Both are PDF tasks, and this release changes only the `.docx` read
+path. Planning ruled both model variance. T59 find-needle printed
+`glob=none none` (informational). Tasks 14, 15, 16 and 17 were not in
+the default task list and did not run; a dry run of the task list at
+`2cf844e` with `EVAL_ONLY=15`, `16` and `17` showed each task, as
+controls.
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was the tools
+  test binary `tools-565eae864d317830`, built by the step 5 gate.
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256.
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`, and its summary names
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 29 of 30 samples.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.7 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,770,804 | 8.77 | 8,752,436 | +18,368 | 1,229,196 under |
+| x86_64 | 10,375,408 | 10.38 | 10,357,456 | +17,952 | 375,408 over |
+| aarch64 | 8,435,704 | 8.44 | 8,418,968 | +16,736 | 1,564,296 under |
+| armv7 | 8,125,536 | 8.13 | 8,108,192 | +17,344 | 1,874,464 under |
+
+The README gives exact sizes: 8,770,804 bytes on i686 and 10,375,408
+bytes on x86_64, equal to the gated assets. They were measured before
+the docs commit from a build with the bump applied in the working tree
+only, then reverted, so the version string matched what ships. The
+i686 asset is 229,196 bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v0468/`. The test-result sums below
+strip ANSI codes, ESC ( B, the \x0e/\x0f bytes and CR. `git rev-parse
+HEAD` was logged at the start of every gate and eval run.
+
+- **Nothing on :8080:** every gate ran with nothing answering on
+  127.0.0.1:8080. Before and after each release.sh run: 0 listeners,
+  0 temur-llama containers, and `curl http://127.0.0.1:8080/health`
+  returned 000 (rc=7). During the runs the port was probed with each
+  memory sample: 53 and 28 samples in the gate and 15 and 8 in the
+  final run, all with 0 listeners.
+- **Memory rule:** each release.sh run and the size build started with
+  no cargo or rustc running and `CARGO_BUILD_JOBS=2`, with `free -m`
+  sampled every 30 s (stop below 512 MiB available). The lowest
+  sample in the gate was 6,941 MiB available, and 6,563 MB from the
+  15 s sampler beside it; in the final run 9,136 MiB and 8,973 MB.
+  Swap used stayed between 135 and 136 MiB. The rule never fired.
+- **serve.sh:** `git diff --stat 5f0009c HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.8` changed the pinning files:
+  Cargo.toml, the temur entry in Cargo.lock, install.sh, and 6 README
+  pin lines. The size figures were updated in the docs commit.
+  Nothing was reverted. Its exit code was not logged (correction 1).
+- **release.sh at `2cf844e`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,593 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8770804 bytes, 229196
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD (release.sh does
+    not call them): `scripts/metadata_drift.sh` matched all 4
+    profiles, and `scripts/install_test.sh` passed 6/6 against file://
+    mirrors, with no server.
+- **Final release.sh at the tag:** exited 0 with the same counts (54
+  lines, 3,593 passed, 0 failed). Its `SHA256SUMS` is byte-identical
+  to the gate's (sha256 `585da695...`).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.8` points at `2cf844e`, tag object
+  `50fb915b1aa675c0a7050dea7f6d9bb29d4f7da1`. The message is
+  `temur v0.46.8 - Word documents keep bold and italic`.
+- **Push:** `git push origin main v0.46.8` moved main
+  `5f0009c..2cf844e` and added the tag. The remote carries 72 tags.
+- **CI:** run 49550244081 on `2cf844e` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.8`, release id
+  483274837.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.8 section body (204 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG is dated 2026-12-15. The tag was made
+  2026-12-15T13:19:27Z and the release published 2026-12-15T13:30:16Z
+  (UTC), 08:19 and 08:30 local, the same day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.8`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `8e21480ddd372641efd97563277e88f1eed88755ffc41ff05e138f9ce438e761` |
+| x86_64-unknown-linux-musl | `56730aae4601a4579799b3fc58226c9dbd5103c222c66cf024651375c007ef26` |
+| aarch64-unknown-linux-musl | `9cc2b4ecaebdccadd1e45b50cd7c8de85f471a4a26b2e73828fe58df725912aa` |
+| armv7-unknown-linux-musleabihf | `c6aa983c221c95e42b2fe8c5dc93a54cd2fb17d2571b2607ab802b41cd04f63e` |
+| SHA256SUMS (428 bytes) | `585da6953bde8f1df486c92d06a48e11870e190c00142336297787e599b5e49b` |
+
+### Corrections
+
+- **Implementation, STOP 1 report:** each wrong assumption is named:
+  1. `tee` was assumed to leave the bump script's exit status visible;
+     it does not, and no exit code was logged. The bump's output and
+     the committed diff are the evidence. Future ships log it.
+  2. A task-list script written with `sed > file` was assumed to be
+     executable; the first run failed "Permission denied" and ran
+     nothing, and that failure is in no log.
+  3. The step 2 grep list was assumed to be fully logged; only the
+     first two greps were. The rest were rerun read-only and logged.
+  4. The independent check caught draft wording errors (a line
+     number, the order of the T62 calls, and two uncited sources);
+     they were fixed before the report went to planning.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The PASSes outside the /9 are one run each, and
+  D22 and T62 failed.
+- **One model, one task:** the fix was measured only on Qwen3.5-4B,
+  one task and one fixture. The fixture was built by a generator in the
+  eval script with its `document.xml` stored uncompressed, not by Word
+  or LibreOffice.
+- **Other writers:** character styles, `w:val="0"` and the parse-back
+  fallback were tested only by unit tests.
+- **Known limits:** a paragraph whose formatting cannot be written as
+  Markdown that parses back to the same spans reads plain (for example
+  punctuation just inside a closing marker with a letter after it); a
+  literal `*word*` in a document's text turns italic on write, as in
+  v0.46.7.
+- **Rendering:** the written copies were not opened in Word or
+  LibreOffice in this ship.
+- **Shell edits of the original:** the agent's own `sed` or `perl` can
+  still rewrite an original document's bytes after the copy is
+  written. Whether a compressed original, as Word writes it, would
+  resist the same shell edits was not measured.
+- **Container side effects:** in the docx-format-p1 runs the model ran
+  installs inside the `--network none` test container (A 5 runs, B 4).
+  This fix does not address that.
+- **Other formatting:** headings in a `.pdf` read are still not marked.
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with nothing on :8080.
+- **Assets:** no dogfood or soak of the published v0.46.8 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
