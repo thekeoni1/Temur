@@ -1698,7 +1698,7 @@ cannot read one.
 |---|---|
 | `.pdf` | the text layer, page by page |
 | `.xlsx` `.xlsm` `.xls` `.ods` | one block per sheet, `== Sheet: <name> ==` then rows as CSV lines |
-| `.docx` | paragraphs as lines, a heading paragraph starting with Markdown `#` marks, one per level up to six (Title and Heading 1 get one), a paragraph in a Word list starting with `- ` or `N. ` and indented under its parent item, with a blank line around each run of list items, tables as tab-separated rows |
+| `.docx` | paragraphs as lines, a heading paragraph starting with Markdown `#` marks, one per level up to six (Title and Heading 1 get one), a paragraph in a Word list starting with `- ` or `N. ` and indented under its parent item, with a blank line around each run of list items, tables as tab-separated rows; in a body paragraph or list item, bold and italic runs as Markdown `**bold**`, `*italic*` and `***both***`, and a paragraph whose formatting cannot be written as Markdown that parses back to the same spans comes back plain |
 
 Spreadsheet cells come back as their CACHED VALUES: a cell holding
 `=SUM(B2:B8)` reads as `47`, what a person looking at the sheet sees.
