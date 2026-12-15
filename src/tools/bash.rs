@@ -748,6 +748,46 @@ impl Tool for BashTool {
     }
 
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
+        // orig-shell-p1: after any command that was spawned, whatever its
+        // outcome (exit, timeout, interrupt, a wait error), say whether an
+        // original temur saved a copy beside has changed. Nothing is checked
+        // when nothing ran (refusal, denial, bad input, spawn failure): no
+        // command, no change. With no pair recorded the result is exactly
+        // what it was before this check existed.
+        let mut spawned = false;
+        let result = self.run(input, ctx, &mut spawned);
+        if !spawned {
+            return result;
+        }
+        let notes = ctx.check_originals();
+        if notes.is_empty() {
+            return result;
+        }
+        let append = |text: &mut String| {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push('\n');
+            text.push_str(&notes.join("\n"));
+        };
+        match result {
+            Ok(mut out) => {
+                append(&mut out.output);
+                Ok(out)
+            }
+            Err(ToolError::Failed(mut text)) => {
+                append(&mut text);
+                Err(ToolError::Failed(text))
+            }
+            Err(other) => Err(other),
+        }
+    }
+}
+
+impl BashTool {
+    /// The command itself; [`BashTool::execute`] adds the orig-shell-p1
+    /// check. `spawned` is set once the shell has started.
+    fn run(&self, input: Value, ctx: &mut ToolCtx, spawned: &mut bool) -> Result<ToolOutput, ToolError> {
         let p: Params = parse_input(input)?;
         // U2 (v043, F phase 2026-11-28): a timeout of 0 means "not given".
         // Llama-3.1-8B sent "timeout": 0 and every such command was killed
@@ -840,11 +880,16 @@ impl Tool for BashTool {
                     .map_err(|e| ToolError::failed(format!("key sandbox setup failed: {e}")))?;
             }
         }
+        // orig-shell-p1: an original changed outside bash since the last
+        // look is taken as it now is, so only this command's changes are
+        // reported after it.
+        ctx.refresh_originals_before_spawn();
         // T60 P2b: the nudge below compares file mtimes against this.
         let started = std::time::SystemTime::now();
         let mut child = cmd
             .spawn()
             .map_err(|e| ToolError::failed(format!("failed to spawn shell: {e}")))?;
+        *spawned = true;
 
         // Drain pipes on threads so a chatty child can't deadlock the wait.
         // v046 K: each to EOF, keeping a bounded head and tail.

@@ -6484,3 +6484,288 @@ fn a_saved_beside_write_is_recorded_on_the_context() {
     fresh.clear_saved_beside();
     assert!(fresh.saved_beside().is_empty());
 }
+
+// --- orig-shell-p1: bash reports a change to an original saved beside ----
+
+/// A .docx whose parts are STORED, as the task 16 and 17 eval fixtures were
+/// before orig-shell-p1, so a byte-level sed can reach the text.
+fn stored_docx(path: &std::path::Path, text: &str) {
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let parts = [
+        ("[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>".to_string()),
+        ("_rels/.rels", "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>".to_string()),
+        ("word/document.xml", format!(
+            "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"
+        )),
+        ("word/styles.xml", "<?xml version=\"1.0\"?><w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>".to_string()),
+    ];
+    for (name, body) in parts {
+        z.start_file(name, opts).unwrap();
+        std::io::Write::write_all(&mut z, body.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+/// read, then write over an original temur did not make: the write saves
+/// beside it. Returns (original, new) as the context recorded them.
+fn saved_beside_pair(reg: &Registry, ctx: &mut ToolCtx, dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let doc = dir.join("policy.docx");
+    stored_docx(&doc, "The front desk opens on Tuesday at 08:00.");
+    let fp = doc.to_str().unwrap();
+    run(reg, ctx, "read", json!({"filePath": fp})).unwrap();
+    run(reg, ctx, "write", json!({"filePath": fp, "content": "The front desk opens on Thursday at 08:00.\n"})).unwrap();
+    let pair = ctx.saved_beside().last().cloned().expect("the write saved beside");
+    assert_eq!(pair.1, dir.join("policy.edited.docx"));
+    pair
+}
+
+fn changed_note(pair: &(std::path::PathBuf, std::path::PathBuf)) -> String {
+    format!(
+        "Note: {} changed while this command ran. temur had left it as it was and saved your edit as {}.",
+        pair.0.display(),
+        pair.1.display()
+    )
+}
+
+fn bash(reg: &Registry, ctx: &mut ToolCtx, dir: &std::path::Path, command: &str) -> String {
+    run(reg, ctx, "bash", json!({"command": command, "workdir": dir.to_str().unwrap()})).unwrap().output
+}
+
+/// p0's change: a sed that lengthens the stored text by a byte. The note
+/// names both paths, and the archive no longer reads, as temur's own read
+/// then fails too.
+#[test]
+fn bash_changing_the_original_names_both_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "sed -i 's/Tuesday/Thursday/' policy.docx");
+    assert_eq!(
+        out,
+        format!(
+            "(no output)\n\n{} It no longer opens as a .docx file: a part of it cannot be read.",
+            changed_note(&pair)
+        )
+    );
+}
+
+/// A same-length change keeps every offset, so the part's CRC is what fails.
+#[test]
+fn bash_same_length_change_fails_the_checksum() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "sed -i 's/Tuesday/Fridayy/' policy.docx");
+    assert_eq!(
+        out,
+        format!(
+            "(no output)\n\n{} It no longer opens as a .docx file: a part of it fails its checksum.",
+            changed_note(&pair)
+        )
+    );
+}
+
+#[test]
+fn bash_deleting_the_original_says_it_no_longer_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "rm policy.docx");
+    assert_eq!(
+        out,
+        format!(
+            "(no output)\n\nNote: {} no longer exists after this command. temur had left it as it was and saved your edit as {}.",
+            pair.0.display(),
+            pair.1.display()
+        )
+    );
+}
+
+/// The copy renamed over the original: different bytes, a document that
+/// opens (temur wrote it), so the plain changed note and no clause.
+#[test]
+fn bash_renaming_the_copy_over_the_original_is_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "mv policy.edited.docx policy.docx");
+    assert_eq!(out, format!("(no output)\n\n{}", changed_note(&pair)));
+}
+
+#[test]
+fn bash_reading_the_original_gives_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "cat policy.docx > /dev/null; od -c policy.docx | head -n 1 > /dev/null; echo read");
+    assert_eq!(out, "read\n");
+    // Armed: the check is live, and a real change right after is reported.
+    let out = bash(&reg, &mut ctx, dir.path(), "mv policy.edited.docx policy.docx");
+    assert_eq!(out, format!("(no output)\n\n{}", changed_note(&pair)));
+}
+
+/// touch moves only the modification time: same bytes, so no note, and the
+/// stamp takes the new time, so a later real change is still reported once.
+#[test]
+fn bash_touch_alone_gives_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "touch -d '2001-01-01 00:00:00' policy.docx && echo touched");
+    assert_eq!(out, "touched\n");
+    let out = bash(&reg, &mut ctx, dir.path(), "mv policy.edited.docx policy.docx");
+    assert_eq!(out, format!("(no output)\n\n{}", changed_note(&pair)));
+}
+
+#[test]
+fn bash_reports_a_change_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "mv policy.edited.docx policy.docx");
+    assert_eq!(out, format!("(no output)\n\n{}", changed_note(&pair)));
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo again"), "again\n");
+}
+
+/// Q2: a change made outside bash between two calls (simulated with
+/// std::fs, not bash) is taken as the new state before the next command
+/// runs, so that command's result has no note.
+#[test]
+fn an_outside_change_between_bash_calls_gives_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo one"), "one\n");
+    std::fs::write(&pair.0, b"saved from Word, and a different length entirely").unwrap();
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo two"), "two\n");
+    // Armed: a change this command makes after the outside one is reported.
+    let out = bash(&reg, &mut ctx, dir.path(), "mv policy.edited.docx policy.docx");
+    assert_eq!(out, format!("(no output)\n\n{}", changed_note(&pair)));
+}
+
+/// The fingerprints are session-long: a change in a later turn (the
+/// per-turn pair list cleared, as the session does at each turn start) is
+/// still reported.
+#[test]
+fn a_change_in_a_later_turn_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    ctx.clear_saved_beside();
+    assert!(ctx.saved_beside().is_empty());
+    let out = bash(&reg, &mut ctx, dir.path(), "mv policy.edited.docx policy.docx");
+    assert_eq!(out, format!("(no output)\n\n{}", changed_note(&pair)));
+}
+
+/// The note goes last, so the registry's head-and-tail cut keeps it even at
+/// the smallest cap (4,000 chars, 2,000 kept from the end).
+#[test]
+fn the_note_survives_the_output_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = Registry::standard();
+    reg.set_context_window(Some(1)); // clamps to the 4,000-char floor
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "head -c 100000 /dev/zero | tr '\\0' x; mv policy.edited.docx policy.docx");
+    assert!(out.contains("(output truncated"), "the cut happened: {}", &out[..200.min(out.len())]);
+    assert!(out.ends_with(&format!("\n\n{}", changed_note(&pair))), "note kept at the end: {out:?}");
+}
+
+/// The timeout path (an Ok result) carries the note after its marker.
+#[test]
+fn the_note_is_added_on_a_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = run(&reg, &mut ctx, "bash", json!({
+        "command": "mv policy.edited.docx policy.docx; sleep 5",
+        "workdir": dir.path().to_str().unwrap(),
+        "timeout": 500
+    })).unwrap().output;
+    assert_eq!(out, format!("(command timed out after 500 ms)\n\n{}", changed_note(&pair)));
+}
+
+/// The interrupt path (an error result) carries the note too.
+#[test]
+fn the_note_is_added_on_an_interrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let token = ctx.cancel.clone();
+    let setter = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        token.set();
+    });
+    let err = run(&reg, &mut ctx, "bash", json!({
+        "command": "mv policy.edited.docx policy.docx; sleep 30",
+        "workdir": dir.path().to_str().unwrap()
+    })).unwrap_err();
+    setter.join().unwrap();
+    match err {
+        ToolError::Failed(text) => assert_eq!(text, format!("(interrupted by user)\n\n{}", changed_note(&pair))),
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_original_that_is_no_longer_a_zip_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let out = bash(&reg, &mut ctx, dir.path(), "printf 'plain text now' > policy.docx");
+    // T60's misnamed-document nudge fires on this command as well, before
+    // the note; the note is last.
+    assert!(out.starts_with(&format!("{} is not a Word document", pair.0.display())), "{out:?}");
+    assert!(
+        out.ends_with(&format!("\n\n{} It no longer opens as a .docx file: it is not a zip archive.", changed_note(&pair))),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn an_original_without_its_main_part_names_the_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let pair = saved_beside_pair(&reg, &mut ctx, dir.path());
+    let other = dir.path().join("other.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&other).unwrap());
+    z.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut z, b"not a document").unwrap();
+    z.finish().unwrap();
+    let out = bash(&reg, &mut ctx, dir.path(), "cp other.zip policy.docx");
+    assert_eq!(
+        out,
+        format!("(no output)\n\n{} It no longer opens as a .docx file: it has no word/document.xml part.", changed_note(&pair))
+    );
+}
+
+/// No save-beside pair in the session: bash results are exactly what they
+/// were before this check existed (the STOP rule's case). The expected
+/// strings are 0e78b8f's output for the same commands.
+#[test]
+fn bash_without_a_saved_beside_pair_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    std::fs::write(dir.path().join("a.txt"), "Tuesday\n").unwrap();
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "sed -i 's/Tuesday/Thursday/' a.txt"), "(no output)");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "cat a.txt"), "Thursday\n");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "rm a.txt; exit 3"), "(exit code 3)");
+    let out = run(&reg, &mut ctx, "bash", json!({"command": "sleep 5", "workdir": dir.path().to_str().unwrap(), "timeout": 300})).unwrap().output;
+    assert_eq!(out, "(command timed out after 300 ms)");
+}

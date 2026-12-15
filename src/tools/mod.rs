@@ -331,6 +331,14 @@ pub struct ToolCtx {
     /// the start of every turn ([`ToolCtx::clear_saved_beside`]); the
     /// unattended nudge names each pair.
     saved_beside: Vec<(PathBuf, PathBuf)>,
+    /// orig-shell-p1: per canonical original of a save-beside pair, what
+    /// that original was when temur last looked at it
+    /// ([`ToolCtx::record_saved_beside`], [`ToolCtx::check_originals`]).
+    /// Session-long, unlike `saved_beside`: the fact it guards ("temur left
+    /// this file as it was and saved the edit beside it") stays true across
+    /// turns, compactions and /clear, and orig-shell-p0 showed a model that
+    /// lost the nudge to compaction still going back to the original.
+    original_stamps: std::collections::HashMap<PathBuf, OriginalStamp>,
 }
 
 impl ToolCtx {
@@ -355,6 +363,7 @@ impl ToolCtx {
             pending_shown: Vec::new(),
             deferring_shown: false,
             saved_beside: Vec::new(),
+            original_stamps: std::collections::HashMap::new(),
         }
     }
     /// nudge-copy-p1: a document write left `original` as it was and saved
@@ -366,6 +375,76 @@ impl ToolCtx {
         if !self.saved_beside.contains(&pair) {
             self.saved_beside.push(pair);
         }
+        // orig-shell-p1: the write has gone to `new`, so `original` is still
+        // exactly what was on disk; that is the state later bash calls are
+        // compared against. A repeat record takes a fresh fingerprint, since
+        // temur has just left the file as it is again.
+        let canon = std::fs::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
+        let state = fingerprint(&canon);
+        self.original_stamps.insert(
+            canon,
+            OriginalStamp { original: original.to_path_buf(), new: new.to_path_buf(), state },
+        );
+    }
+
+    /// orig-shell-p1: called by bash just before it spawns a command. A
+    /// stamped original whose length or modification time no longer match
+    /// was changed outside bash (the user in Word between turns, say), so it
+    /// is fingerprinted again without a word; only what changes while the
+    /// command runs is reported. Stat only, unless something moved. With no
+    /// pair recorded this does nothing at all.
+    pub(crate) fn refresh_originals_before_spawn(&mut self) {
+        for (canon, stamp) in self.original_stamps.iter_mut() {
+            let now = match std::fs::metadata(canon) {
+                Ok(m) => Some((m.len(), m.modified().ok())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => continue,
+            };
+            let same = match (&stamp.state, now) {
+                (OriginalState::Missing, None) => true,
+                (OriginalState::Present(f), Some((len, mtime))) => f.len == len && f.mtime == mtime,
+                _ => false,
+            };
+            if !same {
+                stamp.state = fingerprint(canon);
+            }
+        }
+    }
+
+    /// orig-shell-p1: called by bash after a command it spawned has ended,
+    /// whatever the outcome. One note per stamped original that changed or
+    /// went missing since the last look, in path order; the stamp then takes
+    /// the new state, so the same change is reported once. A file whose bytes
+    /// are unchanged (only its modification time moved, as `touch` does)
+    /// gets no note. With no pair recorded this returns nothing and touches
+    /// no file.
+    pub(crate) fn check_originals(&mut self) -> Vec<String> {
+        let mut keys: Vec<PathBuf> = self.original_stamps.keys().cloned().collect();
+        keys.sort();
+        let mut notes = Vec::new();
+        for canon in keys {
+            let Some(stamp) = self.original_stamps.get_mut(&canon) else {
+                continue;
+            };
+            let now = fingerprint(&canon);
+            let note = match (&stamp.state, &now) {
+                (_, OriginalState::Unreadable) => None,
+                (OriginalState::Missing, OriginalState::Missing) => None,
+                (_, OriginalState::Missing) => Some(original_note(stamp, "no longer exists after this command", None)),
+                (OriginalState::Present(before), OriginalState::Present(after)) if before.same_bytes(after) => None,
+                (_, OriginalState::Present(_)) => {
+                    let problem = document_open_problem(&canon);
+                    Some(original_note(stamp, "changed while this command ran", problem))
+                }
+            };
+            if !matches!(now, OriginalState::Unreadable) {
+                stamp.state = now;
+            }
+            if let Some(n) = note {
+                notes.push(n);
+            }
+        }
+        notes
     }
     /// nudge-copy-p1: the save-beside pairs recorded since the last
     /// [`ToolCtx::clear_saved_beside`], oldest first.
@@ -1109,6 +1188,167 @@ pub struct ReadKey {
 struct DocumentStamp {
     len: u64,
     mtime: Option<std::time::SystemTime>,
+}
+
+/// orig-shell-p1: above this an original is compared by length and
+/// modification time only. Measured on the i686 musl build: about 430 MiB/s,
+/// so 16 MiB costs about 37 ms per original per bash call (DESIGN.txt 1e).
+const ORIGINAL_HASH_CAP: u64 = 16 * 1024 * 1024;
+
+/// orig-shell-p1: one original of a save-beside pair, as last seen.
+#[derive(Debug, Clone)]
+struct OriginalStamp {
+    /// The original as the write named it, for the note.
+    original: PathBuf,
+    /// Where temur saved the edit instead.
+    new: PathBuf,
+    state: OriginalState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OriginalState {
+    Present(Fingerprint),
+    Missing,
+    /// Could not be looked at (permission, read error): no note, and the
+    /// last good state is kept so the next call tries again.
+    Unreadable,
+}
+
+/// Length and modification time always; the SHA-256 of the bytes when the
+/// file is at most [`ORIGINAL_HASH_CAP`]. u64 lengths: 32-bit target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fingerprint {
+    len: u64,
+    mtime: Option<std::time::SystemTime>,
+    sha256: Option<[u8; 32]>,
+}
+
+impl Fingerprint {
+    /// Whether the bytes are the same. With both hashes, the hashes decide,
+    /// so a file whose modification time alone moved counts as unchanged.
+    /// Over the cap there is no hash, and length plus modification time
+    /// decide.
+    fn same_bytes(&self, other: &Fingerprint) -> bool {
+        match (&self.sha256, &other.sha256) {
+            (Some(a), Some(b)) => self.len == other.len && a == b,
+            _ => self.len == other.len && self.mtime == other.mtime,
+        }
+    }
+}
+
+/// Stat, then stream the file through SHA-256 in 64 KiB pieces when it is
+/// under the cap; never read whole into memory.
+fn fingerprint(path: &std::path::Path) -> OriginalState {
+    use sha2::Digest;
+    use std::io::Read;
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OriginalState::Missing,
+        Err(_) => return OriginalState::Unreadable,
+    };
+    let len = meta.len();
+    let mtime = meta.modified().ok();
+    let sha256 = if len <= ORIGINAL_HASH_CAP {
+        let mut f = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OriginalState::Missing,
+            Err(_) => return OriginalState::Unreadable,
+        };
+        let mut h = sha2::Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => h.update(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return OriginalState::Unreadable,
+            }
+        }
+        Some(h.finalize().into())
+    } else {
+        None
+    };
+    OriginalState::Present(Fingerprint { len, mtime, sha256 })
+}
+
+fn original_note(stamp: &OriginalStamp, what: &str, problem: Option<String>) -> String {
+    let mut note = format!(
+        "Note: {} {what}. temur had left it as it was and saved your edit as {}.",
+        stamp.original.display(),
+        stamp.new.display()
+    );
+    if let Some(p) = problem {
+        note.push(' ');
+        note.push_str(&p);
+    }
+    note
+}
+
+/// orig-shell-p1 (Q3): for a changed .docx or .xlsx at most
+/// [`ORIGINAL_HASH_CAP`] long, whether it still opens. Checked in this
+/// order, and the first failure is the one named: the archive opens; its
+/// main part is listed; then each part, in entry order, reads to its end
+/// (the zip crate checks the part's CRC as it does). `None` when it opens,
+/// for any other kind of file, and over the cap.
+fn document_open_problem(path: &std::path::Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let main = match ext.as_str() {
+        "docx" => "word/document.xml",
+        "xlsx" => "xl/workbook.xml",
+        _ => return None,
+    };
+    if std::fs::metadata(path).ok()?.len() > ORIGINAL_HASH_CAP {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let reason = document_open_reason(file, main)?;
+    Some(format!("It no longer opens as a .{ext} file: {reason}."))
+}
+
+fn document_open_reason(file: std::fs::File, main: &str) -> Option<String> {
+    let mut archive = match zip::ZipArchive::new(file) {
+        Ok(a) => a,
+        Err(_) => return Some("it is not a zip archive".to_string()),
+    };
+    if !archive.file_names().any(|n| n == main) {
+        return Some(format!("it has no {main} part"));
+    }
+    for i in 0..archive.len() {
+        let read = archive
+            .by_index(i)
+            .map_err(PartError::Zip)
+            .and_then(|mut part| std::io::copy(&mut part, &mut std::io::sink()).map_err(PartError::Io));
+        if let Err(e) = read {
+            return Some(part_error_reason(&e));
+        }
+    }
+    None
+}
+
+enum PartError {
+    Zip(zip::result::ZipError),
+    Io(std::io::Error),
+}
+
+/// The zip crate's CRC failure is an `InvalidData` I/O error whose text is
+/// "Invalid checksum" (zip 8.6.0, crc32.rs), raised when a part is read to
+/// its end. Anything else on a part (a bad local header, an unsupported
+/// method, a short read) is a format error. orig-shell-p1: a sed or perl
+/// substitution that changes the length of a stored part shifts every offset
+/// after it, and the crate reports "Invalid local file header", not a
+/// checksum failure (step2-zipprobe.log); a same-length change keeps the
+/// offsets and fails the CRC.
+fn part_error_reason(e: &PartError) -> String {
+    let checksum = match e {
+        PartError::Io(io) => io.to_string().contains("Invalid checksum"),
+        PartError::Zip(zip::result::ZipError::Io(io)) => io.to_string().contains("Invalid checksum"),
+        PartError::Zip(_) => false,
+    };
+    if checksum {
+        "a part of it fails its checksum".to_string()
+    } else {
+        "a part of it cannot be read".to_string()
+    }
 }
 
 /// F28: lines `first..=last` (1-based, inclusive) that a read showed.
