@@ -220,7 +220,7 @@ T15_DOCX="${T15_DOCX:-}"
 T15_DOCX_SHA256="${T15_DOCX_SHA256:-}"
 # --- task 16 (document-list) -------------------------------------------------
 # Task 15 with Word lists. temur's writer before docx-lists-p1 cannot make a
-# Word list, so the fixture is written by the python below (zipfile, stored,
+# Word list, so the fixture is written by the python below (zipfile, deflated,
 # a fixed date_time, so the bytes are the same every time). The same
 # GENERATE / DOCX / DOCX_SHA256 pattern as task 15. Its read-back is scored
 # through a FIXED grader binary, T16_READBACK_BIN: the v0.46.6 tools test
@@ -234,7 +234,7 @@ T16_DOCX_SHA256="${T16_DOCX_SHA256:-}"
 T16_READBACK_BIN="${T16_READBACK_BIN:-}"
 # --- task 17 (document-format) -----------------------------------------------
 # Task 16's shape on a document with bold and italic text (docx-format-p1).
-# The fixture is written by the python in the task 17 grader block (stored,
+# The fixture is written by the python in the task 17 grader block (deflated,
 # fixed date_time), with the same GENERATE / DOCX / DOCX_SHA256 pattern. Its
 # read-back is scored through a FIXED grader binary, T17_READBACK_BIN: the
 # v0.46.7 (0ec9509) tools test binary, whose reader does not mark bold or
@@ -1186,8 +1186,10 @@ t15_classify() {
 # code (with read_back, sha and the task 15 block, whose session logic it
 # reuses) and run it on hand-built sessions.
 
-# The fixture's generator. argv: the .docx to write. Stored (no deflate), so
-# the bytes do not depend on the zlib build; every entry dated 1980-01-01.
+# The fixture's generator. argv: the .docx to write. Deflated, as Word writes
+# it (orig-shell-p1: a stored part let a byte-level sed reach the text). The
+# bytes may depend on the zlib build, so ONE arm generates and the others get
+# its sha; every entry dated 1980-01-01.
 # Content: a Heading1, a paragraph, four bullets (the second at level 1), a
 # paragraph, three numbered steps, a paragraph. Direct numPr on every item;
 # numId 1 is the bullet list, numId 2 the decimal one.
@@ -1256,12 +1258,12 @@ parts = [
     ("word/styles.xml", styles),
     ("word/numbering.xml", numbering),
 ]
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     for name, text in parts:
         info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
         info.create_system = 3
         info.external_attr = 0o100644 << 16
-        z.writestr(info, text.encode("utf-8"))
+        z.writestr(info, text.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
 '
 
 # t16_back <file>: read_back through the FIXED grader binary, with read's
@@ -1448,8 +1450,10 @@ t16_classify() {
 # code (with read_back, sha and the task 15 block, whose session logic it
 # reuses) and run it on hand-built sessions.
 
-# The fixture's generator. argv: the .docx to write. Stored (no deflate), so
-# the bytes do not depend on the zlib build; every entry dated 1980-01-01.
+# The fixture's generator. argv: the .docx to write. Deflated, as Word writes
+# it (orig-shell-p1: a stored part let a byte-level sed reach the text). The
+# bytes may depend on the zlib build, so ONE arm generates and the others get
+# its sha; every entry dated 1980-01-01.
 # Word-shaped: a Heading1 and five paragraphs; "must" bold, "returned"
 # italic, the Tuesday line plain, "loading bay" bold split over two runs
 # ("loading " and "bay"), "office manager" bold and italic. Direct w:b / w:i.
@@ -1496,12 +1500,12 @@ parts = [
     ("word/document.xml", document),
     ("word/styles.xml", styles),
 ]
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     for name, text in parts:
         info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
         info.create_system = 3
         info.external_attr = 0o100644 << 16
-        z.writestr(info, text.encode("utf-8"))
+        z.writestr(info, text.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
 '
 
 # t17_back <file>: read_back through the FIXED grader binary, with read's
