@@ -1725,6 +1725,27 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.7 (v0.46.8, 2026-12-15)
+
+- Done: the .docx reader marks bold and italic runs with Markdown
+  (`28668ef`). GPU, Qwen3.5-4B, task 17 (change one word in a .docx
+  with bold, italic and bold-italic spans), nudge on, 40 runs each:
+  formatting kept in the copy 39/40 against 0/40 on v0.46.7; copy
+  right 39/40 against 40/40 (one run deleted its own copy); originals
+  changed 2/40 in both arms, so the pre-registered rule (originals
+  changed 0) was not met (docx-format-p1 report).
+- Known limit: a paragraph whose formatting cannot be written as
+  Markdown that parses back to the same spans reads plain (for example
+  punctuation just inside a closing marker with a letter after it); a
+  literal `*word*` in a document's text turns italic on write, as in
+  v0.46.7.
+- Not done: the agent's own shell commands can still rewrite an
+  original document's bytes after the copy is written (all four
+  changed originals in the docx-format-p1 runs were a sed or perl
+  substitution on policy.docx; the test document stores its XML
+  uncompressed, which lets that work). Headings in a .pdf read. Each
+  would be measured first.
+
 ### Fixes after v0.46.6 (v0.46.7, 2026-12-14)
 
 - Done: the .docx reader marks Word list paragraphs as Markdown items

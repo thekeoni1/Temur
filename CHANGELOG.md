@@ -2,6 +2,13 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.8 - 2026-12-15
+
+- Word documents keep bold and italic. Reading one now shows bold
+  and italic text as Markdown, so a copy written from it keeps the
+  formatting. Before, a read dropped it and the copy came out
+  plain.
+
 ## v0.46.7 - 2026-12-14
 
 - Word documents keep their lists. Reading one now shows bulleted
