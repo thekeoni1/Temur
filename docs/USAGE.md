@@ -1753,6 +1753,30 @@ them is saved beside it under the next free name instead of replacing
 it. A write to an old `.edited` copy goes to
 `<stem>.edited.edited.<ext>`.
 
+Once temur has saved a document beside its original, it fingerprints
+the original for the rest of the session: its size, its modification
+time and, up to 16 MiB, a SHA-256 of its bytes. After each `bash`
+command that ran, temur compares the original with that fingerprint.
+If the command changed it, the command's result ends with a note that
+names both files, in one of three forms:
+
+```
+Note: <original> changed while this command ran. temur had left it as it was and saved your edit as <new>.
+Note: <original> no longer exists after this command. temur had left it as it was and saved your edit as <new>.
+Note: <original> changed while this command ran. temur had left it as it was and saved your edit as <new>. It no longer opens as a .<ext> file: <reason>.
+```
+
+The third form is for a `.docx` or `.xlsx` that no longer opens.
+`<reason>` is the first of these that applies: `it is not a zip
+archive`, `it has no <part> part` (`word/document.xml` or
+`xl/workbook.xml`), `a part of it cannot be read`, or `a part of it
+fails its checksum`. temur only reports the change; it never restores
+the file. A change made between commands, for example by you in Word,
+is not reported, and a file whose bytes are the same (after `touch`)
+gets no note. An original over 16 MiB is compared by size and
+modification time only, so `touch` on it counts as a change, and it is
+not checked for whether it still opens.
+
 `edit` changes an existing `.xlsx` in place, cell by cell. It works on
 the text `read` shows (a `== Sheet: <name> ==` line per sheet, then
 the rows as CSV), replaces `oldString` with `newString` there by the
