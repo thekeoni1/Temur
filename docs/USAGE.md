@@ -1767,9 +1767,9 @@ Note: <original> changed while this command ran. temur had left it as it was and
 ```
 
 The third form is for a `.docx` or `.xlsx` that no longer opens.
-`<reason>` is the first of these that applies: `it is not a zip
-archive`, `it has no <part> part` (`word/document.xml` or
-`xl/workbook.xml`), `a part of it cannot be read`, or `a part of it
+`<reason>` is `it is not a zip archive`, `it has no <part> part`
+(`word/document.xml` or `xl/workbook.xml`), or, for the first part
+that fails to read, `a part of it cannot be read` or `a part of it
 fails its checksum`. temur only reports the change; it never restores
 the file. A change made between commands, for example by you in Word,
 is not reported, and a file whose bytes are the same (after `touch`)
