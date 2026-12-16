@@ -210,24 +210,256 @@ fn pdf_pages(bytes: &[u8], want_lines: u64) -> Result<(String, bool), ToolError>
         pdf_extract::Document::load_mem(bytes).map_err(|e| pdf_open_error(&e.to_string()))?;
     let mut pages: Vec<u32> = doc.get_pages().keys().copied().collect();
     pages.sort_unstable();
-    let mut out = String::new();
+    let state = std::cell::RefCell::new(PdfText::default());
     let mut complete = true;
     for (i, page) in pages.iter().enumerate() {
         {
-            let mut sink = pdf_extract::PlainTextOutput::new(&mut out);
+            let mut sink = PdfSizeSink::new(&state);
             pdf_extract::output_doc_page(&doc, &mut sink, *page)
                 .map_err(|e| ToolError::failed(format!("temur could not read this PDF: {e}")))?;
         }
         // The window the caller can actually render is the stopping rule:
         // extracting the rest would be work whose output is discarded.
         // One line beyond the window, so the caller can tell "more follows"
-        // from "that was all".
-        if out.lines().count() as u64 > want_lines && i + 1 < pages.len() {
+        // from "that was all". It counts the unmarked text: heading marks
+        // prefix a line and never add one, so they cannot move this stop.
+        if state.borrow().out.lines().count() as u64 > want_lines && i + 1 < pages.len() {
             complete = false;
             break;
         }
     }
-    Ok((out, complete))
+    Ok((state.into_inner().marked(), complete))
+}
+
+// ------------------------------------------------------- PDF headings
+
+/// pdf-headings-p1: a PDF has no heading style to read, only sizes, so a
+/// heading is told by being drawn larger than the body text. The rule is
+/// pdf-headings-p0's proposal (a), measured on 8 fixtures there:
+///
+/// - body = the most common effective size, weighted by non-space
+///   character count, over every line this call extracted, leaving out
+///   monospace lines; a tie goes to the smaller size;
+/// - a line that is not monospace and whose non-space characters all share
+///   one effective size s, with s > 1.05 x body, is a heading: "# " when
+///   s/body >= 1.40, "## " when >= 1.20, "### " otherwise. temur's own
+///   writer uses 16/14/12 pt over 11 pt body (ratios 1.455, 1.273, 1.091),
+///   so its PDFs read back at the levels they were written with.
+///
+/// Tolerances: effective sizes are compared after rounding to 0.01 pt and
+/// glyph widths after rounding to 0.001 em (1/1000 of the font size, the
+/// unit a font's width table uses). A size that is not a finite positive
+/// number (rotated or degenerate text) makes its line ineligible and is
+/// not counted towards the body.
+///
+/// Known limits, by design biased to a miss over a wrong mark: bold at body
+/// size is invisible here (the sink is not given the font), so a run-in or
+/// bold-only heading is not marked; any larger line is marked, so a cover
+/// subtitle or a big statistic is marked too.
+const PDF_HEADING_MIN: f64 = 1.05;
+const PDF_HEADING_H1: f64 = 1.40;
+const PDF_HEADING_H2: f64 = 1.20;
+
+/// Per output line: what the rule needs to know about its characters.
+#[derive(Default)]
+struct PdfLineSizes {
+    /// Non-space characters on the line.
+    chars: u64,
+    /// (size in 0.01 pt, character count), one entry per distinct size.
+    sizes: Vec<(i64, u64)>,
+    /// A character whose effective size could not be measured.
+    unmeasured: bool,
+    /// The glyph width (0.001 em) shared so far, if every one matched.
+    width: Option<i64>,
+    widths_differ: bool,
+}
+
+impl PdfLineSizes {
+    fn add(&mut self, glyph: (Option<i64>, Option<i64>)) {
+        let (size, width) = glyph;
+        match size {
+            Some(s) => match self.sizes.iter_mut().find(|(k, _)| *k == s) {
+                Some((_, n)) => *n += 1,
+                None => self.sizes.push((s, 1)),
+            },
+            None => self.unmeasured = true,
+        }
+        match (self.chars, width) {
+            (0, Some(w)) => self.width = Some(w),
+            (_, Some(w)) if self.width == Some(w) => {}
+            _ => self.widths_differ = true,
+        }
+        self.chars += 1;
+    }
+
+    /// Code: at least two non-space characters, all one glyph width.
+    fn monospace(&self) -> bool {
+        self.chars >= 2 && !self.widths_differ && self.width.is_some()
+    }
+}
+
+/// The extracted text and, per line of it, the sizes drawn on that line.
+/// Lines are the text split on '\n', the same lines `str::lines` and the
+/// read tool's numbering see.
+struct PdfText {
+    out: String,
+    lines: Vec<PdfLineSizes>,
+    /// Size and width of the character being written now.
+    glyph: (Option<i64>, Option<i64>),
+}
+
+impl Default for PdfText {
+    fn default() -> Self {
+        PdfText { out: String::new(), lines: vec![PdfLineSizes::default()], glyph: (None, None) }
+    }
+}
+
+impl PdfText {
+    /// The text with heading marks applied; every other byte unchanged.
+    fn marked(self) -> String {
+        let levels = pdf_heading_levels(&self.lines);
+        if levels.iter().all(|&l| l == 0) {
+            return self.out;
+        }
+        let mut marked = String::with_capacity(self.out.len() + 64);
+        for (i, (line, level)) in self.out.split('\n').zip(levels.iter()).enumerate() {
+            if i > 0 {
+                marked.push('\n');
+            }
+            for _ in 0..*level {
+                marked.push('#');
+            }
+            if *level > 0 {
+                marked.push(' ');
+            }
+            marked.push_str(line);
+        }
+        marked
+    }
+}
+
+/// The rule above: 0 for a line that is not a heading, else 1-3.
+fn pdf_heading_levels(lines: &[PdfLineSizes]) -> Vec<u8> {
+    let mut weight: Vec<(i64, u64)> = Vec::new();
+    for l in lines.iter().filter(|l| !l.monospace()) {
+        for &(s, n) in &l.sizes {
+            match weight.iter_mut().find(|(k, _)| *k == s) {
+                Some((_, w)) => *w += n,
+                None => weight.push((s, n)),
+            }
+        }
+    }
+    // Most characters wins; on a tie the smaller size.
+    let Some(&(body, _)) = weight.iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))) else {
+        return vec![0; lines.len()];
+    };
+    let body = body as f64;
+    lines
+        .iter()
+        .map(|l| {
+            if l.unmeasured || l.monospace() || l.sizes.len() != 1 {
+                return 0;
+            }
+            let s = l.sizes[0].0 as f64;
+            if s <= PDF_HEADING_MIN * body {
+                0
+            } else if s / body >= PDF_HEADING_H1 {
+                1
+            } else if s / body >= PDF_HEADING_H2 {
+                2
+            } else {
+                3
+            }
+        })
+        .collect()
+}
+
+/// The fmt::Write end pdf-extract's PlainTextOutput writes into. Every
+/// non-space character is booked to the current line with the glyph the
+/// sink set just before; '\n' opens the next line.
+struct PdfTextWriter<'a>(&'a std::cell::RefCell<PdfText>);
+
+impl std::fmt::Write for PdfTextWriter<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let mut st = self.0.borrow_mut();
+        let glyph = st.glyph;
+        for c in s.chars() {
+            if c == '\n' {
+                st.lines.push(PdfLineSizes::default());
+            } else if !c.is_whitespace() {
+                st.lines.last_mut().expect("one line always open").add(glyph);
+            }
+        }
+        st.out.push_str(s);
+        Ok(())
+    }
+}
+
+struct PdfTextRef<'a>(&'a std::cell::RefCell<PdfText>);
+
+impl<'a> pdf_extract::ConvertToFmt for PdfTextRef<'a> {
+    type Writer = PdfTextWriter<'a>;
+    fn convert(self) -> PdfTextWriter<'a> {
+        PdfTextWriter(self.0)
+    }
+}
+
+/// The page sink: the crate's own PlainTextOutput still decides every
+/// space and line break (so the text is byte for byte what it was), and
+/// this wrapper only notes each character's effective size and glyph width
+/// before handing it on. A new one per page, as before, so the line logic
+/// resets per page exactly as PlainTextOutput::new did.
+struct PdfSizeSink<'a> {
+    state: &'a std::cell::RefCell<PdfText>,
+    inner: pdf_extract::PlainTextOutput<PdfTextRef<'a>>,
+}
+
+impl<'a> PdfSizeSink<'a> {
+    fn new(state: &'a std::cell::RefCell<PdfText>) -> Self {
+        PdfSizeSink { state, inner: pdf_extract::PlainTextOutput::new(PdfTextRef(state)) }
+    }
+}
+
+impl pdf_extract::OutputDev for PdfSizeSink<'_> {
+    fn begin_page(
+        &mut self,
+        page_num: u32,
+        media_box: &pdf_extract::MediaBox,
+        art_box: Option<(f64, f64, f64, f64)>,
+    ) -> Result<(), pdf_extract::OutputError> {
+        self.inner.begin_page(page_num, media_box, art_box)
+    }
+    fn end_page(&mut self) -> Result<(), pdf_extract::OutputError> {
+        self.inner.end_page()
+    }
+    fn output_character(
+        &mut self,
+        trm: &pdf_extract::Transform,
+        width: f64,
+        spacing: f64,
+        font_size: f64,
+        char: &str,
+    ) -> Result<(), pdf_extract::OutputError> {
+        // PlainTextOutput's own effective size (pdf-extract lib.rs:2163-2165):
+        // the (font_size, font_size) vector through trm, then the side of
+        // the square with the same area.
+        let vx = font_size * trm.m11 + font_size * trm.m21;
+        let vy = font_size * trm.m12 + font_size * trm.m22;
+        let eff = (vx * vy).sqrt();
+        let size = (eff.is_finite() && eff > 0.0).then(|| (eff * 100.0).round() as i64);
+        let w = width.is_finite().then(|| (width * 1000.0).round() as i64);
+        self.state.borrow_mut().glyph = (size, w);
+        self.inner.output_character(trm, width, spacing, font_size, char)
+    }
+    fn begin_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        self.inner.begin_word()
+    }
+    fn end_word(&mut self) -> Result<(), pdf_extract::OutputError> {
+        self.inner.end_word()
+    }
+    fn end_line(&mut self) -> Result<(), pdf_extract::OutputError> {
+        self.inner.end_line()
+    }
 }
 
 /// Encryption is the one PDF failure worth naming precisely, because the
@@ -4148,6 +4380,265 @@ mod tests {
         write_markdown_as_docx(&q, &text).unwrap();
         let s = |t: &str, f: u8| (t.to_string(), f);
         assert_eq!(doc_format_spans(&q), [vec![s("a literal ", 0), s("word", FMT_ITALIC), s(" here", 0)]]);
+    }
+
+    // ------------------------------------------------- pdf-headings-p1
+
+    /// The .pdf read as 5786857 (v0.46.9) did it: the crate's own
+    /// PlainTextOutput, a new one per page, the same stop. Unmarked output
+    /// must equal this byte for byte.
+    fn pdf_text_before_marks(path: &Path, want_lines: u64) -> (String, bool) {
+        let doc = pdf_extract::Document::load_mem(&std::fs::read(path).unwrap()).unwrap();
+        let mut pages: Vec<u32> = doc.get_pages().keys().copied().collect();
+        pages.sort_unstable();
+        let mut out = String::new();
+        let mut complete = true;
+        for (i, page) in pages.iter().enumerate() {
+            {
+                let mut sink = pdf_extract::PlainTextOutput::new(&mut out);
+                pdf_extract::output_doc_page(&doc, &mut sink, *page).unwrap();
+            }
+            if out.lines().count() as u64 > want_lines && i + 1 < pages.len() {
+                complete = false;
+                break;
+            }
+        }
+        (out, complete)
+    }
+
+    /// The read text with "# ", "## " and "### " taken off line starts.
+    fn unmarked(text: &str) -> String {
+        text.split('\n')
+            .map(|l| {
+                ["# ", "## ", "### "].iter().find_map(|m| l.strip_prefix(m)).unwrap_or(l)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The lines of a read that carry a heading mark, trimmed.
+    fn marked_lines(text: &str) -> Vec<String> {
+        text.lines().filter(|l| l.starts_with('#')).map(|l| l.trim_end().to_string()).collect()
+    }
+
+    fn read_pdf(p: &Path) -> String {
+        extract(p, 0, u64::MAX).unwrap().0
+    }
+
+    /// A one-page-per-entry PDF from raw content streams, with temur's three
+    /// base-14 fonts as F1 (Helvetica), F2 (Helvetica-Bold), F3 (Courier).
+    fn hand_pdf(dir: &Path, name: &str, pages: &[String]) -> std::path::PathBuf {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let mut fonts = lopdf::Dictionary::new();
+        for (n, base) in [("F1", "Helvetica"), ("F2", "Helvetica-Bold"), ("F3", "Courier")] {
+            let id = doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base, "Encoding" => "WinAnsiEncoding",
+            });
+            fonts.set(n, id);
+        }
+        let res = doc.add_object(dictionary! { "Font" => fonts });
+        let mut kids: Vec<Object> = Vec::new();
+        for c in pages {
+            let cid = doc.add_object(Stream::new(dictionary! {}, c.as_bytes().to_vec()));
+            kids.push(doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => cid }).into());
+        }
+        let count = kids.len() as i64;
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => kids, "Count" => count, "Resources" => res,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        let p = dir.join(name);
+        doc.save(&p).unwrap();
+        p
+    }
+
+    /// One text line at baseline y. `scaled`: the size is set by the text
+    /// matrix over `/<font> 1 Tf` (effective size != font_size); otherwise
+    /// by Tf with an identity text matrix (the two are equal).
+    fn pdf_line(font: &str, size: u32, y: u32, text: &str, scaled: bool) -> String {
+        if scaled {
+            format!("BT /{font} 1 Tf {size} 0 0 {size} 72 {y} Tm ({text}) Tj ET\n")
+        } else {
+            format!("BT /{font} {size} Tf 1 0 0 1 72 {y} Tm ({text}) Tj ET\n")
+        }
+    }
+
+    /// Lines top-down, 24 pt apart from y = 720.
+    fn pdf_page(lines: &[(&str, u32, &str)], scaled: bool) -> String {
+        lines.iter().enumerate().map(|(i, (f, s, t))| pdf_line(f, *s, 720 - 24 * i as u32, t, scaled)).collect()
+    }
+
+    const PDF_F1_MD: &str = "# Harbour Office Handbook\n\nThis handbook covers the daily routine of the harbour office.\n\n## Opening the Office\n\nThe first clerk checks the overnight log.\n\nConfirm the crew list against the rota.\n\n### Tide Board\n\nThe tide board is checked against the printed table.\n\n- unlock the front door\n- start the kettle\n- read the overnight log\n\n1. count the passengers\n2. note the weather\n3. sign the ledger\n\n## Closing the Office\n\nAt the end of the day the last clerk copies the totals.\n\n```\nledger --close --date today\n```\n\nThe night watch takes over at 22:00.\n";
+
+    const PDF_F1_MARKS: [&str; 4] =
+        ["# Harbour Office Handbook", "## Opening the Office", "### Tide Board", "## Closing the Office"];
+
+    /// 1b (i): a temur-written PDF (H1, H2, H3, body, lists, code) marks all
+    /// three levels and nothing else, and is otherwise the old text.
+    /// Control: fails on 5786857, which marks nothing.
+    #[test]
+    fn pdf_headings_temur_written_mark_three_levels_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("f1.pdf");
+        write_markdown_as_pdf(&p, PDF_F1_MD).unwrap();
+        let text = read_pdf(&p);
+        assert_eq!(marked_lines(&text), PDF_F1_MARKS, "{text}");
+        assert_eq!(unmarked(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// 1b (ii): sizes set by the text matrix over `/F1 1 Tf` (16/14/12/11 pt
+    /// effective, font_size 1) mark exactly as the temur-written case does,
+    /// and so does the same page with sizes set by Tf and an identity text
+    /// matrix (font_size 11 for the body). Both size paths are pinned.
+    /// Control: fails on 5786857.
+    #[test]
+    fn pdf_headings_effective_size_and_tf_size_paths_mark_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = [
+            ("F1", 16, "Harbour Office Handbook"),
+            ("F1", 11, "This handbook covers the daily routine of the harbour office."),
+            ("F1", 14, "Opening the Office"),
+            ("F1", 11, "The first clerk checks the overnight log."),
+            ("F1", 12, "Tide Board"),
+            ("F1", 11, "The tide board is checked against the printed table."),
+            ("F1", 11, "- unlock the front door"),
+            ("F1", 14, "Closing the Office"),
+            ("F1", 11, "At the end of the day the last clerk copies the totals."),
+        ];
+        for (scaled, name) in [(true, "tm.pdf"), (false, "tf.pdf")] {
+            let p = hand_pdf(dir.path(), name, &[pdf_page(&rows, scaled)]);
+            let text = read_pdf(&p);
+            assert_eq!(marked_lines(&text), PDF_F1_MARKS, "{name}: {text}");
+            assert_eq!(unmarked(&text), pdf_text_before_marks(&p, u64::MAX).0, "{name}");
+        }
+        assert!(pdf_line("F1", 16, 700, "x", true).contains("/F1 1 Tf 16 0 0 16 72 700 Tm"));
+    }
+
+    /// 1b (iii): a page with more code characters than body characters still
+    /// takes its body from the prose (code is monospace and left out), so
+    /// the headings are marked and no code or body line is.
+    /// Control: fails on 5786857.
+    #[test]
+    fn pdf_headings_code_heavy_page_marks_headings_and_no_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut md = String::from("# Build Notes\n\nThe build runs on the harbour server.\n\n## Commands\n\nRun these in order.\n\n```\n");
+        for i in 0..30 {
+            md.push_str(&format!("cargo build --release --target i686-unknown-linux-musl --step {i}\n"));
+        }
+        md.push_str("```\n\n### After\n\nCheck the log.\n");
+        let p = dir.path().join("code.pdf");
+        write_markdown_as_pdf(&p, &md).unwrap();
+        let text = read_pdf(&p);
+        let code: usize = text.lines().filter(|l| l.starts_with("cargo")).map(|l| l.len()).sum();
+        let prose: usize = ["The build runs on the harbour server.", "Run these in order.", "Check the log."].iter().map(|l| l.len()).sum();
+        assert!(code > prose, "{code} {prose}");
+        assert_eq!(marked_lines(&text), ["# Build Notes", "## Commands", "### After"], "{text}");
+        assert_eq!(unmarked(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// 1b (iv) KNOWN LIMIT, pinned as a miss: a bold heading at body size is
+    /// not marked. The sink is not given the font, so bold cannot be seen.
+    /// No control: 5786857 does not mark it either; this test pins that p1
+    /// did not start to.
+    #[test]
+    fn pdf_headings_known_limit_bold_at_body_size_is_not_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = [
+            ("F2", 11, "Results"),
+            ("F1", 11, "The harbour office handled more passengers this year."),
+            ("F1", 11, "The ferry ran on time on most days."),
+        ];
+        let p = hand_pdf(dir.path(), "bold.pdf", &[pdf_page(&rows, false)]);
+        let text = read_pdf(&p);
+        assert!(marked_lines(&text).is_empty(), "{text}");
+        assert_eq!(text, pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// 1b (iv) KNOWN LIMIT, pinned as a WRONG MARK: a cover subtitle drawn
+    /// larger than the body is marked as a heading, because any larger line
+    /// is. The title is right; the subtitle mark is the known limit.
+    /// Control: fails on 5786857, which marks neither.
+    #[test]
+    fn pdf_headings_known_limit_large_subtitle_is_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = [
+            ("F2", 24, "Annual Report"),
+            ("F1", 18, "Prepared for the harbour board"),
+            ("F1", 11, "The harbour office handled more passengers this year."),
+            ("F1", 11, "The ferry ran on time on most days."),
+        ];
+        let p = hand_pdf(dir.path(), "cover.pdf", &[pdf_page(&rows, false)]);
+        let text = read_pdf(&p);
+        // 24/11 = 2.18 and 18/11 = 1.64: both "#". The second is wrong.
+        assert_eq!(marked_lines(&text), ["# Annual Report", "# Prepared for the harbour board"], "{text}");
+    }
+
+    /// 1b (v): a PDF with no size larger than its body reads byte for byte
+    /// as 5786857 read it: smaller footnotes and monospace code included,
+    /// temur-written and hand-built. No control: equal by design on both.
+    #[test]
+    fn pdf_headings_no_larger_size_reads_byte_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = [
+            ("F1", 11, "The harbour office keeps the daily routine below."),
+            ("F3", 10, "ledger --close --date today"),
+            ("F1", 11, "The first clerk checks the overnight log."),
+            ("F1", 8, "1. Footnote: times are local."),
+        ];
+        let hand = hand_pdf(dir.path(), "flat.pdf", &[pdf_page(&rows, false), pdf_page(&rows, true)]);
+        let written = dir.path().join("flat-w.pdf");
+        write_markdown_as_pdf(&written, "Plain text.\n\n- one\n- two\n\n```\ncode line\n```\n\nThe end.\n").unwrap();
+        for p in [&hand, &written] {
+            let text = read_pdf(p);
+            assert!(!text.contains('#'), "{text}");
+            assert_eq!(text, pdf_text_before_marks(p, u64::MAX).0);
+            assert_eq!(extract(p, 0, 1).unwrap(), pdf_text_before_marks(p, 1));
+        }
+    }
+
+    /// 1b (vi): the window. For a multi-page temur PDF, every want_lines
+    /// gives the same line count, the same pages (prefix of the text) and
+    /// the same "more follows" stop as 5786857, apart from the added marks,
+    /// and every heading in the window is marked at the same level whatever
+    /// the window holds. Control: fails on 5786857 (no marks).
+    #[test]
+    fn pdf_headings_window_and_stop_unchanged_apart_from_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut md = String::from("# Long Document\n\n");
+        for i in 1..=120 {
+            if i % 15 == 1 {
+                md.push_str(&format!("## Section {i}\n\n"));
+            }
+            md.push_str(&format!("Paragraph {i} of the long document about the harbour.\n\n"));
+        }
+        let p = dir.path().join("long.pdf");
+        write_markdown_as_pdf(&p, &md).unwrap();
+        let pages = lopdf::Document::load(&p).unwrap().get_pages().len();
+        assert!(pages >= 3, "{pages}");
+        let mut stops = 0;
+        for want in [0, 1, 5, 40, 60, 100, 150, 250, u64::MAX] {
+            let (text, complete) = extract(&p, 0, want).unwrap();
+            let (old, old_complete) = pdf_text_before_marks(&p, want);
+            assert_eq!(complete, old_complete, "want {want}");
+            assert_eq!(text.lines().count(), old.lines().count(), "want {want}");
+            assert_eq!(unmarked(&text), old, "want {want}");
+            stops += usize::from(!complete);
+            let marks = marked_lines(&text);
+            assert!(!marks.is_empty(), "want {want}");
+            for m in &marks {
+                assert!(m == "# Long Document" || (m.starts_with("## Section ") && !m.contains("Paragraph")), "{m}");
+            }
+            let sections = old.lines().filter(|l| l.starts_with("Section ")).count();
+            assert_eq!(marks.len(), sections + usize::from(old.contains("Long Document")), "want {want}");
+        }
+        assert!(stops >= 2, "the stop fired {stops} times");
     }
 
     #[cfg(target_pointer_width = "32")]

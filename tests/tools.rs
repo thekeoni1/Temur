@@ -3811,6 +3811,53 @@ fn characters_outside_winansi_become_question_marks_and_are_counted() {
     assert!(!out.output.contains("replaced"), "{}", out.output);
 }
 
+/// (font, size, text) for every Tj in a temur-written (uncompressed) PDF,
+/// page by page, in drawing order.
+fn pdf_draws(p: &std::path::Path) -> Vec<(String, i64, String)> {
+    let doc = lopdf::Document::load(p).unwrap();
+    let mut out = Vec::new();
+    for (_, id) in doc.get_pages() {
+        let content = lopdf::content::Content::decode(&doc.get_page_content(id).unwrap()).unwrap();
+        let (mut font, mut size) = (String::new(), 0);
+        for op in content.operations {
+            match op.operator.as_str() {
+                "Tf" => {
+                    font = String::from_utf8_lossy(op.operands[0].as_name().unwrap()).into_owned();
+                    size = op.operands[1].as_i64().unwrap();
+                }
+                "Tj" => {
+                    let text = String::from_utf8_lossy(op.operands[0].as_str().unwrap()).into_owned();
+                    out.push((font.clone(), size, text));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// pdf-headings-p1, the .pdf twin of docx_headings_survive_read_then_write:
+/// what the read tool shows of a temur PDF, written back through the write
+/// tool, draws the same headings at the same sizes in Helvetica-Bold.
+/// Control: fails on 5786857, where the headings come back as 11 pt body.
+#[test]
+fn pdf_headings_survive_read_then_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let a = dir.path().join("a.pdf");
+    run(&reg, &mut ctx, "write", json!({"filePath": a.to_str().unwrap(), "content": "# A\n\ntext\n\n## B\n\n### C"})).unwrap();
+    let text = read_body(&mut ctx, &a);
+    let b = dir.path().join("b.pdf");
+    run(&reg, &mut ctx, "write", json!({"filePath": b.to_str().unwrap(), "content": text})).unwrap();
+    let want: Vec<(String, i64, String)> = [("F2", 16, "A"), ("F1", 11, "text"), ("F2", 14, "B"), ("F2", 12, "C")]
+        .iter()
+        .map(|(f, s, t)| (f.to_string(), *s, t.to_string()))
+        .collect();
+    assert_eq!(pdf_draws(&a), want);
+    assert_eq!(pdf_draws(&b), want, "read back as:\n{text}");
+}
+
 // --- T65 P2: math written into a document ----------------------------------
 
 /// The dogfood finding: math written into a document stayed raw LaTeX. The
