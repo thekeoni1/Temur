@@ -2604,9 +2604,10 @@ struct Run {
 
 /// The block model both document writers render. It is the Markdown
 /// subset the docs promise: headings 1 to 3, paragraphs, fenced code and
-/// list items. Nested lists are flattened into it (an item is an item at
-/// any depth) and tables, images and links have no block of their own:
-/// their text flows into the enclosing paragraph.
+/// list items. A nested list becomes a run of items in source order, each
+/// carrying its depth and the list it belongs to (ListItem), so the docx
+/// writer can nest it again; tables, images and links have no block of
+/// their own: their text flows into the enclosing paragraph.
 enum Block {
     Heading(u8, Vec<Run>),
     Paragraph(Vec<Run>),
@@ -2698,7 +2699,8 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
                 Tag::CodeBlock(_) => code = Some(String::new()),
                 Tag::List(start) => {
                     // A list opening inside an item ends that item's own
-                    // text first, so the flattened items keep their order.
+                    // text first, so the parent item comes before its
+                    // nested items, in source order.
                     if in_item > 0 {
                         take_item(&mut lists, &mut runs, &mut blocks);
                     }
@@ -3120,8 +3122,9 @@ fn runs_text(runs: &[Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
 
-/// Blocks into lines. Bold and italic are flattened to plain in v1; a
-/// blank line (leading only) separates blocks.
+/// Blocks into lines. Bold, italic and inline code are written plain (the
+/// PDF writer, unlike the docx one, keeps no run formatting); a blank line
+/// (leading only) separates blocks.
 fn pdf_lines(blocks: &[Block], replaced: &mut u64) -> Vec<PdfLine> {
     let mut lines: Vec<PdfLine> = Vec::new();
     let mut last_was_item = false;
