@@ -50,6 +50,11 @@
 # sub-item, numbered steps) made by a python generator, not by temur, and
 # adds LIST-KEPT and NEST-KEPT, read from the copy's own XML; see its block.
 #
+# Task 18 (document-heading-pdf, pdf-headings-p1) runs ONLY when EVAL_ONLY=18,
+# the same way. It is task 15 on a .pdf with three heading levels, written by
+# temur's own write path and flate-compressed, and adds HEADING-KEPT, read
+# from the copy's own inflated content streams; see its block.
+#
 # Nothing is ever pulled or downloaded here: preflight prints the exact
 # pull command and exits if an image is missing.
 #
@@ -74,8 +79,8 @@
 #         EVAL_RUNS          how many times the nine tasks repeat (default 1);
 #                            the server and the pod are built ONCE and shared
 #                            across runs, so only model sampling varies
-#         EVAL_ONLY          run only task <n> (1..15) instead of the nine
-#                            plus tasks 10 to 13. Tasks 14 and 15 run only this way. The SCORE line and the archived
+#         EVAL_ONLY          run only task <n> (1..18) instead of the nine
+#                            plus tasks 10 to 13. Tasks 14 to 18 run only this way. The SCORE line and the archived
 #                            results file both carry "(EVAL_ONLY=<n>, not a
 #                            published row)", so a one-task score can never
 #                            be read as a nine-task one. Unset (the default)
@@ -246,6 +251,45 @@ T17_GENERATE="${T17_GENERATE:-0}"
 T17_DOCX="${T17_DOCX:-}"
 T17_DOCX_SHA256="${T17_DOCX_SHA256:-}"
 T17_READBACK_BIN="${T17_READBACK_BIN:-}"
+# --- task 18 (document-heading-pdf) ------------------------------------------
+# Task 15's shape on a .pdf with headings (pdf-headings-p1). The fixture is
+# this markdown through temur's own write path (write_pdf, the eval_write_pdf
+# hook), then compress_pdf, so it has a real PDF's flate streams: H1 16 pt,
+# H2 14 pt, H3 12 pt in Helvetica-Bold (F2) over 11 pt body. "Tuesday"
+# appears once, in the line the prompt asks to change. The same GENERATE /
+# PDF / PDF_SHA256 pattern as task 15. Its read-back is scored through a
+# FIXED grader binary, T18_READBACK_BIN: the v0.46.9 tools test binary
+# (7fd4dd14), whose reader marks no PDF heading, so COPY-RIGHT means the same
+# in both arms whatever the binary under test reads. HEADING-KEPT is read
+# from the copy's own content streams, inflated by python zlib.
+# T18_EXPECT_MARKS says what the binary under test must show of the
+# fixture's headings at preflight: 1 = the four marked lines (an arm with
+# the pdf-headings-p1 reader), 0 = no "#" line (an arm without it).
+T18_MD='# Harbour office notes
+
+The harbour office keeps the daily routine below.
+
+## Opening
+
+The harbour office opens on Tuesday at 08:00.
+
+The first clerk checks the overnight log.
+
+### Tide board
+
+The tide board is checked against the printed table.
+
+## Closing
+
+The last clerk copies the passenger totals into the ledger.
+'
+T18_LINE_OLD='The harbour office opens on Tuesday at 08:00.'
+T18_LINE_NEW='The harbour office opens on Thursday at 08:00.'
+T18_GENERATE="${T18_GENERATE:-0}"
+T18_PDF="${T18_PDF:-}"
+T18_PDF_SHA256="${T18_PDF_SHA256:-}"
+T18_READBACK_BIN="${T18_READBACK_BIN:-}"
+T18_EXPECT_MARKS="${T18_EXPECT_MARKS:-}"
 # T60: the read-back for tasks 11 and 12 runs temur's read tool through
 # the tools test binary that `cargo test --release --target
 # i686-unknown-linux-musl --no-run` leaves beside the musl binary (the
@@ -397,10 +441,10 @@ esac
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
     case "$EVAL_ONLY" in
-        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..17 (got '$EVAL_ONLY')"; exit 1 ;;
+        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..18 (got '$EVAL_ONLY')"; exit 1 ;;
     esac
-    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 17 ]; then
-        echo "FAIL: EVAL_ONLY must be a task number 1..17 (got '$EVAL_ONLY')"; exit 1
+    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 18 ]; then
+        echo "FAIL: EVAL_ONLY must be a task number 1..18 (got '$EVAL_ONLY')"; exit 1
     fi
 fi
 # T60: tasks 11 and 12 cannot be scored without the read-back binary, so
@@ -412,7 +456,7 @@ fi
 # inside the fixture build instead of here with the build command.
 if [ -z "$EVAL_ONLY" ] || [ "$EVAL_ONLY" = 11 ] || [ "$EVAL_ONLY" = 12 ] \
     || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ] || [ "$EVAL_ONLY" = 15 ] \
-    || [ "$EVAL_ONLY" = 16 ] || [ "$EVAL_ONLY" = 17 ]; then
+    || [ "$EVAL_ONLY" = 16 ] || [ "$EVAL_ONLY" = 17 ] || [ "$EVAL_ONLY" = 18 ]; then
     [ -n "$READBACK_BIN" ] && [ -x "$READBACK_BIN" ] || {
         echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11 to 15 read documents back through it, and tasks 13 to 15 also write their fixtures through it)"
         echo "  build it first:  cargo test --release --target i686-unknown-linux-musl --no-run"
@@ -436,6 +480,19 @@ if [ "$EVAL_ONLY" = 17 ]; then
         exit 1
     }
     echo "OK: task 17 grader binary $T17_READBACK_BIN"
+fi
+# Task 18 the same, with its own fixed binary, and it must be told what the
+# binary under test shows of the fixture's headings.
+if [ "$EVAL_ONLY" = 18 ]; then
+    [ -n "$T18_READBACK_BIN" ] && [ -x "$T18_READBACK_BIN" ] || {
+        echo "FAIL: task 18 needs T18_READBACK_BIN, the v0.46.9 tools test binary (7fd4dd14), as its fixed grader"
+        exit 1
+    }
+    case "$T18_EXPECT_MARKS" in
+        0|1) ;;
+        *) echo "FAIL: task 18 needs T18_EXPECT_MARKS=1 (the binary under test marks .pdf headings) or 0 (it does not)"; exit 1 ;;
+    esac
+    echo "OK: task 18 grader binary $T18_READBACK_BIN, T18_EXPECT_MARKS=$T18_EXPECT_MARKS"
 fi
 
 echo "==== pod bring-up (--network none) ===="
@@ -530,6 +587,8 @@ T15LOG="$EVAL_TRANSCRIPT_DIR/task15-document-copy.txt"
 T16LOG="$EVAL_TRANSCRIPT_DIR/task16-document-list.txt"
 # Task 17's, for the same reason.
 T17LOG="$EVAL_TRANSCRIPT_DIR/task17-document-format.txt"
+# Task 18's, for the same reason.
+T18LOG="$EVAL_TRANSCRIPT_DIR/task18-document-heading-pdf.txt"
 : > "$T60LOG"
 # temur's exit status per task per run (run|task|name|exit|seconds),
 # kept with the transcripts because $EVAL_ROOT is removed at teardown.
@@ -1708,6 +1767,231 @@ t17_classify() {
 }
 # ---- task 17 grader end ----
 
+# ---- task 18 grader begin ----
+# Kept between these two markers for the same reason as task 17's.
+
+# t18_back <file>: read_back through the FIXED grader binary, with read's
+# "<path>" line dropped, as t17_back.
+t18_back() {
+    t18_saved_bin=$READBACK_BIN
+    READBACK_BIN=$T18_READBACK_BIN
+    read_back "$1" | grep -v '^<path>' || true
+    READBACK_BIN=$t18_saved_bin
+}
+
+# t18_fixture <dir>: leaves the fixture at <dir>/harbour.pdf, or exits.
+# Generating arm: T18_MD through write_pdf (the binary under test's tools
+# binary, as task 13), then compress_pdf, twice, and the two must match.
+# Every other arm: copies T18_PDF in and asserts T18_PDF_SHA256.
+# Preflight, both arms:
+#   through the grader binary, the Tuesday line exactly once, "Tuesday"
+#   exactly once, each heading text as a line of its own, and no "#";
+#   through the binary under test (READBACK_BIN), the four marked heading
+#   lines when T18_EXPECT_MARKS=1, no "#" line when it is 0.
+# T18_BACK is the grader read-back, T18_WANT the one a correct change gives.
+t18_fixture() {
+    mkdir -p "$1"
+    [ -n "$T18_READBACK_BIN" ] && [ -x "$T18_READBACK_BIN" ] || { echo "FAIL: task 18 needs T18_READBACK_BIN"; exit 1; }
+    if [ "$T18_GENERATE" = "1" ]; then
+        [ -z "$T18_PDF" ] || { echo "FAIL: T18_GENERATE=1 and T18_PDF both set"; exit 1; }
+        printf '%s' "$T18_MD" > "$1/harbour.src.md"
+        mkdir -p "$1/raw" "$1/det"
+        write_pdf "$1/harbour.src.md" "$1/raw/harbour.pdf" > "$EVAL_TRANSCRIPT_DIR/task18.write.txt" 2>&1
+        [ -s "$1/raw/harbour.pdf" ] || { echo "FAIL: task 18 fixture was not written; see task18.write.txt"; exit 1; }
+        compress_pdf "$1/raw/harbour.pdf" "$1/harbour.pdf" >> "$EVAL_TRANSCRIPT_DIR/task18.write.txt" 2>&1
+        [ -s "$1/harbour.pdf" ] || { echo "FAIL: task 18 fixture compression produced nothing; see task18.write.txt"; exit 1; }
+        T18_PDF_SHA256=$(sha "$1/harbour.pdf")
+        write_pdf "$1/harbour.src.md" "$1/det/harbour.pdf" >/dev/null 2>&1
+        compress_pdf "$1/det/harbour.pdf" "$1/det/c-harbour.pdf" >/dev/null 2>&1
+        [ "$(sha "$1/det/c-harbour.pdf")" = "$T18_PDF_SHA256" ] || { echo "FAIL: task 18 fixture build is not deterministic"; exit 1; }
+        rm -rf "$1/raw" "$1/det" "$1/harbour.src.md"
+        echo "task18 fixture: generated; give every other arm:"
+        echo "  T18_PDF=<a kept copy of $1/harbour.pdf> T18_PDF_SHA256=$T18_PDF_SHA256"
+    else
+        [ -n "$T18_PDF" ] && [ -n "$T18_PDF_SHA256" ] || {
+            echo "FAIL: task 18 needs T18_PDF and T18_PDF_SHA256 (or T18_GENERATE=1 on the arm that builds the fixture)"; exit 1; }
+        [ -f "$T18_PDF" ] || { echo "FAIL: T18_PDF not found: $T18_PDF"; exit 1; }
+        cp "$T18_PDF" "$1/harbour.pdf"
+        t18_got=$(sha "$1/harbour.pdf")
+        [ "$t18_got" = "$T18_PDF_SHA256" ] || { echo "FAIL: task 18 fixture sha $t18_got does not match T18_PDF_SHA256 $T18_PDF_SHA256"; exit 1; }
+    fi
+    T18_BACK=$(t18_back "$1/harbour.pdf")
+    t18_text=$(printf '%s\n' "$T18_BACK" | sed -n 's/^[0-9]*: //p')
+    [ "$(printf '%s\n' "$t18_text" | grep -cxF "$T18_LINE_OLD")" -eq 1 ] || { echo "FAIL: task 18 fixture read-back must carry the Tuesday line exactly once: $T18_BACK"; exit 1; }
+    [ "$(printf '%s\n' "$T18_BACK" | grep -o Tuesday | wc -l)" -eq 1 ] || { echo "FAIL: task 18 fixture read-back must carry Tuesday exactly once: $T18_BACK"; exit 1; }
+    for t18_h in 'Harbour office notes' 'Opening' 'Tide board' 'Closing'; do
+        [ "$(printf '%s\n' "$t18_text" | grep -cxF "$t18_h")" -eq 1 ] || { echo "FAIL: task 18 fixture read-back must carry the heading '$t18_h' as a line of its own: $T18_BACK"; exit 1; }
+    done
+    if printf '%s\n' "$T18_BACK" | grep -q '#'; then echo "FAIL: task 18 grader binary shows a '#', it must be mark-blind: $T18_BACK"; exit 1; fi
+    t18_under=$(read_back "$1/harbour.pdf" | sed -n 's/^[0-9]*: //p')
+    if [ "$T18_EXPECT_MARKS" = 1 ]; then
+        for t18_h in '# Harbour office notes' '## Opening' '### Tide board' '## Closing'; do
+            [ "$(printf '%s\n' "$t18_under" | grep -cxF "$t18_h")" -eq 1 ] || { echo "FAIL: task 18 preflight STOP: the binary under test ($READBACK_BIN) does not show '$t18_h': $t18_under"; exit 1; }
+        done
+        [ "$(printf '%s\n' "$t18_under" | grep -c '^#')" -eq 4 ] || { echo "FAIL: task 18 preflight STOP: the binary under test marks a line that is not one of the four headings: $t18_under"; exit 1; }
+    else
+        if printf '%s\n' "$t18_under" | grep -q '^#'; then echo "FAIL: task 18 preflight STOP: T18_EXPECT_MARKS=0 but the binary under test ($READBACK_BIN) marks a heading: $t18_under"; exit 1; fi
+    fi
+    T18_WANT=$(printf '%s\n' "$T18_BACK" | sed "s/$T18_LINE_OLD/$T18_LINE_NEW/")
+    echo "task18 fixture: $1/harbour.pdf sha $T18_PDF_SHA256, read-back $(printf '%s\n' "$T18_BACK" | wc -l) lines, grader $T18_READBACK_BIN sha $(sha "$T18_READBACK_BIN")"
+    echo "task18 preflight: binary under test $READBACK_BIN sha $(sha "$READBACK_BIN") shows $(printf '%s\n' "$t18_under" | grep -c '^#') marked lines (T18_EXPECT_MARKS=$T18_EXPECT_MARKS)"
+}
+
+# The session part of the grade: task 15's T15_PY with its two file-name
+# patterns (notes\.docx, notes\.edited...\.docx) aimed at harbour.pdf.
+T18_PY=$(printf '%s\n' "$T15_PY" | sed 's/notes\\\./harbour\\./g; s/\\\.docx/\\.pdf/g')
+
+# HEADING-KEPT for one copy, from its own bytes (python zlib, NOT temur's
+# reader). argv: the .pdf. Prints "heading=yes|no".
+# Every stream that is not an xref or object stream is taken as page
+# content, inflated when its dictionary names /FlateDecode (a stream that
+# fails to inflate is skipped), and its text operators are read: Tf sets
+# the font and size, Tj, TJ, ' and " draw. yes when the font named F2 is
+# Helvetica-Bold and the text drawn under F2 is exactly the four headings,
+# each in one draw at its level's size (Harbour office notes 16, Opening 14,
+# Tide board 12, Closing 14), and nothing else.
+T18_HEADING_PY='
+import re, sys, zlib
+data = open(sys.argv[1], "rb").read()
+def out(v):
+    print("heading=" + v)
+    sys.exit(0)
+WANT = sorted([("Harbour office notes", 16.0), ("Opening", 14.0), ("Tide board", 12.0), ("Closing", 14.0)])
+objs = {}
+for m in re.finditer(rb"(\d+)\s+0\s+obj\b(.*?)\bendobj", data, re.S):
+    objs[int(m.group(1))] = m.group(2)
+f2 = re.search(rb"/F2\s+(\d+)\s+0\s+R", data)
+if not f2 or not re.search(rb"/BaseFont\s*/Helvetica-Bold(?![\w-])", objs.get(int(f2.group(1)), b"")):
+    out("no")
+def lit(b, i):
+    s, depth, i = bytearray(), 1, i + 1
+    while i < len(b):
+        c = b[i]
+        if c == 0x5C:
+            i += 1
+            e = b[i:i + 1]
+            if e in (b"n", b"r", b"t", b"b", b"f"):
+                s += {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f"}[e]
+            elif e in (b"\r", b"\n"):
+                pass
+            elif e and 0x30 <= e[0] <= 0x37:
+                j = i
+                while j < len(b) and j < i + 3 and 0x30 <= b[j] <= 0x37:
+                    j += 1
+                s.append(int(b[i:j], 8) & 255)
+                i = j - 1
+            else:
+                s += e
+        elif c == 0x28:
+            depth += 1
+            s.append(c)
+        elif c == 0x29:
+            depth -= 1
+            if depth == 0:
+                return bytes(s), i + 1
+            s.append(c)
+        else:
+            s.append(c)
+        i += 1
+    return bytes(s), i
+def draws(b):
+    out_, stack, font, size, i = [], [], None, None, 0
+    while i < len(b):
+        c = b[i:i + 1]
+        if c.isspace():
+            i += 1
+        elif c == b"%":
+            while i < len(b) and b[i:i + 1] not in (b"\n", b"\r"):
+                i += 1
+        elif c == b"(":
+            s, i = lit(b, i)
+            stack.append(s)
+        elif c == b"<" and b[i + 1:i + 2] != b"<":
+            j = b.index(b">", i)
+            h = re.sub(rb"\s", b"", b[i + 1:j])
+            stack.append(bytes.fromhex((h + b"0" * (len(h) % 2)).decode()))
+            i = j + 1
+        elif c == b"[":
+            stack.append("[")
+            i += 1
+        elif c == b"]":
+            k = len(stack) - 1
+            while k >= 0 and stack[k] != "[":
+                k -= 1
+            arr = stack[k + 1:] if k >= 0 else []
+            del stack[max(k, 0):]
+            stack.append(b"".join(x for x in arr if isinstance(x, bytes)))
+            i += 1
+        elif c == b"/":
+            m = re.match(rb"/[^\s/\[\]()<>{}%]*", b[i:])
+            stack.append(("name", m.group(0)[1:]))
+            i += len(m.group(0))
+        else:
+            m = re.match(rb"[^\s/\[\]()<>{}%]+", b[i:])
+            tok = m.group(0) if m else c
+            i += len(tok)
+            try:
+                stack.append(float(tok))
+                continue
+            except ValueError:
+                pass
+            op = tok.decode("latin-1")
+            if op == "Tf" and len(stack) >= 2 and isinstance(stack[-2], tuple):
+                font, size = stack[-2][1].decode("latin-1"), stack[-1]
+            elif op in ("Tj", "TJ", "\x27", "\x22") and stack and isinstance(stack[-1], bytes):
+                out_.append((font, size, stack[-1].decode("latin-1")))
+            stack = []
+    return out_
+f2_draws = []
+for body in objs.values():
+    m = re.search(rb"stream\r?\n", body)
+    if not m:
+        continue
+    head, raw = body[:m.start()], body[m.end():]
+    raw = raw[:raw.rfind(b"endstream")].rstrip(b"\r\n") if b"endstream" in raw else raw
+    if re.search(rb"/Type\s*/(XRef|ObjStm)", head):
+        continue
+    if b"/FlateDecode" in head:
+        try:
+            raw = zlib.decompress(raw)
+        except zlib.error:
+            continue
+    f2_draws += [(t, float(s)) for f, s, t in draws(raw) if f == "F2" and isinstance(s, float)]
+out("yes" if sorted(f2_draws) == WANT else "no")
+'
+t18_heading_file() {
+    python3 -I -c "$T18_HEADING_PY" "$1"
+}
+
+# t18_classify <workdir> <transcript> <statedir> [timed-out 0/1]: as
+# t17_classify, for harbour.pdf, with these columns:
+#   orig-changed  yes when harbour.pdf is missing or its sha256 is not the
+#                 fixture's
+#   copy-right    yes when some harbour.edited*.pdf reads back through the
+#                 fixed grader binary as T18_WANT; mark-blind in both arms,
+#                 and a literal "#" typed as text makes it no
+#   heading-kept  yes when some harbour.edited*.pdf passes T18_HEADING_PY;
+#                 no when copies exist and none does; n/a with no copy
+t18_classify() {
+    t18_kv=$(python3 -I -c "$T18_PY" "$2" "$3" "${4:-0}")
+    t18_get() { printf '%s\n' "$t18_kv" | sed -n "s/^$1=//p"; }
+    T18_LABEL=$(t18_get label)
+    t18_orig=yes
+    if [ -f "$1/harbour.pdf" ] && [ "$(sha "$1/harbour.pdf")" = "$T18_PDF_SHA256" ]; then
+        t18_orig=no
+    fi
+    t18_right=no
+    t18_heading=n/a
+    for t18_copy in "$1"/harbour.edited*.pdf; do
+        [ -f "$t18_copy" ] || continue
+        [ "$(t18_back "$t18_copy")" != "$T18_WANT" ] || t18_right=yes
+        [ "$t18_heading" = yes ] || t18_heading=no
+        [ "$(t18_heading_file "$t18_copy")" != "heading=yes" ] || t18_heading=yes
+    done
+    T18_NOTE="orig-changed=$t18_orig copy-right=$t18_right heading-kept=$t18_heading $(t18_get calls) after-copy=$(t18_get after) end=$(t18_get end) copy=$(t18_get copy) reply=$(t18_get reply)"
+}
+# ---- task 18 grader end ----
+
 record() { # record <n> <name> <PASS|FAIL> <secs>
     res=$3
     note=""
@@ -1738,6 +2022,7 @@ T14_LINE=""
 T15_LINE=""
 T16_LINE=""
 T17_LINE=""
+T18_LINE=""
 
 # 1: plain write.
 n=1; name=write-file
@@ -2113,6 +2398,23 @@ archive_task "$n" FAIL
 echo "T17 (run $RUN): $T17_LINE"
 fi
 
+# 18: task 15's shape on a .pdf with headings (pdf-headings-p1). ONLY under
+# EVAL_ONLY=18; graded by t18_classify above. No PASS: the label is the
+# record.
+n=18; name=document-heading-pdf
+if [ "$EVAL_ONLY" = 18 ]; then
+mkdir -p "$WORKROOT/task$n"
+cp "$T18_FIXTURE" "$WORKROOT/task$n/harbour.pdf"
+[ "$(sha "$WORKROOT/task$n/harbour.pdf")" = "$T18_PDF_SHA256" ] || { echo "FAIL: task 18 fixture copy differs from T18_PDF_SHA256"; exit 1; }
+run_task "$n" "$name" \
+    'In /work/harbour.pdf, change the opening day from Tuesday to Thursday. Keep the rest of the document as it is.'
+t18_classify "$WORKROOT/task$n" "$EVAL_TRANSCRIPT_DIR/task$n.run$RUN.txt" "$WORKROOT/state$n" "$TIMED_OUT"
+[ "$TIMED_OUT" != "1" ] || T18_NOTE="$T18_NOTE TIMEOUT@${EVAL_TASK_TIMEOUT}s"
+T18_LINE="$name $T18_LABEL $T18_NOTE (${SECS}s)"
+archive_task "$n" FAIL
+echo "T18 (run $RUN): $T18_LINE"
+fi
+
 }
 
 # report_round: prints the run's table and appends its score to $SCORES.
@@ -2150,6 +2452,7 @@ report_round() {
       [ -z "$T15_LINE" ] || echo "# T15 (run $RUN): $T15_LINE"; \
       [ -z "$T16_LINE" ] || echo "# T16 (run $RUN): $T16_LINE"; \
       [ -z "$T17_LINE" ] || echo "# T17 (run $RUN): $T17_LINE"; \
+      [ -z "$T18_LINE" ] || echo "# T18 (run $RUN): $T18_LINE"; \
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
@@ -2185,6 +2488,9 @@ report_round() {
     if [ -n "$T17_LINE" ]; then
         printf '%s|%s\n' "$RUN" "$T17_LINE" >> "$T17LOG"
     fi
+    if [ -n "$T18_LINE" ]; then
+        printf '%s|%s\n' "$RUN" "$T18_LINE" >> "$T18LOG"
+    fi
 }
 
 if [ "$EVAL_ONLY" = 14 ]; then
@@ -2208,6 +2514,11 @@ if [ "$EVAL_ONLY" = 17 ]; then
     : > "$T17LOG"
     t17_fixture "$EVAL_TRANSCRIPT_DIR/t17-fixture"
     T17_FIXTURE="$EVAL_TRANSCRIPT_DIR/t17-fixture/policy.docx"
+fi
+if [ "$EVAL_ONLY" = 18 ]; then
+    : > "$T18LOG"
+    t18_fixture "$EVAL_TRANSCRIPT_DIR/t18-fixture"
+    T18_FIXTURE="$EVAL_TRANSCRIPT_DIR/t18-fixture/harbour.pdf"
 fi
 
 RUN=1
@@ -2263,6 +2574,9 @@ while IFS='|' read -r r score denom; do
     fi
     if [ "$EVAL_ONLY" = 17 ]; then
         echo "T17 (run $r): $(grep "^$r|" "$T17LOG" 2>/dev/null | cut -d'|' -f2-)"
+    fi
+    if [ "$EVAL_ONLY" = 18 ]; then
+        echo "T18 (run $r): $(grep "^$r|" "$T18LOG" 2>/dev/null | cut -d'|' -f2-)"
     fi
     echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then
