@@ -1696,9 +1696,22 @@ cannot read one.
 
 | extension | what comes back |
 |---|---|
-| `.pdf` | the text layer, page by page |
+| `.pdf` | the text layer, page by page, a line set larger than the body text starting with Markdown `#`, `##` or `###` |
 | `.xlsx` `.xlsm` `.xls` `.ods` | one block per sheet, `== Sheet: <name> ==` then rows as CSV lines |
 | `.docx` | paragraphs as lines, a heading paragraph starting with Markdown `#` marks, one per level up to six (Title and Heading 1 get one), a paragraph in a Word list starting with `- ` or `N. ` and indented under its parent item, with a blank line around each run of list items, tables as tab-separated rows; in a body paragraph or list item, bold and italic runs as Markdown `**bold**`, `*italic*` and `***both***`, and a paragraph whose formatting cannot be written as Markdown that parses back to the same spans comes back plain |
+
+A PDF stores no heading styles, only the size each character is drawn
+at, so a `.pdf` read finds headings by size and marks them with the
+same `# `, `## ` and `### ` a `.docx` read prints. The body size is
+the most common size, counted by characters, leaving out monospace
+lines. A line is a heading when every character on it is one size and
+that size is more than 1.05 times the body size: 1.40 times or more
+gets `#`, 1.20 times or more gets `##`, anything smaller gets `###`.
+A line mixing two sizes is not marked, and a monospace line, code, is
+never marked. The rule goes by size only, so a bold heading set at the
+body size is not marked, and a large line that is not a heading, a
+subtitle on a cover page or a big number, is marked. A PDF temur wrote
+reads back with its headings at the levels they were written with.
 
 Spreadsheet cells come back as their CACHED VALUES: a cell holding
 `=SUM(B2:B8)` reads as `47`, what a person looking at the sheet sees.
