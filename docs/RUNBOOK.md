@@ -21042,3 +21042,256 @@ HEAD` was logged at the start of every gate and eval run.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.10 ship record
+
+2026-12-16 (cut) and 2026-12-17 (tag). **Fixes after v0.46.9, shipped
+at tag `v0.46.10`.** A PATCH release: a `.pdf` read marks headings
+with `#`, `##` and `###` by font size, so a `.pdf` rewritten from what
+temur read keeps its headings. The range is `5786857..ee291cd`, 6
+commits:
+
+- read: `8d0e030` (mark headings in a .pdf by font size)
+- comments: `0fe40b1` (office: comments say nested list items keep
+  their depth)
+- eval: `1109366` (task 18 changes one word in a .pdf with headings)
+- text: `79db402` (USAGE says a .pdf read marks headings)
+- the docs (`a6b1297`) and the bump (`ee291cd`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 11 files changed, 936 insertions and
+34 deletions; under `src/` and `tests/`, 3 files, 569 insertions and
+17 deletions.
+
+- **Product code change:** a `.pdf` read takes the body size as the
+  most common character size, counted by non-space characters and
+  leaving out monospace lines (a tie goes to the smaller size). A line
+  whose characters are all one size, more than 1.05 times the body
+  size, is marked: `#` at 1.40 times or more, `##` at 1.20 times or
+  more, `###` below that. Monospace lines and lines mixing sizes are
+  not marked. A PDF without such lines reads as before. No prompt file
+  changed. The asset sizes changed (below).
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **Eval:** task 18 (document-heading-pdf) is new. It runs only under
+  `EVAL_ONLY=18`; `tests/harness_compare_drift.sh` now expects 18
+  extracted prompts.
+- **USAGE:** the `.pdf` row names the marks, and a new paragraph gives
+  the rule and its limits.
+
+### The fix's measurement
+
+The measurement behind the fix is the pdf-headings-p1 GPU A/B and the
+pdf-headings-p2 rerun, not this release's CPU smoke eval. Both used
+Qwen3.5-4B on task 18, 40 runs per arm, with arm A at v0.46.9 and arm
+B at `1109366`.
+
+| | A (v0.46.9) | B, p1 | B, p2 rerun | B pooled |
+| --- | --- | --- | --- | --- |
+| headings kept | 0/40 | 39/40 | 39/40 | 78/80 |
+| copy right | 27/40 | 39/40 | 39/40 | 78/80 |
+| original changed | 0/40 | 1/40 | 0/40 | 1/80 |
+
+**The pre-registered p1 rule was NOT met**, on its ORIG-CHANGED clause
+(B no higher than A), by one run. In B22 the model ran `python3 -c
+"..." > /work/harbour.pdf`. The container has no python3, but the
+shell had already truncated the redirect target, so the original was
+left at 0 bytes. There was no write call, so no copy, nudge or note.
+The operator chose a B-only rerun with its own pre-registered rule
+(originals changed 0/40, headings kept and copy right each at least
+36/40). The rerun passed: 0/40, 39/40 and 39/40. The operator then
+approved the ship with B22 disclosed.
+
+**Task 18 is new,** so it has no earlier numbers to compare with.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 2505 s (41m45s). Outside the nine: resume-feedback (D22),
+memo-docx and summary-pdf passed. **pdf-section (T62, task 13)
+FAILED:** "never quoted the section and ran bash 35 times (908s)". T59
+find-needle printed `glob=none none` (informational). Tasks 14 to 18
+are not in the default task list and did not run. A dry run of the
+task list at `ee291cd` with `EVAL_ONLY=15`, `16`, `17` and `18` showed
+each task, as controls.
+
+- **Task 13:** it reads a temur-written PDF, which now reads back with
+  its headings marked: the target section reads `## Maintenance
+  Backlog` where v0.46.9 gave `Maintenance Backlog`. In the 11 earlier
+  v0.46.x ship evals the task passed 8 times and failed 3 (v0.46.6-r2,
+  v0.46.7, v0.46.8). This run had the same shape as those failures:
+  two reads, then bash, two compactions, and a stop by the repeat
+  guard. Planning ruled it not blocking, with no rerun (STOP 1
+  rulings, below).
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was the tools
+  test binary `tools-04ec39e328235e50`, built by the step 5 gate.
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256 (`9e520e85...`).
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`, and its summary names
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 41 of 42 samples.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.9 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,793,044 | 8.79 | 8,788,276 | +4,768 | 1,206,956 under |
+| x86_64 | 10,397,008 | 10.40 | 10,392,464 | +4,544 | 397,008 over |
+| aarch64 | 8,452,632 | 8.45 | 8,448,984 | +3,648 | 1,547,368 under |
+| armv7 | 8,146,000 | 8.15 | 8,141,808 | +4,192 | 1,854,000 under |
+
+The README gives exact sizes: 8,793,044 bytes on i686 and 10,397,008
+bytes on x86_64, equal to the gated assets. They were measured before
+the docs commit from a build with the bump applied in the working tree
+only, then reverted, so the version string matched what ships. The
+i686 asset is 206,956 bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v04610/`. The test-result sums
+below strip ANSI codes, ESC ( B, the \x0e/\x0f bytes and CR. `git
+rev-parse HEAD` was logged at the start of every gate and eval run.
+
+- **Nothing on :8080:** every gate ran with nothing answering on
+  127.0.0.1:8080. Before and after each release.sh run: 0 listeners,
+  0 temur-llama containers, and `curl http://127.0.0.1:8080/health`
+  returned 000 (rc=7). During the runs the port was probed with each
+  memory sample: 32 and 60 samples in the gate and 9 and 15 in the
+  final run, all with 0 listeners.
+- **Memory rule:** each release.sh run and the size build started with
+  no cargo or rustc running and `CARGO_BUILD_JOBS=2`, with `free -m`
+  sampled every 30 s (stop below 512 MiB available). The lowest
+  sample in the gate was 6,365 MiB available, and 6,307 MB from the
+  15 s sampler beside it; in the final run 9,097 MiB and 8,967 MB; in
+  the size build 7,560 MiB. Swap used stayed between 163 and 171 MiB.
+  The rule never fired. The eval ran without the 30 s sampler (see
+  Corrections); its own once-a-minute sampler read a lowest 6,765 MiB
+  available.
+- **serve.sh:** `git diff --stat 5786857 HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.10` exited 0 and changed the
+  pinning files: Cargo.toml, the temur entry in Cargo.lock, install.sh,
+  and 6 README pin lines. The size figures were updated in the docs
+  commit. Nothing was reverted.
+- **release.sh at `ee291cd`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,648 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8793044 bytes, 206956
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD (release.sh does
+    not call them): `scripts/metadata_drift.sh` matched all 4
+    profiles, and `scripts/install_test.sh` passed 6/6. Its busybox
+    cases are served by busybox httpd on 127.0.0.1:8081-8083 inside
+    the test container.
+- **Final release.sh at the tag:** exited 0 with the same counts (54
+  lines, 3,648 passed, 0 failed). Its `SHA256SUMS` is byte-identical
+  to the gate's (sha256 `a716b57b...`). A container plan was logged
+  before it.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.10` points at `ee291cd`, tag object
+  `77e2289cdb231ecc3d564ddbaf0cf446e2b15e98`. The message is
+  `temur v0.46.10 - a .pdf read marks headings`.
+- **Push:** `git push origin main v0.46.10` moved main
+  `5786857..ee291cd` and added the tag. The remote carries 74 tags.
+- **CI:** run 50060052722 on `ee291cd` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.10`, release
+  id 486398007.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.10 section body (140 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG and ROADMAP are dated 2026-12-16, the cut
+  date. The tag was made 2026-12-17T13:03:06Z and the release
+  published 2026-12-17T13:15:04Z (UTC), 08:03 and 08:15 local, the next
+  day. Planning ruled to keep 2026-12-16 with no fix commit.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.10`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `9e520e850c26d074f5e436cd7babe6aa94a00b723544aa7e688b41bfa5964a08` |
+| x86_64-unknown-linux-musl | `386769a41c3c0cfe34a08277c44da7a96abe83b5892e5c51ed55ff326c262519` |
+| aarch64-unknown-linux-musl | `229551a4cba2ae5739745e7dc7cf0babdf63eaf0969cde0aba3f4a8a71325a69` |
+| armv7-unknown-linux-musleabihf | `c36beff36404fdd19aa4a394e34a6af142b9a1f2ca38357304515c069de33849` |
+| SHA256SUMS (432 bytes) | `a716b57b93cd6591f65a1f41b00f1717cb76bc7ef022d35e08e932cd13bde03b` |
+
+### STOP rulings
+
+Planning verified STOP 1 (report sha256 `87a22284...`) and ruled, in
+`stop1-rulings.txt`: task 13's failure is not blocking and is
+disclosed below, with no rerun; corrections 1 to 5 are contained; the
+CHANGELOG and ROADMAP keep 2026-12-16; the tag message is approved.
+Planning gave its word for the tag, push and release. The operator
+typed their own go in the implementing session, and the pushes
+followed it. A relayed delegation of the operator's word to planning
+was declined by the implementing session and withdrawn by planning.
+
+### Corrections
+
+- **Implementation, STOP 1 report:** each wrong assumption is named:
+  1. The v0.46.9 container-plan correction was assumed to be met by
+     the eval plan alone. A plan goes in before any podman command,
+     and check.sh (inside release.sh) runs podman; none was logged
+     before the step 5 release.sh. This repeats v0.46.9 correction 1.
+     A plan was logged before the final release.sh.
+  2. The installer test plan first said the busybox cases use file://
+     mirrors; they are served by busybox httpd inside the container.
+     Fixed before the run. The v0.46.9 record says "against file://
+     mirrors, with no server"; it is left as written.
+  3. The delegation log first gave an estimated arrival time; it was
+     replaced by the time logged on receipt.
+  4. The task 13 history first counted this ship's own log directory
+     (12 earlier, 4 fails); the count is 11 earlier, 3 fails. A code
+     line range was also cited wrong. Both were fixed before sending.
+  5. The SHA256SUMS sha256 was typed by hand with one wrong digit; the
+     independent check caught it, and it was pasted from the file.
+- **Implementation, STOP 2 report:**
+  6. The eval's own once-a-minute sampler was assumed to be the memory
+     rule's sampler. The rule wants `free -m` every 30 s with a stop
+     below 512 MiB; v0.46.9 launched `memwatch.sh` beside the eval,
+     and this ship did not. The lowest reading was 6,765 MiB, so the
+     stop would not have fired, but the eval ran without it. Found
+     while writing this record.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The results outside the /9 are one run each.
+- task 13 failed in this ship's one CPU smoke run, the first ship eval
+  with heading marks in its read; one run, not measured further.
+- **One model, one task:** the fix was measured only on Qwen3.5-4B,
+  one task and one fixture. The fixture is built by the eval script's
+  generator, not by Word, LibreOffice or another real producer. No
+  real-world PDF was measured.
+- **Known limits:** a bold heading set at the body size is not marked,
+  and a large line that is not a heading (a cover subtitle, a big
+  number) is marked. Unit tests pin both as known limits.
+- **Shell redirects:** a shell redirect into the original (B22) is
+  not prevented or reported. The bash note watches an original only
+  after temur has saved a copy beside it.
+- **Rendering:** the written copies were not opened in a PDF viewer in
+  this ship.
+- **The PDF writer:** unchanged, including its known issues (an HTML
+  comment joining a heading line, and the process-wide panic hook in
+  `pdf()`).
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with nothing on :8080.
+- **Assets:** no dogfood or soak of the published v0.46.10 asset has
+  run yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
