@@ -2,6 +2,12 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.10 - 2026-12-16
+
+- Reading a .pdf now marks headings with "#", "##" and "###" by font
+  size, so a .pdf rewritten from what temur read keeps its
+  headings.
+
 ## v0.46.9 - 2026-12-15
 
 - When temur has saved an edited document beside the original and

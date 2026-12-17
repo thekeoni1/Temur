@@ -1725,6 +1725,23 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.9 (v0.46.10, 2026-12-16)
+
+- Done: a .pdf read marks headings by font size (`8d0e030`); eval
+  task 18 changes one word in a .pdf with headings (`1109366`). Rule
+  from pdf-headings-p0 (35/35 headings on temur-written and synthetic
+  PDFs, 0 wrong). GPU, Qwen3.5-4B, task 18, nudge on: headings kept
+  39/40 against 0/40 on v0.46.9, copy right 39/40 against 27/40;
+  originals changed 1/40 against 0/40 (B22, a bash
+  `python3 -c ... > harbour.pdf` that truncated the file; python3 is
+  not in the container). A rerun of the new build alone: originals
+  changed 0/40, headings kept 39/40, copy right 39/40.
+- Known limit: headings are found by size only: a bold heading at
+  body size is missed and a large non-heading line is marked; no PDF
+  from Word, LibreOffice or another real producer was measured; a
+  shell redirect into the original can still destroy it, and temur
+  does not stop or report that.
+
 ### Fixes after v0.46.8 (v0.46.9, 2026-12-15)
 
 - Done: bash reports a change to an original temur saved a copy
