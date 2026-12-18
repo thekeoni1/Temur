@@ -21295,3 +21295,269 @@ was declined by the implementing session and withdrawn by planning.
   run yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.11 ship record
+
+2026-12-18 (cut and tag). **Fixes after v0.46.10, shipped at tag
+`v0.46.11`.** A PATCH release: when a shell command changes, empties
+or deletes a document temur has read, the command's result now says
+so. The range is `1e1496a..7d07348`, 6 commits:
+
+- bash: `35a59db` (say when a command changes a document you read)
+- tests: `8fb6e87` (replay B22 and t13 A4 through the real binary)
+- bash: `1ae73b5` (the emptied note says before it ran; own-write test)
+- text: `3be2075` (USAGE says bash reports a change to a document you
+  read)
+- the docs (`32c10f2`) and the bump (`7d07348`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 11 files changed, 675 insertions and
+22 deletions; under `src/` and `tests/`, 4 files, 615 insertions and
+12 deletions.
+
+- **Product code change:** a successful `read` of a `.pdf`, `.docx`,
+  `.xlsx`, `.xlsm`, `.xls` or `.ods` now has bash fingerprint the file
+  the way it already fingerprinted an original temur saved an edit
+  beside. After each bash command that ran, a document that changed,
+  went to 0 bytes or no longer exists gets a note ending "temur kept
+  no copy of it." The emptied note gives the size before the command
+  ran. A `.docx` or `.xlsx` that changed and no longer opens gets the
+  existing open-problem clause. Saved-beside notes are unchanged, and
+  non-documents are never watched. temur's own `.edited` copies are
+  watched once read; the operator ruled to keep that (STOP rulings,
+  below). No prompt file changed. The asset sizes changed (below).
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **Tests:** `tests/tools.rs` covers the note forms through the bash
+  tool, and `tests/cli.rs` replays the B22 and t13 A4 commands through
+  the real binary against a scripted server, with only `sh` on PATH.
+- **USAGE:** a new paragraph after the saved-beside notes gives the
+  three no-copy note forms and their limits.
+
+### The fix's measurement
+
+The measurement behind the fix is the redirect-wipe-p1 GPU A/B, not
+this release's CPU smoke eval. It used Qwen3.5-4B on task 18 with the
+nudge on, 40 runs per arm, arm A at v0.46.10 and arm B at `1ae73b5`.
+
+| | A (v0.46.10) | B (`1ae73b5`) |
+| --- | --- | --- |
+| original changed | 1/40 | 0/40 |
+| copy right | 39/40 | 40/40 |
+| headings kept | 40/40 | 40/40 |
+| runs with a note | 0/40 (2 not known, compacted) | 2/40 |
+
+**The pre-registered rule:** clauses 1 to 3 (originals changed, copy
+right and headings kept, each no worse than A) were met. **Clause 4
+was NOT MET AS WORDED.** It required every B run with a note to have a
+bash change to `harbour.pdf`. The two B runs with a note, B7 and B27,
+had none. Their notes named `harbour.edited.pdf`, temur's own saved
+copy, which the model had read and then removed with `rm -f`. Planning
+read the clause as met in substance: every note followed a real
+deletion, and none was on a non-document. The clause's wording assumed
+only the original is watched. The operator ruled to keep watching
+temur's own copies.
+
+**A24:** arm A's one changed original came from a multi-line `perl`
+that opened `$ARGV[0]` (`/work/harbour.pdf`) for writing and left it
+at 995 bytes (fixture 1045). The cause was found by hand. The
+analyzer flagged a different A24 call instead, a `perl` read, and
+missed the write because its path came in through `$ARGV`.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 1586 s (26m26s). Outside the nine: resume-feedback (D22),
+memo-docx, summary-pdf and pdf-section (T62, task 13) passed. T59
+find-needle printed `glob=none none` (informational). Tasks 14 to 18
+are not in the default task list and did not run. A dry run of the
+task list at `7d07348` with `EVAL_ONLY=14`, `15`, `16`, `17` and `18`
+showed each task, as controls.
+
+- **Task 13:** passed: "quoted the section, no bash (210s)". The
+  transcript shows three reads of the PDF and one grep for
+  "Maintenance Backlog", with a context warning at about 7,478 of
+  8,192 tokens, then the quoted sentence. There was no bash call and
+  no compaction. At v0.46.10 the task failed (ruled not blocking).
+- **No watch note:** no eval transcript carries a watch note.
+- Setup: Qwen3.5-4B Q4_K_M, window 8192. `READBACK_BIN` was the tools
+  test binary `tools-013735c6c3fb4b1e`, built by the step 5 gate.
+- The eval ran on a copy of the staged asset named `temur`, with the
+  same sha256 (`86d4ad63...`).
+- **Its own server, not serve.sh:** `scripts/weak_model_eval.sh` starts
+  its own server in a `--network none` pod. Its log reads:
+  `server starting (ctx 8192, --jinja, server flags --reasoning off
+  --cache-ram 0)`, and its summary names
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`.
+- **Servers:** no llama-server process was running before or after
+  the eval (`pgrep -x llama-server` 0, no temur-llama container,
+  nothing on :8080). During the eval the same check counted 1 process
+  in 26 of 27 samples.
+- **Memory:** `memwatch.sh` ran beside the eval (53 samples, every
+  30 s). Its lowest sample was 6,731 MiB available, and the eval's own
+  once-a-minute sampler read the same.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.10 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,795,156 | 8.80 | 8,793,044 | +2,112 | 1,204,844 under |
+| x86_64 | 10,398,672 | 10.40 | 10,397,008 | +1,664 | 398,672 over |
+| aarch64 | 8,454,168 | 8.45 | 8,452,632 | +1,536 | 1,545,832 under |
+| armv7 | 8,148,176 | 8.15 | 8,146,000 | +2,176 | 1,851,824 under |
+
+The README gives exact sizes: 8,795,156 bytes on i686 and 10,398,672
+bytes on x86_64, equal to the gated assets. They were measured before
+the docs commit from a build with the bump applied in the working tree
+only, then reverted, so the version string matched what ships. The
+i686 asset is 204,844 bytes under the 9,000,000 check.
+
+### Gates
+
+Logs are in `/home/dev/release-logs/v04611/`. The test-result sums
+below strip ANSI codes, ESC ( B, the \x0e/\x0f bytes and CR. `git
+rev-parse HEAD` was logged at the start of every gate and eval run.
+
+- **Nothing on :8080:** every gate ran with nothing answering on
+  127.0.0.1:8080. Before and after each release.sh run: 0 listeners,
+  0 temur-llama containers, and `curl http://127.0.0.1:8080/health`
+  returned 000 (rc=7). During the runs the port was probed with each
+  memory sample: 32 and 57 samples in the gate and 7 and 13 in the
+  final run, all with 0 listeners.
+- **Memory rule:** each release.sh run and the size build started with
+  no cargo or rustc running and `CARGO_BUILD_JOBS=2`, with `free -m`
+  sampled every 30 s (stop below 512 MiB available). The lowest
+  sample in the gate was 7,399 MiB available, and 6,616 MB from the
+  15 s sampler beside it; in the final run 9,108 MiB and 8,953 MB; in
+  the size build 7,563 MiB. Swap used stayed between 170 and 172 MiB.
+  The rule never fired. The eval's sampler is given above.
+- **serve.sh:** `git diff --stat 1e1496a HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.11` exited 0 and changed the
+  pinning files: Cargo.toml, the temur entry in Cargo.lock, install.sh,
+  and 6 README pin lines. The size figures were updated in the docs
+  commit. Nothing was reverted.
+- **release.sh at `7d07348`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,691 passed and 0 failed.
+  - The size check printed `OK(size): ... is 8795156 bytes, 204844
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD (release.sh does
+    not call them): `scripts/metadata_drift.sh` matched all 4
+    profiles, and `scripts/install_test.sh` passed 6/6. Its busybox
+    cases are served by busybox httpd on 127.0.0.1:8081-8083 inside
+    the test container.
+- **Final release.sh at the tag:** exited 0 with the same counts (54
+  lines, 3,691 passed, 0 failed). Its `SHA256SUMS` is byte-identical
+  to the gate's (sha256 `98a7e148...`). A container plan was logged
+  before it, as before the gate, the installer test and the eval.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.11` points at `7d07348`, tag object
+  `72bc417e5f9feaf53a41d8cf97948b8739eaf464`. The message is
+  `temur v0.46.11 - bash reports a change to a document temur has
+  read`.
+- **Push:** `git push origin main v0.46.11` moved main
+  `1e1496a..7d07348` and added the tag. The remote carries 75 tags.
+- **CI:** run 50320967864 on `7d07348` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.11`, release
+  id 488062607.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.11 section body (114 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG and ROADMAP are dated 2026-12-18. The tag
+  was made 2026-12-18T14:53:59Z and the release published
+  2026-12-18T15:05:00Z (UTC), the same day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.11`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `86d4ad6326fe70abe924c142427a3df202337219dc94dbd04b89f7929349f2c9` |
+| x86_64-unknown-linux-musl | `e52ed94e620579b30cb2dbe164c22847dffacea44fbb268657353e39c0dea9de` |
+| aarch64-unknown-linux-musl | `bb5ae65c8f63a65f82997818d1781d715cff8c480690937260241dc2b6bbfd59` |
+| armv7-unknown-linux-musleabihf | `7a2c42a52a4696f1f1284ff9da8e422c4a8c10264ba73026348040b12ff4d091` |
+| SHA256SUMS (432 bytes) | `98a7e14866bea46c579d734604040f72796a65df3ce729e1d2eb11ae85692eb9` |
+
+### STOP rulings
+
+Before the ship, the operator agreed with planning's recommendation on
+redirect-wipe-p1: keep the watch as built, including on temur's own
+saved copies, with no skip added, and ship it. Planning verified STOP
+1 (report sha256 `de0e4445...`) and ruled, in `stop1-rulings.txt`:
+the two USAGE wording nits (repeating that `touch` on a document over
+16 MiB counts as a change, and that the in-session `/resume` keeps the
+watch) are not edited before the tag and are carried to the next docs
+batch; corrections 1 to 8 are contained, with no rerun; the tag message
+is approved. Planning gave its word for the tag, push and release. The
+operator typed their own go in the implementing session, and the
+pushes followed it.
+
+### Corrections
+
+- **Implementation, STOP 1 report:** each wrong assumption is named.
+  All came from the independent check and were fixed or disclosed
+  before sending:
+  1. The step 2 grep list was assumed to be allowed to name a file
+     without its lines and to leave out unrelated hits. The kickoff
+     says list every hit; the grep was re-run as two reproducible
+     commands (48 hits), all listed.
+  2. The end of the saved-beside USAGE paragraph was cited at :1789;
+     it ends at :1791.
+  3. A serve.sh recheck was reported without a log; it was then
+     logged.
+  4. The memory rule's `CARGO_BUILD_JOBS=2` was assumed to need no
+     export in the eval, which builds nothing; the eval scripts did
+     not export it (as at v0.46.10). Disclosed, not rerun.
+  5. The "paths only" script diffs also change the version in a
+     comment line. Disclosed.
+  6. The 15 to 18 controls were assumed to cover "14 to 18 do not
+     run"; task 14 had no control. One was added.
+  7. One task 13 transcript line was quoted where the kickoff asks for
+     the lines; all 16 were quoted.
+  8. The log hash list left out several files; it was regenerated over
+     the whole log directory.
+- **Implementation, STOP 2 report:**
+  9. The first release-body check stripped only the notes file and
+     printed 114 against 113 bytes; a raw comparison showed the body
+     and the file byte-identical at 114 bytes (`live-verify.txt`).
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The results outside the /9 are one run each. The
+  task 13 pass is one run; it failed at v0.46.10, and one pass does
+  not show the failure is gone.
+- **One model, one task:** the fix was measured only on Qwen3.5-4B,
+  one task (18) and one fixture.
+- **Replays:** the B22 and t13 A4 replays in `tests/cli.rs` use
+  synthetic PDFs built at the fixtures' sizes, not the eval's bytes.
+- **Nothing is prevented or undone:** temur reports a change and keeps
+  no copy of a document it only read, so an emptied or deleted
+  document is still lost. A safety copy is a later phase.
+- **bash reads:** a document read only through bash (`cat`, a script)
+  is not watched.
+- **.docx and .xlsx:** the GPU run used a `.pdf` only, so the
+  open-problem clause on the no-copy path was not exercised there. For
+  `.docx` it is covered by `tests/tools.rs`
+  `bash_breaking_a_read_docx_names_the_problem` and the unit test
+  `original_note_wording` in `src/tools/mod.rs`. No test covers the
+  `.xlsx` clause on the no-copy path.
+- **The analyzer:** it missed the A24 write (a path through `$ARGV`)
+  and flagged a read; the count was corrected by hand, and the script
+  is unchanged.
+- **The three cli tests:** against a real server on :8080 they are
+  still not measured; gates run with nothing on :8080.
+- **Assets:** no dogfood or soak of the published v0.46.11 asset has
+  run yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
