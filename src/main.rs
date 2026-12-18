@@ -778,6 +778,19 @@ fn repl(
     // T18 layer 3: the startup credential (already read above, or None)
     // registers for tool-output redaction.
     session.set_redaction_key(startup_key);
+    // safety-copy-p1: the read-time safety copy of documents, and the
+    // startup prune of copies older than 7 days. Never under --mock
+    // (fixtures must never touch real state), and not when the config turns
+    // it off; with no absolute state dir there is nowhere to keep them.
+    if mock.is_none() && cfg.document_copies_enabled() {
+        let xdg = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from);
+        if let Some(root) = temur::tools::originals_root(xdg.as_deref(), home.as_deref()) {
+            let now = std::time::SystemTime::now();
+            let id = format!("{}-{}", temur::session_store::archive_stamp(now), std::process::id());
+            temur::tools::prune_originals(&root, &id, now);
+            session.set_originals(root, id);
+        }
+    }
     // T69 1d: on a keyless openai-compat endpoint, ask the server what
     // doctor asks (does it drop the tool definitions?) while the UI comes
     // up. Never in replay or capture mode, never with a key, never on the

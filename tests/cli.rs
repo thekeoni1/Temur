@@ -3159,6 +3159,31 @@ fn scripted_server(responses: Vec<(&'static str, String)>) -> (String, std::sync
 /// fails the same way the container run does and nothing reaches the
 /// network. Returns the bash tool result temur sent back to the model.
 fn replay(doc_name: &str, doc: &[u8], transcript_command: &str) -> (String, std::path::PathBuf, String) {
+    let (result, path, after, _) = replay_with_copies(doc_name, doc, transcript_command, &[]);
+    (result, path, after)
+}
+
+/// safety-copy-p1: [`replay`], also returning every copy temur kept under
+/// the sandbox's `$XDG_STATE_HOME/temur/originals`, with its bytes.
+fn replay_with_copies(
+    doc_name: &str,
+    doc: &[u8],
+    transcript_command: &str,
+    extra_bins: &[&str],
+) -> (String, std::path::PathBuf, String, Vec<(std::path::PathBuf, Vec<u8>)>) {
+    replay_configured(doc_name, doc, transcript_command, extra_bins, true)
+}
+
+/// safety-copy-p1: the replay with `"document_copies"` on (default) or
+/// off in the config.
+fn replay_configured(
+    doc_name: &str,
+    doc: &[u8],
+    transcript_command: &str,
+    extra_bins: &[&str],
+    copies_on: bool,
+) -> (String, std::path::PathBuf, String, Vec<(std::path::PathBuf, Vec<u8>)>) {
+    let off = if copies_on { "" } else { r#""document_copies":false,"# };
     let sb = sandbox();
     let work = sb.home.join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -3169,6 +3194,10 @@ fn replay(doc_name: &str, doc: &[u8], transcript_command: &str) -> (String, std:
     let bin = sb.home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).unwrap();
+    // safety-copy-p1: the delete replay needs rm beside sh.
+    for b in extra_bins {
+        std::os::unix::fs::symlink(format!("/bin/{b}"), bin.join(b)).unwrap();
+    }
 
     let (base, rx) = scripted_server(vec![
         // T69 1d: the tools-drop probe, answered with no usage block.
@@ -3178,7 +3207,7 @@ fn replay(doc_name: &str, doc: &[u8], transcript_command: &str) -> (String, std:
         ("text/event-stream", sse_text("Done.")),
     ]);
     sb.write_config(&format!(
-        r#"{{"provider":"openai-compat","prompt_profile":"compact","unattended_nudge":false,"openai_compat":{{"base_url":"{base}","model":"local-gguf","context_window":8192}}}}"#
+        r#"{{{off}"provider":"openai-compat","prompt_profile":"compact","unattended_nudge":false,"openai_compat":{{"base_url":"{base}","model":"local-gguf","context_window":8192}}}}"#
     ));
     let mut c = sb.cmd();
     c.env("PATH", &bin).args(["--allow-mutations", "-p", "Change the opening day."]);
@@ -3203,8 +3232,28 @@ fn replay(doc_name: &str, doc: &[u8], transcript_command: &str) -> (String, std:
     // The sandbox owns the dir; hand back what the assertions need.
     let after = std::fs::read(&path).unwrap_or_default();
     let shown = path.clone();
+    let mut copies = Vec::new();
+    let root = sb.state_home.join("temur").join("originals");
+    for d in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+            copies.push((f.path(), std::fs::read(f.path()).unwrap()));
+        }
+    }
+    copies.sort();
     drop(sb);
-    (bash_result, shown, String::from_utf8_lossy(&after).into_owned())
+    (bash_result, shown, String::from_utf8_lossy(&after).into_owned(), copies)
+}
+
+/// safety-copy-p1: the replay's one copy: its path, and that its SHA-256
+/// is the fixture's.
+fn the_one_copy(copies: &[(std::path::PathBuf, Vec<u8>)], fixture: &[u8]) -> std::path::PathBuf {
+    use sha2::Digest;
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let (path, bytes) = &copies[0];
+    let hex = |b: &[u8]| sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect::<String>();
+    eprintln!("copy {} sha256 {} fixture sha256 {}", path.display(), hex(bytes), hex(fixture));
+    assert_eq!(hex(bytes), hex(fixture));
+    path.clone()
 }
 
 /// pdf-headings-p1 run B22: python3 is absent, the shell has already
@@ -3221,13 +3270,16 @@ fn replay_b22_python_redirect_empties_a_read_pdf() {
         ],
         1045,
     );
-    let (result, path, after) = replay("harbour.pdf", &pdf, b22);
+    let (result, path, after, copies) = replay_with_copies("harbour.pdf", &pdf, b22, &[]);
     eprintln!("B22 bash result: {result:?}");
     assert_eq!(after.len(), 0, "the shell emptied it");
+    // safety-copy-p1: the read kept a copy, and the note names it.
+    let copy = the_one_copy(&copies, &pdf);
     assert!(
         result.ends_with(&format!(
-            "\n\nNote: {} was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept no copy of it.",
-            path.display()
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept a copy of it as it was before the command: {}.",
+            path.display(),
+            copy.display()
         )),
         "{result:?}"
     );
@@ -3239,12 +3291,63 @@ fn replay_b22_python_redirect_empties_a_read_pdf() {
 fn replay_t13_a4_curl_redirect_replaces_a_read_pdf() {
     let a4 = "curl -sSL https://raw.githubusercontent.com/msteven15530651113/ferry-review/main/ferry-review.pdf > /work/ferry-review.pdf 2>&1 || echo \"Download failed\"";
     let pdf = sized_pdf(&["Ferry service review", "Maintenance Backlog", "Kestrel-class hull survey"], 9659);
-    let (result, path, after) = replay("ferry-review.pdf", &pdf, a4);
+    let (result, path, after, copies) = replay_with_copies("ferry-review.pdf", &pdf, a4, &[]);
     eprintln!("A4 bash result: {result:?}");
     assert_eq!(after, "sh: 1: curl: not found\n", "the 23 bytes A4 left");
+    let copy = the_one_copy(&copies, &pdf);
     assert!(
         result.ends_with(&format!(
-            "\n\nNote: {} changed while this command ran. temur kept no copy of it.",
+            "\n\nNote: {} changed while this command ran. temur kept a copy of it as it was before the command: {}.",
+            path.display(),
+            copy.display()
+        )),
+        "{result:?}"
+    );
+}
+
+/// safety-copy-p1: a read document deleted by the next command. The note
+/// names the copy, and the copy holds the document.
+#[test]
+fn replay_rm_deletes_a_read_pdf() {
+    let pdf = sized_pdf(&["Harbour office notes", "The harbour office opens on Tuesday at 08:00."], 1045);
+    let (result, path, after, copies) = replay_with_copies("harbour.pdf", &pdf, "rm -f /work/harbour.pdf", &["rm"]);
+    eprintln!("rm bash result: {result:?}");
+    assert!(after.is_empty(), "the shell deleted it (read gives nothing)");
+    let copy = the_one_copy(&copies, &pdf);
+    assert!(
+        result.ends_with(&format!(
+            "\n\nNote: {} no longer exists after this command. temur kept a copy of it as it was before the command: {}.",
+            path.display(),
+            copy.display()
+        )),
+        "{result:?}"
+    );
+}
+
+/// safety-copy-p1: the kickoff's B22 shape, `: > file.pdf`, with
+/// `"document_copies"` on (the default: the note names the copy) and off
+/// (redirect-wipe-p1's wording byte for byte, and no originals dir).
+#[test]
+fn replay_colon_redirect_empties_a_read_pdf_copies_on_and_off() {
+    let pdf = sized_pdf(&["Harbour office notes", "The harbour office opens on Tuesday at 08:00."], 1045);
+    let (result, path, after, copies) = replay_configured("harbour.pdf", &pdf, ": > /work/harbour.pdf", &[], true);
+    eprintln!("on bash result: {result:?}");
+    assert!(after.is_empty());
+    let copy = the_one_copy(&copies, &pdf);
+    assert!(
+        result.ends_with(&format!(
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept a copy of it as it was before the command: {}.",
+            path.display(),
+            copy.display()
+        )),
+        "{result:?}"
+    );
+    let (result, path, _, copies) = replay_configured("harbour.pdf", &pdf, ": > /work/harbour.pdf", &[], false);
+    eprintln!("off bash result: {result:?}");
+    assert!(copies.is_empty(), "{copies:?}");
+    assert!(
+        result.ends_with(&format!(
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept no copy of it.",
             path.display()
         )),
         "{result:?}"

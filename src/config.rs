@@ -391,6 +391,11 @@ pub struct Config {
     /// unattended session ends as it did before T61. `None` and `true`
     /// keep it on. Base config only, like `auto_compact` above.
     pub unattended_nudge: Option<bool>,
+    /// safety-copy-p1: `false` turns off the read-time safety copy of a
+    /// document (`$XDG_STATE_HOME/temur/originals/`), and with it the
+    /// startup prune of old copies. `None` and `true` keep it on. Base
+    /// config only, like `unattended_nudge` above.
+    pub document_copies: Option<bool>,
 }
 
 /// One named profile: a nickname bundling provider + model + endpoint +
@@ -673,6 +678,7 @@ impl Default for Config {
             cost_advisory_step_usd: None,
             auto_compact: None,
             unattended_nudge: None,
+            document_copies: None,
         }
     }
 }
@@ -748,6 +754,12 @@ impl Config {
     /// says `"unattended_nudge": false`.
     pub fn unattended_nudge_enabled(&self) -> bool {
         self.unattended_nudge.unwrap_or(true)
+    }
+
+    /// safety-copy-p1: whether the read tool keeps a copy of a document it
+    /// shows. On unless the config says `"document_copies": false`.
+    pub fn document_copies_enabled(&self) -> bool {
+        self.document_copies.unwrap_or(true)
     }
 
     /// Resolve and validate EVERY named profile eagerly. Called at startup so
@@ -1888,6 +1900,15 @@ mod tests {
         assert!(on.unattended_nudge_enabled());
         let off: Config = serde_json::from_str(r#"{"unattended_nudge": false}"#).unwrap();
         assert!(!off.unattended_nudge_enabled());
+    }
+
+    #[test]
+    fn document_copies_defaults_on_and_false_turns_it_off() {
+        assert!(Config::default().document_copies_enabled());
+        let on: Config = serde_json::from_str(r#"{"document_copies": true}"#).unwrap();
+        assert!(on.document_copies_enabled());
+        let off: Config = serde_json::from_str(r#"{"document_copies": false}"#).unwrap();
+        assert!(!off.document_copies_enabled());
     }
 
     #[test]

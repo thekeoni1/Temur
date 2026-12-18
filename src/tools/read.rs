@@ -278,6 +278,8 @@ impl Tool for ReadTool {
         // removes it. Only documents: a .txt or .py overwritten by bash is
         // an ordinary edit.
         if document.is_some() {
+            // safety-copy-p1: and keep a copy of it as it is now, silently.
+            ctx.keep_read_copy(&path);
             ctx.watch_read_document(&path);
         }
         // F28: the lines this read showed, keyed to the file as it was before

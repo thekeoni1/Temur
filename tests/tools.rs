@@ -7025,3 +7025,246 @@ fn bash_after_reading_only_a_txt_is_unchanged() {
     assert_eq!(bash(&reg, &mut ctx, dir.path(), "sed -i 's/Tuesday/Thursday/' a.txt"), "(no output)");
     assert_eq!(bash(&reg, &mut ctx, dir.path(), "printf '' > unread.pdf; rm a.txt; exit 3"), "(exit code 3)");
 }
+
+// --- safety-copy-p1: a read document is copied, and the note names the copy
+
+/// A one-page PDF padded inside its content stream to exactly `size`
+/// bytes (the same builder as tests/cli.rs), so a size can be chosen.
+fn sized_pdf(size: u64) -> Vec<u8> {
+    let text = "BT\n/F1 12 Tf\n72 720 Td\n(Harbour office notes) Tj\nET\n";
+    let build = |pad: usize| -> Vec<u8> {
+        let stream = format!("{text}{}\n", " ".repeat(pad));
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        out
+    };
+    let mut pad = 0i64;
+    for _ in 0..8 {
+        let len = build(pad as usize).len() as i64;
+        if len == size as i64 {
+            return build(pad as usize);
+        }
+        pad += size as i64 - len;
+        assert!(pad >= 0, "the text alone is over {size} bytes");
+    }
+    panic!("no padding gives exactly {size} bytes");
+}
+
+/// A session that keeps copies under `<dir>/state/originals`.
+fn copying_ctx(dir: &std::path::Path) -> (ToolCtx, std::path::PathBuf) {
+    let root = dir.join("state").join("originals");
+    let mut ctx = ctx_in(dir);
+    ctx.set_originals(root.clone(), "20261218-120000-42".into());
+    (ctx, root)
+}
+
+/// Every kept copy under `root`, sorted.
+fn kept_copies(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+            out.push(f.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+fn kept_sentence(copy: &std::path::Path) -> String {
+    format!("temur kept a copy of it as it was before the command: {}.", copy.display())
+}
+
+#[test]
+fn safety_copy_a_read_document_gets_one_copy_with_its_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    let copies = kept_copies(&root);
+    assert_eq!(copies, [root.join("20261218-120000-42").join("1-notes.pdf")]);
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), std::fs::read(&doc).unwrap());
+}
+
+/// The same bytes read again make no second copy, nor does a touch (mtime
+/// is not part of the key, Ruling c); a change and a read make a new one.
+#[test]
+fn safety_copy_one_copy_per_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    run(&reg, &mut ctx, "read", json!({"filePath": doc.to_str().unwrap()})).unwrap();
+    let f = std::fs::File::options().write(true).open(&doc).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    drop(f);
+    run(&reg, &mut ctx, "read", json!({"filePath": doc.to_str().unwrap()})).unwrap();
+    assert_eq!(kept_copies(&root).len(), 1);
+    let pdf2 = sized_pdf(2000);
+    std::fs::write(&doc, &pdf2).unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": doc.to_str().unwrap()})).unwrap();
+    let copies = kept_copies(&root);
+    assert_eq!(copies.len(), 2);
+    assert_eq!(std::fs::read(&copies[1]).unwrap(), pdf2);
+}
+
+#[test]
+fn safety_copy_never_for_a_non_document_or_a_guarded_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    let txt = dir.path().join("notes.txt");
+    std::fs::write(&txt, "Tuesday\n").unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": txt.to_str().unwrap()})).unwrap();
+    let secrets = dir.path().join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    std::fs::write(secrets.join("key"), "k").unwrap();
+    let guarded = secrets.join("doc.pdf");
+    std::fs::copy(office_fixture("synth-plain.pdf"), &guarded).unwrap();
+    ctx.guard = temur::tools::KeyGuard::from_paths([secrets.join("key")]);
+    assert!(run(&reg, &mut ctx, "read", json!({"filePath": guarded.to_str().unwrap()})).is_err());
+    assert!(!root.exists(), "nothing was copied, so no dir was made");
+}
+
+/// The three read-only note forms name the copy, and the copy holds the
+/// document as it was before the command.
+#[test]
+fn safety_copy_each_note_form_names_the_copy() {
+    for (cmd, form) in [
+        ("printf '' > notes.pdf", "was emptied by this command (0 bytes; it was 703 bytes before it ran)."),
+        ("echo err > notes.pdf", "changed while this command ran."),
+        ("rm notes.pdf", "no longer exists after this command."),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::standard();
+        let (mut ctx, root) = copying_ctx(dir.path());
+        let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+        let out = bash(&reg, &mut ctx, dir.path(), cmd);
+        let copy = &kept_copies(&root)[0];
+        assert!(
+            out.ends_with(&format!("\n\nNote: {} {form} {}", doc.display(), kept_sentence(copy))),
+            "{cmd}: {out:?}"
+        );
+        assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(office_fixture("synth-plain.pdf")).unwrap());
+    }
+}
+
+/// A copy of an older state is never named: after an outside change that
+/// was not read, the note is redirect-wipe-p1's; after a read of the new
+/// state, the new copy is named.
+#[test]
+fn safety_copy_a_stale_copy_is_never_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    std::fs::write(&doc, b"saved from another program").unwrap();
+    let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
+    assert!(
+        out.ends_with(&format!(
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 26 bytes before it ran). temur kept no copy of it.",
+            doc.display()
+        )),
+        "{out:?}"
+    );
+    let pdf = sized_pdf(1500);
+    std::fs::write(&doc, &pdf).unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": doc.to_str().unwrap()})).unwrap();
+    let out = bash(&reg, &mut ctx, dir.path(), "rm notes.pdf");
+    let copies = kept_copies(&root);
+    assert_eq!(copies.len(), 2);
+    assert!(out.ends_with(&kept_sentence(&copies[1])), "{out:?}");
+    assert_eq!(std::fs::read(&copies[1]).unwrap(), pdf);
+}
+
+/// Over 16 MiB: no copy and the "too large" wording; exactly 16 MiB is
+/// copied.
+#[test]
+fn safety_copy_over_16_mib_is_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    let big = dir.path().join("big.pdf");
+    let len = 16 * 1024 * 1024 + 1;
+    std::fs::write(&big, sized_pdf(len)).unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": big.to_str().unwrap()})).unwrap();
+    assert!(kept_copies(&root).is_empty());
+    let out = bash(&reg, &mut ctx, dir.path(), "rm big.pdf");
+    assert!(
+        out.ends_with(&format!(
+            "\n\nNote: {} no longer exists after this command. temur kept no copy of it: it is too large ({len} bytes).",
+            big.display()
+        )),
+        "{out:?}"
+    );
+    let edge = dir.path().join("edge.pdf");
+    std::fs::write(&edge, sized_pdf(16 * 1024 * 1024)).unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": edge.to_str().unwrap()})).unwrap();
+    assert_eq!(kept_copies(&root).len(), 1);
+}
+
+/// Setting off (no originals) and a state dir that cannot be made: the
+/// read succeeds and the note is redirect-wipe-p1's, byte for byte.
+#[test]
+fn safety_copy_off_or_unwritable_keeps_the_old_wording() {
+    for unwritable in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::standard();
+        let mut ctx = ctx_in(dir.path());
+        if unwritable {
+            // A regular file where the state dir should be: no copy, as
+            // root too.
+            std::fs::write(dir.path().join("state"), "not a dir").unwrap();
+            ctx.set_originals(dir.path().join("state").join("originals"), "id".into());
+        }
+        let (doc, len) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+        assert_eq!(len, 703);
+        let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
+        assert!(
+            out.ends_with(&format!(
+                "\n\nNote: {} was emptied by this command (0 bytes; it was 703 bytes before it ran). temur kept no copy of it.",
+                doc.display()
+            )),
+            "unwritable={unwritable}: {out:?}"
+        );
+    }
+}
+
+/// Saved beside: the copy sentence is appended only when a copy of the
+/// state before the command exists; otherwise orig-shell-p1's wording.
+#[test]
+fn safety_copy_saved_beside_appends_only_on_a_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    run(&reg, &mut ctx, "write", json!({"filePath": doc.to_str().unwrap(), "content": "# Notes\n\nThe office opens at 08:00.\n"})).unwrap();
+    let pair = ctx.saved_beside().last().cloned().expect("the write saved beside");
+    let saved_beside_note = format!(
+        "Note: {} changed while this command ran. temur had left it as it was and saved your edit as {}.",
+        pair.0.display(),
+        pair.1.display()
+    );
+    let out = bash(&reg, &mut ctx, dir.path(), "echo err > notes.pdf");
+    let copy = &kept_copies(&root)[0];
+    assert!(out.ends_with(&format!("\n\n{saved_beside_note} {}", kept_sentence(copy))), "{out:?}");
+    // Before this one the original was "err\n", of which there is no copy.
+    let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
+    assert!(out.ends_with(&format!("\n\n{saved_beside_note}")), "{out:?}");
+}

@@ -339,6 +339,12 @@ pub struct ToolCtx {
     /// turns, compactions and /clear, and orig-shell-p0 showed a model that
     /// lost the nudge to compaction still going back to the original.
     original_stamps: std::collections::HashMap<PathBuf, OriginalStamp>,
+    /// safety-copy-p1: where the read tool keeps a copy of each document it
+    /// shows, and the copies kept this run. `None` (the default, `--mock`,
+    /// `"document_copies": false`, no state dir) keeps no copy, and every
+    /// note reads as it did in v0.46.11. Set once at startup
+    /// ([`ToolCtx::set_originals`]).
+    originals: Option<OriginalsStore>,
 }
 
 impl ToolCtx {
@@ -364,6 +370,67 @@ impl ToolCtx {
             deferring_shown: false,
             saved_beside: Vec::new(),
             original_stamps: std::collections::HashMap::new(),
+            originals: None,
+        }
+    }
+
+    /// safety-copy-p1: keep copies of read documents under
+    /// `<root>/<session_id>/`. The directory is made at the first copy, so a
+    /// run that reads no document leaves nothing behind.
+    pub fn set_originals(&mut self, root: PathBuf, session_id: String) {
+        self.originals = Some(OriginalsStore {
+            root,
+            id: session_id,
+            dir: None,
+            failed: false,
+            seq: 0,
+            total: 0,
+            cap: COPY_SESSION_CAP,
+            copies: Vec::new(),
+        });
+    }
+
+    /// safety-copy-p1: the read tool has shown the model `path`, a document.
+    /// The first time it is seen with these bytes (length and SHA-256), copy
+    /// it into the session's originals dir. Silent: any failure leaves no
+    /// copy, and the bash note's wording says so. Called just before
+    /// [`ToolCtx::watch_read_document`]; a path not yet watched is stamped
+    /// here from the same fingerprint, which saves a second hash pass.
+    pub(crate) fn keep_read_copy(&mut self, path: &std::path::Path) {
+        if self.originals.is_none() || self.guard.check(path).is_err() {
+            return;
+        }
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let state = fingerprint(&canon);
+        let OriginalState::Present(fp) = &state else {
+            return;
+        };
+        let fp = fp.clone();
+        if !self.original_stamps.contains_key(&canon) {
+            self.original_stamps
+                .insert(canon.clone(), OriginalStamp { original: path.to_path_buf(), new: None, state });
+        }
+        let (Some(sha), true) = (fp.sha256, fp.len <= ORIGINAL_HASH_CAP) else {
+            return;
+        };
+        let stamps = &self.original_stamps;
+        let Some(store) = self.originals.as_mut() else {
+            return;
+        };
+        if store.copies.iter().any(|c| c.canon == canon && c.len == fp.len && c.sha256 == sha) {
+            return;
+        }
+        if !store.make_room(fp.len, stamps) {
+            return;
+        }
+        let Some(dir) = store.session_dir() else {
+            return;
+        };
+        store.seq += 1;
+        let dest = dir.join(copy_file_name(store.seq, &canon));
+        if copy_document(&canon, &dest, fp.len, &sha).is_ok() {
+            store.total = store.total.saturating_add(fp.len);
+            store.copies.push(KeptCopy { canon, len: fp.len, sha256: sha, path: dest });
         }
     }
     /// nudge-copy-p1: a document write left `original` as it was and saved
@@ -445,21 +512,25 @@ impl ToolCtx {
                 continue;
             };
             let now = fingerprint(&canon);
+            // safety-copy-p1: what temur kept of the state before the command.
+            // Looked up only when there is a note to write.
+            let originals = self.originals.as_ref();
+            let copy = |stamp: &OriginalStamp| copy_note(originals, &canon, stamp);
             let note = match (&stamp.state, &now) {
                 (_, OriginalState::Unreadable) => None,
                 (OriginalState::Missing, OriginalState::Missing) => None,
-                (_, OriginalState::Missing) => Some(original_note(stamp, Change::Missing, None)),
+                (_, OriginalState::Missing) => Some(original_note(stamp, Change::Missing, copy(stamp), None)),
                 (OriginalState::Present(before), OriginalState::Present(after)) if before.same_bytes(after) => None,
                 // redirect-wipe-p1: a watched read document (no copy) that
                 // had bytes and has none now: B22's shape.
                 (OriginalState::Present(before), OriginalState::Present(after))
                     if stamp.new.is_none() && before.len > 0 && after.len == 0 =>
                 {
-                    Some(original_note(stamp, Change::Emptied { was: before.len }, None))
+                    Some(original_note(stamp, Change::Emptied { was: before.len }, copy(stamp), None))
                 }
                 (_, OriginalState::Present(_)) => {
                     let problem = document_open_problem(&canon);
-                    Some(original_note(stamp, Change::Changed, problem))
+                    Some(original_note(stamp, Change::Changed, copy(stamp), problem))
                 }
             };
             if !matches!(now, OriginalState::Unreadable) {
@@ -1309,8 +1380,15 @@ fn fingerprint(path: &std::path::Path) -> OriginalState {
     OriginalState::Present(Fingerprint { len, mtime, sha256 })
 }
 
-fn original_note(stamp: &OriginalStamp, change: Change, problem: Option<String>) -> String {
+fn original_note(stamp: &OriginalStamp, change: Change, copy: CopyNote, problem: Option<String>) -> String {
     let path = stamp.original.display();
+    // safety-copy-p1: the last sentence of a read-only note. `CopyNote::None`
+    // is redirect-wipe-p1's sentence, byte for byte.
+    let kept = match &copy {
+        CopyNote::None => "temur kept no copy of it.".to_string(),
+        CopyNote::Kept(p) => format!("temur kept a copy of it as it was before the command: {}.", p.display()),
+        CopyNote::TooLarge(n) => format!("temur kept no copy of it: it is too large ({n} bytes)."),
+    };
     let mut note = match (&stamp.new, change) {
         // orig-shell-p1's wording, byte for byte.
         (Some(new), Change::Changed | Change::Emptied { .. }) => format!(
@@ -1322,21 +1400,326 @@ fn original_note(stamp: &OriginalStamp, change: Change, problem: Option<String>)
             new.display()
         ),
         // redirect-wipe-p1: a document that was only read.
-        (None, Change::Changed) => {
-            format!("Note: {path} changed while this command ran. temur kept no copy of it.")
-        }
-        (None, Change::Missing) => {
-            format!("Note: {path} no longer exists after this command. temur kept no copy of it.")
-        }
+        (None, Change::Changed) => format!("Note: {path} changed while this command ran. {kept}"),
+        (None, Change::Missing) => format!("Note: {path} no longer exists after this command. {kept}"),
         (None, Change::Emptied { was }) => format!(
-            "Note: {path} was emptied by this command (0 bytes; it was {was} bytes before it ran). temur kept no copy of it."
+            "Note: {path} was emptied by this command (0 bytes; it was {was} bytes before it ran). {kept}"
         ),
     };
+    // safety-copy-p1: a saved-beside original gets the copy sentence only
+    // when a copy of its state before the command exists.
+    if let (Some(_), CopyNote::Kept(_)) = (&stamp.new, &copy) {
+        note.push(' ');
+        note.push_str(&kept);
+    }
     if let Some(p) = problem {
         note.push(' ');
         note.push_str(&p);
     }
     note
+}
+
+/// safety-copy-p1: per-session cap on the bytes of kept copies. u64: the
+/// 32-bit target.
+const COPY_SESSION_CAP: u64 = 64 * 1024 * 1024;
+
+/// safety-copy-p1: a session's copies dir whose newest file is older than
+/// this is deleted at startup ([`prune_originals`]).
+const COPY_KEEP_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// safety-copy-p1: the copies a run has kept, and where.
+#[derive(Debug)]
+struct OriginalsStore {
+    /// `<state>/temur/originals`.
+    root: PathBuf,
+    /// `<archive_stamp>-<pid>`; the dir may carry a `-2`..`-9` suffix.
+    id: String,
+    /// The session's dir, once made.
+    dir: Option<PathBuf>,
+    /// Making the dir failed: no copies for the rest of the run.
+    failed: bool,
+    /// The `<n>` of the last copy's name.
+    seq: u64,
+    /// Bytes of the copies in `copies`.
+    total: u64,
+    /// [`COPY_SESSION_CAP`]; a field so a unit test can use a small one.
+    cap: u64,
+    /// Oldest first.
+    copies: Vec<KeptCopy>,
+}
+
+#[derive(Debug)]
+struct KeptCopy {
+    /// The document, canonical, as `original_stamps` keys it.
+    canon: PathBuf,
+    len: u64,
+    sha256: [u8; 32],
+    path: PathBuf,
+}
+
+/// safety-copy-p1: what the note says about a copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CopyNote {
+    /// redirect-wipe-p1's wording.
+    None,
+    Kept(PathBuf),
+    /// Over the per-file cap ([`ORIGINAL_HASH_CAP`]); the length before.
+    TooLarge(u64),
+}
+
+impl OriginalsStore {
+    /// The session's dir, made on first use with mode 0700. The root is made
+    /// (0700) if absent and must be a real directory owned by this user, not
+    /// a symlink. A clash on the id tries `-2`..`-9`, then gives up for the
+    /// run.
+    fn session_dir(&mut self) -> Option<PathBuf> {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(d) = &self.dir {
+            return Some(d.clone());
+        }
+        if self.failed {
+            return None;
+        }
+        self.failed = true;
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.root);
+        if !own_real_dir(&self.root) {
+            return None;
+        }
+        for n in 1..=crate::session_store::ARCHIVE_NAME_TRIES {
+            let name = if n == 1 { self.id.clone() } else { format!("{}-{n}", self.id) };
+            let dir = self.root.join(name);
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {
+                    if !own_real_dir(&dir) {
+                        return None;
+                    }
+                    self.failed = false;
+                    self.dir = Some(dir.clone());
+                    return Some(dir);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// Room for `len` more bytes under [`COPY_SESSION_CAP`]. When there is
+    /// none, delete the oldest copies of documents that have not changed
+    /// since (their stamp still has the copy's length and hash), but only if
+    /// that makes room; otherwise delete nothing and answer false.
+    fn make_room(&mut self, len: u64, stamps: &std::collections::HashMap<PathBuf, OriginalStamp>) -> bool {
+        if self.total.saturating_add(len) <= self.cap {
+            return true;
+        }
+        let unchanged = |c: &KeptCopy| {
+            matches!(stamps.get(&c.canon), Some(OriginalStamp { state: OriginalState::Present(f), .. })
+                if f.len == c.len && f.sha256 == Some(c.sha256))
+        };
+        let mut freed = 0u64;
+        let mut evict = Vec::new();
+        for (i, c) in self.copies.iter().enumerate() {
+            if self.total.saturating_sub(freed).saturating_add(len) <= self.cap {
+                break;
+            }
+            if unchanged(c) {
+                freed = freed.saturating_add(c.len);
+                evict.push(i);
+            }
+        }
+        if self.total.saturating_sub(freed).saturating_add(len) > self.cap {
+            return false;
+        }
+        for &i in evict.iter().rev() {
+            let c = &self.copies[i];
+            match std::fs::remove_file(&c.path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => continue,
+            }
+            self.total = self.total.saturating_sub(c.len);
+            self.copies.remove(i);
+        }
+        self.total.saturating_add(len) <= self.cap
+    }
+
+    /// The kept copy of `canon` with these bytes, if its file is still there
+    /// as it was written.
+    fn find(&self, canon: &std::path::Path, len: u64, sha: &[u8; 32]) -> Option<&PathBuf> {
+        let c = self.copies.iter().rev().find(|c| c.canon == canon && c.len == len && &c.sha256 == sha)?;
+        let meta = std::fs::symlink_metadata(&c.path).ok()?;
+        (meta.is_file() && meta.len() == c.len).then_some(&c.path)
+    }
+}
+
+/// safety-copy-p1: what to say about a copy of `stamp`'s state before the
+/// command. Only a stamp that had bytes can have a copy; a stale copy (other
+/// bytes) is never named.
+fn copy_note(store: Option<&OriginalsStore>, canon: &std::path::Path, stamp: &OriginalStamp) -> CopyNote {
+    let (Some(store), OriginalState::Present(before)) = (store, &stamp.state) else {
+        return CopyNote::None;
+    };
+    if stamp.new.is_none() && before.len > ORIGINAL_HASH_CAP {
+        return CopyNote::TooLarge(before.len);
+    }
+    match &before.sha256 {
+        Some(sha) => store.find(canon, before.len, sha).map_or(CopyNote::None, |p| CopyNote::Kept(p.clone())),
+        None => CopyNote::None,
+    }
+}
+
+/// A real directory (not a symlink) owned by this process's user.
+fn own_real_dir(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        Ok(m) => m.file_type().is_dir() && m.uid() == unsafe { libc::geteuid() },
+        Err(_) => false,
+    }
+}
+
+/// `<n>-<file name>`, trimmed to 255 bytes with the extension kept.
+fn copy_file_name(n: u64, canon: &std::path::Path) -> std::ffi::OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let name = canon.file_name().map(|f| f.as_bytes().to_vec()).unwrap_or_else(|| b"document".to_vec());
+    let mut out = format!("{n}-").into_bytes();
+    let room = 255usize.saturating_sub(out.len());
+    if name.len() <= room {
+        out.extend_from_slice(&name);
+    } else {
+        let ext = canon.extension().map(|e| e.as_bytes()).unwrap_or_default();
+        let keep_ext = ext.len() + 1 <= room;
+        let stem_room = if keep_ext { room - ext.len() - 1 } else { room };
+        out.extend_from_slice(&name[..stem_room.min(name.len())]);
+        if keep_ext && !ext.is_empty() {
+            out.push(b'.');
+            out.extend_from_slice(ext);
+        }
+    }
+    std::ffi::OsString::from_vec(out)
+}
+
+/// safety-copy-p1: stream `src` into a new file `dest` (create_new,
+/// O_NOFOLLOW, mode 0600), hashing as it goes. Kept only when what was
+/// copied is exactly `len` bytes with hash `sha`, and the source's length
+/// and modification time did not move while it was copied; otherwise the
+/// partial file is removed.
+fn copy_document(src: &std::path::Path, dest: &std::path::Path, len: u64, sha: &[u8; 32]) -> std::io::Result<()> {
+    use sha2::Digest;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut from = std::fs::File::open(src)?;
+    let before = from.metadata()?;
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dest)?;
+    let result = (|| -> std::io::Result<()> {
+        let mut h = sha2::Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut copied = 0u64;
+        loop {
+            let n = match from.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            h.update(&buf[..n]);
+            to.write_all(&buf[..n])?;
+            copied = copied.saturating_add(n as u64);
+        }
+        let after = std::fs::metadata(src)?;
+        let got: [u8; 32] = h.finalize().into();
+        let steady = after.len() == before.len() && after.modified().ok() == before.modified().ok();
+        if copied != len || &got != sha || !steady {
+            return Err(std::io::Error::other("the document changed while it was copied"));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        drop(to);
+        let _ = std::fs::remove_file(dest);
+    }
+    result
+}
+
+/// safety-copy-p1: the originals root, by the sessions dir's rule without
+/// its override: `$XDG_STATE_HOME/temur/originals`, else
+/// `$HOME/.local/state/temur/originals`. Only absolute paths count; with
+/// neither, `None` (no copies).
+pub fn originals_root(xdg_state: Option<&std::path::Path>, home: Option<&std::path::Path>) -> Option<PathBuf> {
+    if let Some(x) = xdg_state.filter(|x| x.is_absolute()) {
+        return Some(x.join("temur").join("originals"));
+    }
+    home.filter(|h| h.is_absolute())
+        .map(|h| h.join(".local").join("state").join("temur").join("originals"))
+}
+
+/// safety-copy-p1: at startup, delete each session dir under `root` whose
+/// newest entry is more than 7 days older than `now`. Only real
+/// directories directly under a root that is itself a real directory owned
+/// by this user; never `current_id` (or its `-N` clash names); never
+/// following a symlink: a symlink inside is unlinked as a link, a
+/// sub-directory is left (and with it the dir). Nothing is deleted
+/// recursively, and no path is built from anything but `root` and names
+/// read from it. Errors are silent. Returns how many dirs were removed.
+pub fn prune_originals(root: &std::path::Path, current_id: &str, now: std::time::SystemTime) -> u32 {
+    let Some(cutoff) = now.checked_sub(std::time::Duration::from_secs(COPY_KEEP_SECS)) else {
+        return 0;
+    };
+    if cutoff < std::time::UNIX_EPOCH || !own_real_dir(root) {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mine = format!("{current_id}-");
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == current_id || name_str.starts_with(&mine) {
+            continue;
+        }
+        let dir = root.join(&name);
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else { continue };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let Ok(inner) = std::fs::read_dir(&dir) else { continue };
+        let mut newest = meta.modified().ok();
+        let mut files = Vec::new();
+        let mut keep = false;
+        for e in inner.flatten() {
+            let p = dir.join(e.file_name());
+            let Ok(m) = std::fs::symlink_metadata(&p) else {
+                keep = true;
+                continue;
+            };
+            if m.file_type().is_dir() {
+                keep = true;
+            }
+            let t = m.modified().ok();
+            if t.is_none() || t > newest {
+                newest = t;
+            }
+            files.push(p);
+        }
+        let old = matches!(newest, Some(t) if t < cutoff);
+        if !old || keep {
+            continue;
+        }
+        for f in files {
+            let _ = std::fs::remove_file(f);
+        }
+        if std::fs::remove_dir(&dir).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// orig-shell-p1 (Q3): for a changed .docx or .xlsx at most
@@ -1493,27 +1876,27 @@ mod tests {
             state: OriginalState::Missing,
         };
         assert_eq!(
-            original_note(&read_only, Change::Emptied { was: 1045 }, None),
+            original_note(&read_only, Change::Emptied { was: 1045 }, CopyNote::None, None),
             "Note: /work/harbour.pdf was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept no copy of it."
         );
         assert_eq!(
-            original_note(&read_only, Change::Changed, None),
+            original_note(&read_only, Change::Changed, CopyNote::None, None),
             "Note: /work/harbour.pdf changed while this command ran. temur kept no copy of it."
         );
         assert_eq!(
-            original_note(&read_only, Change::Changed, Some("It no longer opens as a .docx file: it is not a zip archive.".into())),
+            original_note(&read_only, Change::Changed, CopyNote::None, Some("It no longer opens as a .docx file: it is not a zip archive.".into())),
             "Note: /work/harbour.pdf changed while this command ran. temur kept no copy of it. It no longer opens as a .docx file: it is not a zip archive."
         );
         assert_eq!(
-            original_note(&read_only, Change::Missing, None),
+            original_note(&read_only, Change::Missing, CopyNote::None, None),
             "Note: /work/harbour.pdf no longer exists after this command. temur kept no copy of it."
         );
         let beside = OriginalStamp { new: Some(PathBuf::from("/work/harbour.edited.pdf")), ..read_only };
         let changed = "Note: /work/harbour.pdf changed while this command ran. temur had left it as it was and saved your edit as /work/harbour.edited.pdf.";
-        assert_eq!(original_note(&beside, Change::Changed, None), changed);
-        assert_eq!(original_note(&beside, Change::Emptied { was: 1045 }, None), changed);
+        assert_eq!(original_note(&beside, Change::Changed, CopyNote::None, None), changed);
+        assert_eq!(original_note(&beside, Change::Emptied { was: 1045 }, CopyNote::None, None), changed);
         assert_eq!(
-            original_note(&beside, Change::Missing, None),
+            original_note(&beside, Change::Missing, CopyNote::None, None),
             "Note: /work/harbour.pdf no longer exists after this command. temur had left it as it was and saved your edit as /work/harbour.edited.pdf."
         );
     }
@@ -1581,5 +1964,215 @@ mod tests {
         assert!(ctx.original_stamps.is_empty());
         ctx.refresh_originals_before_spawn();
         assert!(ctx.check_originals().is_empty());
+    }
+
+    // ------------------------------------------------ safety-copy-p1
+
+    fn store_in(root: &std::path::Path) -> ToolCtx {
+        let mut ctx = ToolCtx::new(root.to_path_buf());
+        ctx.set_originals(root.join("originals"), "20261218-000000-1".into());
+        ctx
+    }
+
+    /// Every note form with a kept copy, the too-large form, and the
+    /// saved-beside form with the sentence appended.
+    #[test]
+    fn original_note_copy_wording() {
+        let read_only = OriginalStamp {
+            original: PathBuf::from("/work/harbour.pdf"),
+            new: None,
+            state: OriginalState::Missing,
+        };
+        let kept = || CopyNote::Kept(PathBuf::from("/s/originals/id/1-harbour.pdf"));
+        assert_eq!(
+            original_note(&read_only, Change::Emptied { was: 1045 }, kept(), None),
+            "Note: /work/harbour.pdf was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept a copy of it as it was before the command: /s/originals/id/1-harbour.pdf."
+        );
+        assert_eq!(
+            original_note(&read_only, Change::Changed, kept(), Some("It no longer opens as a .docx file: it is not a zip archive.".into())),
+            "Note: /work/harbour.pdf changed while this command ran. temur kept a copy of it as it was before the command: /s/originals/id/1-harbour.pdf. It no longer opens as a .docx file: it is not a zip archive."
+        );
+        assert_eq!(
+            original_note(&read_only, Change::Missing, kept(), None),
+            "Note: /work/harbour.pdf no longer exists after this command. temur kept a copy of it as it was before the command: /s/originals/id/1-harbour.pdf."
+        );
+        assert_eq!(
+            original_note(&read_only, Change::Missing, CopyNote::TooLarge(17_000_000), None),
+            "Note: /work/harbour.pdf no longer exists after this command. temur kept no copy of it: it is too large (17000000 bytes)."
+        );
+        let beside = OriginalStamp { new: Some(PathBuf::from("/work/harbour.edited.pdf")), ..read_only };
+        assert_eq!(
+            original_note(&beside, Change::Changed, kept(), None),
+            "Note: /work/harbour.pdf changed while this command ran. temur had left it as it was and saved your edit as /work/harbour.edited.pdf. temur kept a copy of it as it was before the command: /s/originals/id/1-harbour.pdf."
+        );
+        assert_eq!(
+            original_note(&beside, Change::Missing, kept(), None),
+            "Note: /work/harbour.pdf no longer exists after this command. temur had left it as it was and saved your edit as /work/harbour.edited.pdf. temur kept a copy of it as it was before the command: /s/originals/id/1-harbour.pdf."
+        );
+        // A saved-beside original never says "too large".
+        assert_eq!(
+            original_note(&beside, Change::Missing, CopyNote::TooLarge(17_000_000), None),
+            original_note(&beside, Change::Missing, CopyNote::None, None)
+        );
+    }
+
+    /// The copy's modes: dirs 0700, file 0600; and its bytes.
+    #[test]
+    fn keep_read_copy_modes_and_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("a.pdf");
+        std::fs::write(&doc, b"%PDF one").unwrap();
+        let mut ctx = store_in(dir.path());
+        ctx.keep_read_copy(&doc);
+        let store = ctx.originals.as_ref().unwrap();
+        assert_eq!(store.copies.len(), 1);
+        let copy = &store.copies[0].path;
+        assert_eq!(copy, &dir.path().join("originals/20261218-000000-1/1-a.pdf"));
+        assert_eq!(std::fs::read(copy).unwrap(), b"%PDF one");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(copy), 0o600);
+        assert_eq!(mode(copy.parent().unwrap()), 0o700);
+        assert_eq!(mode(&dir.path().join("originals")), 0o700);
+    }
+
+    /// A clash on the id takes -2; a symlink planted at the session dir's
+    /// name is never followed.
+    #[test]
+    fn session_dir_clash_and_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("originals");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.join("20261218-000000-1")).unwrap();
+        let doc = dir.path().join("a.pdf");
+        std::fs::write(&doc, b"%PDF one").unwrap();
+        let mut ctx = store_in(dir.path());
+        ctx.keep_read_copy(&doc);
+        let copy = ctx.originals.as_ref().unwrap().copies[0].path.clone();
+        assert_eq!(copy, root.join("20261218-000000-1-2/1-a.pdf"));
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    /// Session cap: the oldest copy of an unchanged document goes first; a
+    /// copy of a changed document is never evicted; with no room, no copy.
+    #[test]
+    fn session_cap_evicts_oldest_unchanged_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = store_in(dir.path());
+        ctx.originals.as_mut().unwrap().cap = 25;
+        let docs: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| dir.path().join(format!("{n}.pdf"))).collect();
+        for d in &docs {
+            std::fs::write(d, b"0123456789").unwrap();
+            ctx.keep_read_copy(d);
+        }
+        // a and b kept (20 bytes); c needed room: a (oldest, unchanged) went.
+        let names = |ctx: &ToolCtx| -> Vec<String> {
+            ctx.originals.as_ref().unwrap().copies.iter().map(|c| c.path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(names(&ctx), ["2-b.pdf", "3-c.pdf"]);
+        assert!(!dir.path().join("originals/20261218-000000-1/1-a.pdf").exists());
+        // b and c change (their stamps take the new state): nothing is
+        // evictable, so a new 10-byte document keeps no copy.
+        for d in &docs[1..] {
+            std::fs::write(d, b"changed!!!").unwrap();
+        }
+        ctx.refresh_originals_before_spawn();
+        let e = dir.path().join("e.pdf");
+        std::fs::write(&e, b"9876543210").unwrap();
+        ctx.keep_read_copy(&e);
+        assert_eq!(names(&ctx), ["2-b.pdf", "3-c.pdf"]);
+        assert_eq!(ctx.originals.as_ref().unwrap().total, 20);
+    }
+
+    #[test]
+    fn copy_file_name_fits_255_bytes_and_keeps_the_extension() {
+        let long = format!("/w/{}.docx", "x".repeat(300));
+        let n = copy_file_name(12, std::path::Path::new(&long));
+        assert_eq!(n.len(), 255);
+        assert!(n.to_string_lossy().starts_with("12-xxx"));
+        assert!(n.to_string_lossy().ends_with("x.docx"));
+        assert_eq!(copy_file_name(1, std::path::Path::new("/w/a b.pdf")), "1-a b.pdf");
+    }
+
+    #[test]
+    fn originals_root_rule() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(originals_root(Some(&p("/x")), Some(&p("/h"))), Some(p("/x/temur/originals")));
+        assert_eq!(originals_root(None, Some(&p("/h"))), Some(p("/h/.local/state/temur/originals")));
+        assert_eq!(originals_root(Some(&p("rel")), Some(&p("/h"))), Some(p("/h/.local/state/temur/originals")));
+        assert_eq!(originals_root(None, Some(&p("rel"))), None);
+        assert_eq!(originals_root(None, None), None);
+    }
+
+    /// Set a path's mtime without following a symlink.
+    fn age(path: &std::path::Path, secs_ago: u64) {
+        use std::os::unix::ffi::OsStrExt;
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .saturating_sub(secs_ago);
+        let ts = libc::timespec { tv_sec: t as libc::time_t, tv_nsec: 0 };
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a valid NUL-terminated path and two valid timespecs.
+        let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), [ts, ts].as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+        assert_eq!(rc, 0, "utimensat {}", path.display());
+    }
+
+    /// Prune: an old dir goes; a newer one, the current session's, and a
+    /// symlinked dir stay; a symlink inside an old dir is unlinked as a link
+    /// and its target is untouched; a dir holding a sub-directory stays.
+    #[test]
+    fn prune_originals_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("originals");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let target = outside.join("keep.pdf");
+        std::fs::write(&target, b"user file").unwrap();
+        let week = 7 * 24 * 3600;
+        let mk = |name: &str, secs_ago: u64| {
+            let d = root.join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("1-a.pdf"), b"x").unwrap();
+            age(&d.join("1-a.pdf"), secs_ago);
+            age(&d, secs_ago);
+            d
+        };
+        let old = mk("old", week + 3600);
+        std::os::unix::fs::symlink(&target, old.join("2-link.pdf")).unwrap();
+        age(&old.join("2-link.pdf"), week + 3600);
+        age(&old, week + 3600);
+        let newer = mk("newer", week - 3600);
+        let current = mk("cur", week * 2);
+        let current2 = mk("cur-2", week * 2);
+        let nested = mk("nested", week * 2);
+        std::fs::create_dir(nested.join("sub")).unwrap();
+        age(&nested.join("sub"), week * 2);
+        age(&nested, week * 2);
+        // A symlink at root level pointing at an old dir outside.
+        let old_outside = dir.path().join("old-outside");
+        std::fs::create_dir(&old_outside).unwrap();
+        std::fs::write(old_outside.join("f"), b"user").unwrap();
+        age(&old_outside.join("f"), week * 3);
+        age(&old_outside, week * 3);
+        std::os::unix::fs::symlink(&old_outside, root.join("linked")).unwrap();
+
+        assert_eq!(prune_originals(&root, "cur", std::time::SystemTime::now()), 1);
+        assert!(!old.exists(), "old dir pruned");
+        assert_eq!(std::fs::read(&target).unwrap(), b"user file", "link target untouched");
+        assert!(newer.exists() && current.exists() && current2.exists() && nested.exists());
+        assert!(old_outside.join("f").exists(), "symlinked dir not followed");
+        assert!(std::fs::symlink_metadata(root.join("linked")).is_ok(), "the link itself stays");
+        // A root that is a symlink is not pruned at all.
+        let root_link = dir.path().join("root-link");
+        std::os::unix::fs::symlink(&root, &root_link).unwrap();
+        age(&newer.join("1-a.pdf"), week * 2);
+        age(&newer, week * 2);
+        assert_eq!(prune_originals(&root_link, "cur", std::time::SystemTime::now()), 0);
+        assert!(newer.exists());
     }
 }

@@ -942,6 +942,14 @@ impl Session {
         self.tool_ctx.allow_unsandboxed_bash = allow_unsandboxed_bash;
     }
 
+    /// safety-copy-p1: keep read-time copies of documents under
+    /// `<root>/<session_id>/`, called once at startup like
+    /// [`Session::set_key_guard`]. Never called under `--mock` or with
+    /// `"document_copies": false`.
+    pub fn set_originals(&mut self, root: std::path::PathBuf, session_id: String) {
+        self.tool_ctx.set_originals(root, session_id);
+    }
+
     /// Install the interactive approver (T21, generalized by T46), in the
     /// style of [`Session::set_key_guard`]: a setter, not a constructor
     /// parameter, so `ToolCtx::new` keeps its `None` default and every
