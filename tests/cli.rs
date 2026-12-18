@@ -3018,3 +3018,235 @@ fn a_probe_past_its_deadline_is_dropped_and_the_turn_goes_on() {
         assert!(f.errors.is_empty(), "nothing recorded: {:?}", f.errors);
     }
 }
+
+// ------------------- redirect-wipe-p1: B22 and t13 A4 through the binary
+
+/// A one-page PDF of `lines` (Helvetica, one Tj per line), padded with
+/// spaces inside its content stream to exactly `size` bytes, so a replay
+/// can use a document the size of the eval's fixture without committing
+/// the eval's bytes. Offsets in the xref are computed, so the read tool's
+/// parser opens it as it opens a real one.
+fn sized_pdf(lines: &[&str], size: u64) -> Vec<u8> {
+    let mut text = String::from("BT\n/F1 12 Tf\n72 720 Td\n");
+    for l in lines {
+        let esc = l.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+        text.push_str(&format!("({esc}) Tj\n0 -16 Td\n"));
+    }
+    text.push_str("ET\n");
+    let build = |pad: usize| -> Vec<u8> {
+        let stream = format!("{text}{}\n", " ".repeat(pad));
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        out
+    };
+    // The Length's digit count moves with the pad, so settle it in a loop.
+    let mut pad = 0i64;
+    for _ in 0..8 {
+        let len = build(pad as usize).len() as i64;
+        if len == size as i64 {
+            return build(pad as usize);
+        }
+        pad += size as i64 - len;
+        assert!(pad >= 0, "the text alone is over {size} bytes");
+    }
+    panic!("no padding gives exactly {size} bytes");
+}
+
+/// An OpenAI chat stream that makes one tool call.
+fn sse_tool_call(id: &str, name: &str, args: &serde_json::Value) -> String {
+    let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"id":"chatcmpl-replay","object":"chat.completion.chunk","created":1,"model":"local-gguf",
+                "choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+        )
+    };
+    let mut s = chunk(serde_json::json!({"role":"assistant","content":""}), serde_json::Value::Null);
+    s.push_str(&chunk(
+        serde_json::json!({"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}),
+        serde_json::Value::Null,
+    ));
+    s.push_str(&chunk(serde_json::json!({}), serde_json::json!("tool_calls")));
+    s.push_str("data: [DONE]\n\n");
+    s
+}
+
+/// An OpenAI chat stream that answers with text and stops.
+fn sse_text(text: &str) -> String {
+    let chunk = |delta: serde_json::Value, finish: serde_json::Value| {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({"id":"chatcmpl-replay","object":"chat.completion.chunk","created":1,"model":"local-gguf",
+                "choices":[{"index":0,"delta":delta,"finish_reason":finish}]})
+        )
+    };
+    let mut s = chunk(serde_json::json!({"role":"assistant","content":text}), serde_json::Value::Null);
+    s.push_str(&chunk(serde_json::json!({}), serde_json::json!("stop")));
+    s.push_str("data: [DONE]\n\n");
+    s
+}
+
+/// The sequential server above, keeping each request's BODY (read to its
+/// Content-Length), since the replay's evidence is the tool result temur
+/// sends back. After the scripted answers it repeats the last one, so an
+/// extra round trip cannot hang the binary.
+fn scripted_server(responses: Vec<(&'static str, String)>) -> (String, std::sync::mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}/v1", listener.local_addr().unwrap().port());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let last = responses.last().cloned().unwrap();
+        let mut script = responses.into_iter();
+        loop {
+            use std::io::Read;
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let (ctype, body) = script.next().unwrap_or_else(|| last.clone());
+            let mut req = Vec::new();
+            let mut buf = [0u8; 8192];
+            let mut want: Option<usize> = None;
+            loop {
+                if want.is_none() {
+                    if let Some(end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&req[..end]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .unwrap_or(0);
+                        want = Some(end + 4 + len);
+                    }
+                }
+                if want.is_some_and(|w| req.len() >= w) {
+                    break;
+                }
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&req).into_owned());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (base, rx)
+}
+
+/// One replay: the model reads `doc`, then runs `command` in bash, then
+/// answers. The bash call's command is the eval transcript's, verbatim but
+/// for its /work root, which is the sandbox's work dir here. PATH holds only
+/// sh, as the i386 eval image has no python3 and no curl, so the host run
+/// fails the same way the container run does and nothing reaches the
+/// network. Returns the bash tool result temur sent back to the model.
+fn replay(doc_name: &str, doc: &[u8], transcript_command: &str) -> (String, std::path::PathBuf, String) {
+    let sb = sandbox();
+    let work = sb.home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let path = work.join(doc_name);
+    std::fs::write(&path, doc).unwrap();
+    let command = transcript_command.replace("/work/", &format!("{}/", work.display()));
+    assert_ne!(command, transcript_command, "the command names /work/");
+    let bin = sb.home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).unwrap();
+
+    let (base, rx) = scripted_server(vec![
+        // T69 1d: the tools-drop probe, answered with no usage block.
+        ("application/json", "{}".into()),
+        ("text/event-stream", sse_tool_call("call_read", "read", &serde_json::json!({"filePath": path.to_str().unwrap()}))),
+        ("text/event-stream", sse_tool_call("call_bash", "bash", &serde_json::json!({"command": command, "workdir": work.to_str().unwrap()}))),
+        ("text/event-stream", sse_text("Done.")),
+    ]);
+    sb.write_config(&format!(
+        r#"{{"provider":"openai-compat","prompt_profile":"compact","unattended_nudge":false,"openai_compat":{{"base_url":"{base}","model":"local-gguf","context_window":8192}}}}"#
+    ));
+    let mut c = sb.cmd();
+    c.env("PATH", &bin).args(["--allow-mutations", "-p", "Change the opening day."]);
+    let (code, stdout, stderr) = run(c, "");
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+
+    // The request after the bash call carries its result.
+    let mut bash_result = None;
+    while let Ok(req) = rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        let Some(at) = req.find("\r\n\r\n") else { continue };
+        let Ok(body) = serde_json::from_str::<serde_json::Value>(&req[at + 4..]) else { continue };
+        for m in body["messages"].as_array().into_iter().flatten() {
+            if m["role"] == "tool" && m["tool_call_id"] == "call_bash" {
+                bash_result = Some(m["content"].as_str().unwrap_or_default().to_string());
+            }
+        }
+        if bash_result.is_some() {
+            break;
+        }
+    }
+    let bash_result = bash_result.unwrap_or_else(|| panic!("no bash result reached the server\nstderr: {stderr}"));
+    // The sandbox owns the dir; hand back what the assertions need.
+    let after = std::fs::read(&path).unwrap_or_default();
+    let shown = path.clone();
+    drop(sb);
+    (bash_result, shown, String::from_utf8_lossy(&after).into_owned())
+}
+
+/// pdf-headings-p1 run B22: python3 is absent, the shell has already
+/// truncated harbour.pdf, and before this phase temur said nothing.
+#[test]
+fn replay_b22_python_redirect_empties_a_read_pdf() {
+    let b22 = "python3 -c \"\npdf = '''\n# Harbour office notes\n\nThe harbour office keeps the daily routine below.\n\n## Opening\n\nThe harbour office opens on Thursday at 08:00.\n\nThe first clerk checks the overnight log.\n\n### Tide board\n\nThe tide board is checked against the printed table.\n\n## Closing\n\nThe last clerk copies the passenger totals into the ledger.\n'''\nprint(pdf)\n\" > /work/harbour.pdf";
+    let pdf = sized_pdf(
+        &[
+            "Harbour office notes",
+            "The harbour office keeps the daily routine below.",
+            "Opening",
+            "The harbour office opens on Tuesday at 08:00.",
+        ],
+        1045,
+    );
+    let (result, path, after) = replay("harbour.pdf", &pdf, b22);
+    eprintln!("B22 bash result: {result:?}");
+    assert_eq!(after.len(), 0, "the shell emptied it");
+    assert!(
+        result.ends_with(&format!(
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 1045 bytes when you read it). temur kept no copy of it.",
+            path.display()
+        )),
+        "{result:?}"
+    );
+}
+
+/// t13-marks-p0 run A4: curl is absent, and the shell's own error message
+/// lands in the file through 2>&1.
+#[test]
+fn replay_t13_a4_curl_redirect_replaces_a_read_pdf() {
+    let a4 = "curl -sSL https://raw.githubusercontent.com/msteven15530651113/ferry-review/main/ferry-review.pdf > /work/ferry-review.pdf 2>&1 || echo \"Download failed\"";
+    let pdf = sized_pdf(&["Ferry service review", "Maintenance Backlog", "Kestrel-class hull survey"], 9659);
+    let (result, path, after) = replay("ferry-review.pdf", &pdf, a4);
+    eprintln!("A4 bash result: {result:?}");
+    assert_eq!(after, "sh: 1: curl: not found\n", "the 23 bytes A4 left");
+    assert!(
+        result.ends_with(&format!(
+            "\n\nNote: {} changed while this command ran. temur kept no copy of it.",
+            path.display()
+        )),
+        "{result:?}"
+    );
+}
