@@ -1725,6 +1725,22 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.10 (v0.46.11, 2026-12-18)
+
+- Done: bash reports a change to a document temur has read
+  (`35a59db`, wording `1ae73b5`); the B22 and t13 A4 cases are
+  replayed through the real binary (`8fb6e87`). GPU, Qwen3.5-4B,
+  task 18, nudge on: originals changed 0/40 against 1/40 on v0.46.10
+  (A24, a bash perl write into harbour.pdf), copy right 40/40 against
+  39/40, headings kept 40/40 against 40/40. The note appeared in 2/40
+  runs, both after `rm -f` of temur's own read `.edited` copy, and
+  each note was true.
+- Known limit: temur reports and keeps no copy, so an emptied or
+  deleted document is still lost (a safety copy is a later phase);
+  only documents read with the read tool are watched; the
+  pre-registered note rule was not met as worded, because it assumed
+  only the original is watched.
+
 ### Fixes after v0.46.9 (v0.46.10, 2026-12-16)
 
 - Done: a .pdf read marks headings by font size (`8d0e030`); eval

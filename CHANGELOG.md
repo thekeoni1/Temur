@@ -2,6 +2,11 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.11 - 2026-12-18
+
+- When a shell command changes, empties or deletes a document
+  temur has read, the command's result now says so.
+
 ## v0.46.10 - 2026-12-16
 
 - Reading a .pdf now marks headings with "#", "##" and "###" by font
