@@ -1810,9 +1810,9 @@ above. A document over 16 MiB is not copied, and its note ends
 `temur kept no copy of it: it is too large (<N> bytes).` instead. A
 note names a copy only when the copy matches the document as it was
 just before the command. When none does, for example because the
-document changed between commands or copies are turned off, the note
-ends `temur kept no copy of it.` and temur cannot give the old content
-back.
+document changed between commands or copies are turned off, a note
+about a document temur has only read says `temur kept no copy of it.`,
+and temur cannot give the old content back.
 
 Copies live in `$XDG_STATE_HOME/temur/originals/<run id>/`, or in
 `~/.local/state/temur/originals/<run id>/` when `XDG_STATE_HOME` is not
@@ -1831,9 +1831,8 @@ copies under `--mock`.
 
 To turn the copies off, set `"document_copies": false` in the config,
 top-level next to `provider`. temur then keeps no copy and removes no
-old ones, and every note ends `temur kept no copy of it.` as it did
-before copies existed. `temur doctor` accepts the key and runs no
-check for it.
+old ones, and the notes read as they did before copies existed.
+`temur doctor` accepts the key and runs no check for it.
 
 Only a `read` through temur's read tool starts the watch and the copy;
 a document read with `cat` or any other `bash` command is neither
@@ -1841,7 +1840,7 @@ watched nor copied. temur's own `.edited` copies are watched once they
 have been read, so a command that deletes one gets a note. A document
 temur has saved an edit beside gets the notes that name both files
 instead, with `temur kept a copy of it as it was before the command:
-<copy>.` added at the end when a copy matches. The rules above hold
+<copy>.` added after the saved-edit sentence when a copy matches. The rules above hold
 here too: a change made between commands is not reported, a file whose
 bytes are the same (after `touch`) gets no note, and a document over
 16 MiB is compared by size and modification time only, so `touch` on
