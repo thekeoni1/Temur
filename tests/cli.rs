@@ -3155,16 +3155,12 @@ fn scripted_server(responses: Vec<(&'static str, String)>) -> (String, std::sync
 /// One replay: the model reads `doc`, then runs `command` in bash, then
 /// answers. The bash call's command is the eval transcript's, verbatim but
 /// for its /work root, which is the sandbox's work dir here. PATH holds only
-/// sh, as the i386 eval image has no python3 and no curl, so the host run
-/// fails the same way the container run does and nothing reaches the
-/// network. Returns the bash tool result temur sent back to the model.
-fn replay(doc_name: &str, doc: &[u8], transcript_command: &str) -> (String, std::path::PathBuf, String) {
-    let (result, path, after, _) = replay_with_copies(doc_name, doc, transcript_command, &[]);
-    (result, path, after)
-}
-
-/// safety-copy-p1: [`replay`], also returning every copy temur kept under
-/// the sandbox's `$XDG_STATE_HOME/temur/originals`, with its bytes.
+/// sh (plus `extra_bins`), as the i386 eval image has no python3 and no
+/// curl, so the host run fails the same way the container run does and
+/// nothing reaches the network. Returns the bash tool result temur sent back
+/// to the model, the document's path and bytes after, and (safety-copy-p1)
+/// every copy temur kept under the sandbox's
+/// `$XDG_STATE_HOME/temur/originals`, with its bytes.
 fn replay_with_copies(
     doc_name: &str,
     doc: &[u8],

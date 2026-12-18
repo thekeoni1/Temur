@@ -2114,7 +2114,7 @@ mod tests {
             .unwrap()
             .as_secs()
             .saturating_sub(secs_ago);
-        let ts = libc::timespec { tv_sec: t as libc::time_t, tv_nsec: 0 };
+        let ts = libc::timespec { tv_sec: t as _, tv_nsec: 0 };
         let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
         // SAFETY: a valid NUL-terminated path and two valid timespecs.
         let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), [ts, ts].as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
