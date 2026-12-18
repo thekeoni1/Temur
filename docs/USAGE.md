@@ -1790,6 +1790,35 @@ gets no note. An original over 16 MiB is compared by size and
 modification time only, so `touch` on it counts as a change, and it is
 not checked for whether it still opens.
 
+temur watches a document it has read the same way, even if it never
+saved anything beside it. Once `read` has shown a `.pdf`, `.docx`,
+`.xlsx`, `.xlsm`, `.xls` or `.ods`, temur fingerprints it for the rest
+of the session, and a `bash` command that changes it gets a note in
+one of three forms:
+
+```
+Note: <path> changed while this command ran. temur kept no copy of it.
+Note: <path> no longer exists after this command. temur kept no copy of it.
+Note: <path> was emptied by this command (0 bytes; it was <N> bytes before it ran). temur kept no copy of it.
+```
+
+`<N>` is the file's size before the command. A `.docx` or `.xlsx`
+that changed and no longer opens gets the first form followed by
+`It no longer opens as a .<ext> file: <reason>.`, with the reasons
+above. temur keeps no copy of a document it has only read, so it only
+reports: it cannot give the old content back, and a document a command
+emptied or deleted is lost. Only a `read` through temur's read tool
+starts the watch; a document read with `cat` or any other `bash`
+command is not watched. temur's own `.edited` copies are watched once
+they have been read, so a command that deletes one gets a note. A
+document temur has saved an edit beside gets the notes that name both
+files instead. The rules above hold here too: a change made between
+commands is not reported, a file whose bytes are the same (after
+`touch`) gets no note, and a document over 16 MiB is compared by size
+and modification time only and is not checked for whether it still
+opens. A session started with `--continue` or `--resume` watches no
+document until temur reads one, or saves an edit beside one, again.
+
 `edit` changes an existing `.xlsx` in place, cell by cell. It works on
 the text `read` shows (a `== Sheet: <name> ==` line per sheet, then
 the rows as CSV), replaces `oldString` with `newString` there by the
