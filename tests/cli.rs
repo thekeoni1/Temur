@@ -3226,7 +3226,7 @@ fn replay_b22_python_redirect_empties_a_read_pdf() {
     assert_eq!(after.len(), 0, "the shell emptied it");
     assert!(
         result.ends_with(&format!(
-            "\n\nNote: {} was emptied by this command (0 bytes; it was 1045 bytes when you read it). temur kept no copy of it.",
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept no copy of it.",
             path.display()
         )),
         "{result:?}"

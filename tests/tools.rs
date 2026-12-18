@@ -6847,7 +6847,7 @@ fn bash_emptying_a_read_pdf_says_how_big_it_was() {
     assert_eq!(std::fs::metadata(&doc).unwrap().len(), 0);
     assert!(
         out.ends_with(&format!(
-            "\n\nNote: {} was emptied by this command (0 bytes; it was 703 bytes when you read it). temur kept no copy of it.",
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 703 bytes before it ran). temur kept no copy of it.",
             doc.display()
         )),
         "{out:?}"
@@ -6933,6 +6933,34 @@ fn a_read_pdf_saved_beside_keeps_the_saved_beside_wording() {
     assert!(!out.contains("kept no copy"), "{out:?}");
 }
 
+/// redirect-wipe-p1 amendment: temur's own write between bash calls. A read
+/// pdf that the write saves beside: a bash call that leaves the original
+/// alone gives no note, and one that empties it gives the saved-beside
+/// wording, not the no-copy wording.
+#[test]
+fn own_write_between_bash_calls_keeps_the_saved_beside_wording() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo before"), "before\n");
+    run(&reg, &mut ctx, "write", json!({"filePath": doc.to_str().unwrap(), "content": "# Notes\n\nThe office opens at 08:00.\n"})).unwrap();
+    let pair = ctx.saved_beside().last().cloned().expect("the write saved beside");
+    assert_eq!(pair.0, doc);
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "ls notes.pdf > /dev/null && echo untouched"), "untouched\n");
+    let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
+    assert_eq!(std::fs::metadata(&doc).unwrap().len(), 0);
+    assert!(
+        out.ends_with(&format!(
+            "\n\nNote: {} changed while this command ran. temur had left it as it was and saved your edit as {}.",
+            pair.0.display(),
+            pair.1.display()
+        )),
+        "{out:?}"
+    );
+    assert!(!out.contains("kept no copy"), "{out:?}");
+}
+
 /// Not a document: an overwrite of a read .txt is an ordinary edit.
 #[test]
 fn bash_overwriting_a_read_txt_gives_no_note() {
@@ -6963,7 +6991,7 @@ fn an_outside_change_to_a_read_pdf_between_bash_calls_gives_no_note() {
     let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
     assert!(
         out.ends_with(&format!(
-            "\n\nNote: {} was emptied by this command (0 bytes; it was 26 bytes when you read it). temur kept no copy of it.",
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 26 bytes before it ran). temur kept no copy of it.",
             doc.display()
         )),
         "{out:?}"

@@ -1329,7 +1329,7 @@ fn original_note(stamp: &OriginalStamp, change: Change, problem: Option<String>)
             format!("Note: {path} no longer exists after this command. temur kept no copy of it.")
         }
         (None, Change::Emptied { was }) => format!(
-            "Note: {path} was emptied by this command (0 bytes; it was {was} bytes when you read it). temur kept no copy of it."
+            "Note: {path} was emptied by this command (0 bytes; it was {was} bytes before it ran). temur kept no copy of it."
         ),
     };
     if let Some(p) = problem {
@@ -1494,7 +1494,7 @@ mod tests {
         };
         assert_eq!(
             original_note(&read_only, Change::Emptied { was: 1045 }, None),
-            "Note: /work/harbour.pdf was emptied by this command (0 bytes; it was 1045 bytes when you read it). temur kept no copy of it."
+            "Note: /work/harbour.pdf was emptied by this command (0 bytes; it was 1045 bytes before it ran). temur kept no copy of it."
         );
         assert_eq!(
             original_note(&read_only, Change::Changed, None),
@@ -1563,7 +1563,7 @@ mod tests {
         assert_eq!(
             ctx.check_originals(),
             vec![format!(
-                "Note: {} was emptied by this command (0 bytes; it was 4 bytes when you read it). temur kept no copy of it.",
+                "Note: {} was emptied by this command (0 bytes; it was 4 bytes before it ran). temur kept no copy of it.",
                 doc.display()
             )]
         );
