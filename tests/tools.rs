@@ -6816,3 +6816,184 @@ fn bash_without_a_saved_beside_pair_is_unchanged() {
     let out = run(&reg, &mut ctx, "bash", json!({"command": "sleep 5", "workdir": dir.path().to_str().unwrap(), "timeout": 300})).unwrap().output;
     assert_eq!(out, "(command timed out after 300 ms)");
 }
+
+// --- redirect-wipe-p1: bash reports a change to a document you read ------
+
+/// A copy of a fixture document in `dir`, read through the real tool, so the
+/// session watches it. Returns its path and length.
+fn read_document_copy(reg: &Registry, ctx: &mut ToolCtx, dir: &std::path::Path, fixture: &str, name: &str) -> (std::path::PathBuf, u64) {
+    let doc = dir.join(name);
+    std::fs::copy(office_fixture(fixture), &doc).unwrap();
+    run(reg, ctx, "read", json!({"filePath": doc.to_str().unwrap()})).unwrap();
+    let len = std::fs::metadata(&doc).unwrap().len();
+    (doc, len)
+}
+
+fn no_copy_changed_note(doc: &std::path::Path) -> String {
+    format!("Note: {} changed while this command ran. temur kept no copy of it.", doc.display())
+}
+
+/// B22's shape: a redirect that empties the document before the command
+/// fails. Control: on 1e1496a the read pdf is not watched and the result
+/// has no note.
+#[test]
+fn bash_emptying_a_read_pdf_says_how_big_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, len) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    assert_eq!(len, 703);
+    let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
+    assert_eq!(std::fs::metadata(&doc).unwrap().len(), 0);
+    assert!(
+        out.ends_with(&format!(
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 703 bytes when you read it). temur kept no copy of it.",
+            doc.display()
+        )),
+        "{out:?}"
+    );
+}
+
+/// t13 A4's shape: the document replaced by an error message.
+#[test]
+fn bash_replacing_a_read_pdf_says_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    let out = bash(&reg, &mut ctx, dir.path(), "echo err > notes.pdf");
+    assert_eq!(std::fs::read(&doc).unwrap(), b"err\n");
+    assert!(out.ends_with(&format!("\n\n{}", no_copy_changed_note(&doc))), "{out:?}");
+}
+
+#[test]
+fn bash_deleting_a_read_docx_says_it_no_longer_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth.docx", "notes.docx");
+    let out = bash(&reg, &mut ctx, dir.path(), "rm notes.docx");
+    assert_eq!(
+        out,
+        format!("(no output)\n\nNote: {} no longer exists after this command. temur kept no copy of it.", doc.display())
+    );
+}
+
+/// A changed docx that no longer opens gets the same clause as a
+/// saved-beside original.
+#[test]
+fn bash_breaking_a_read_docx_names_the_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth.docx", "notes.docx");
+    let out = bash(&reg, &mut ctx, dir.path(), "printf 'plain text now' > notes.docx");
+    assert!(
+        out.ends_with(&format!("\n\n{} It no longer opens as a .docx file: it is not a zip archive.", no_copy_changed_note(&doc))),
+        "{out:?}"
+    );
+}
+
+/// pdf-headings-p2 B36's shape: sed -i that matches nothing rewrites the
+/// file with the same bytes. No note.
+#[test]
+fn bash_sed_that_changes_nothing_in_a_read_docx_gives_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth.docx", "notes.docx");
+    let before = std::fs::read(&doc).unwrap();
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "sed -i s/zzz/yyy/ notes.docx"), "(no output)");
+    assert_eq!(std::fs::read(&doc).unwrap(), before);
+    // Armed: a real change right after is reported.
+    let out = bash(&reg, &mut ctx, dir.path(), "rm notes.docx");
+    assert!(out.ends_with("temur kept no copy of it."), "{out:?}");
+}
+
+/// A read pdf that temur's write then saved beside keeps orig-shell-p1's
+/// wording, byte for byte, for a change and for emptying alike.
+#[test]
+fn a_read_pdf_saved_beside_keeps_the_saved_beside_wording() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    run(&reg, &mut ctx, "write", json!({"filePath": doc.to_str().unwrap(), "content": "# Notes\n\nThe office opens at 08:00.\n"})).unwrap();
+    let pair = ctx.saved_beside().last().cloned().expect("the write saved beside");
+    assert_eq!(pair.0, doc);
+    let saved_beside_note = format!(
+        "Note: {} changed while this command ran. temur had left it as it was and saved your edit as {}.",
+        pair.0.display(),
+        pair.1.display()
+    );
+    let out = bash(&reg, &mut ctx, dir.path(), "echo err > notes.pdf");
+    assert!(out.ends_with(&format!("\n\n{saved_beside_note}")), "{out:?}");
+    let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
+    assert!(out.ends_with(&format!("\n\n{saved_beside_note}")), "{out:?}");
+    assert!(!out.contains("kept no copy"), "{out:?}");
+}
+
+/// Not a document: an overwrite of a read .txt is an ordinary edit.
+#[test]
+fn bash_overwriting_a_read_txt_gives_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let txt = dir.path().join("notes.txt");
+    std::fs::write(&txt, "Tuesday\n").unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": txt.to_str().unwrap()})).unwrap();
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo err > notes.txt"), "(no output)");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "printf '' > notes.txt"), "(no output)");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "rm notes.txt"), "(no output)");
+}
+
+/// A change made outside bash between two calls (std::fs, not bash) is
+/// taken before the next command runs: no note.
+#[test]
+fn an_outside_change_to_a_read_pdf_between_bash_calls_gives_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo one"), "one\n");
+    std::fs::write(&doc, b"saved from another program").unwrap();
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo two"), "two\n");
+    // Armed: a change this command makes after the outside one is reported,
+    // and the size is the one last seen (26 bytes), not the read's.
+    let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
+    assert!(
+        out.ends_with(&format!(
+            "\n\nNote: {} was emptied by this command (0 bytes; it was 26 bytes when you read it). temur kept no copy of it.",
+            doc.display()
+        )),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_change_to_a_read_pdf_is_reported_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "synth-plain.pdf", "notes.pdf");
+    let out = bash(&reg, &mut ctx, dir.path(), "echo err > notes.pdf");
+    assert!(out.ends_with(&format!("\n\n{}", no_copy_changed_note(&doc))), "{out:?}");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "echo again"), "again\n");
+}
+
+/// A session that read no document (only a .txt): bash results are what
+/// they were at 1e1496a, as the orig-shell-p1 test pins for a session with
+/// no read at all.
+#[test]
+fn bash_after_reading_only_a_txt_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let txt = dir.path().join("a.txt");
+    std::fs::write(&txt, "Tuesday\n").unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": txt.to_str().unwrap()})).unwrap();
+    // A document in the folder that was never read is not watched either.
+    std::fs::copy(office_fixture("synth-plain.pdf"), dir.path().join("unread.pdf")).unwrap();
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "sed -i 's/Tuesday/Thursday/' a.txt"), "(no output)");
+    assert_eq!(bash(&reg, &mut ctx, dir.path(), "printf '' > unread.pdf; rm a.txt; exit 3"), "(exit code 3)");
+}

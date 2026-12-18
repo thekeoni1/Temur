@@ -383,8 +383,26 @@ impl ToolCtx {
         let state = fingerprint(&canon);
         self.original_stamps.insert(
             canon,
-            OriginalStamp { original: original.to_path_buf(), new: new.to_path_buf(), state },
+            OriginalStamp { original: original.to_path_buf(), new: Some(new.to_path_buf()), state },
         );
+    }
+
+    /// redirect-wipe-p1: the read tool has shown the model a document
+    /// (`office::is_document`), so later bash calls watch it the way they
+    /// watch a saved-beside original, and say so when a command empties,
+    /// changes or removes it. Canonicalized as [`ToolCtx::record_saved_beside`]
+    /// does. A path already watched keeps its stamp: a saved-beside pair
+    /// keeps its own wording, and a repeat read changes nothing (a change
+    /// made outside bash is taken before the next spawn anyway, by
+    /// [`ToolCtx::refresh_originals_before_spawn`]).
+    pub(crate) fn watch_read_document(&mut self, path: &std::path::Path) {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if self.original_stamps.contains_key(&canon) {
+            return;
+        }
+        let state = fingerprint(&canon);
+        self.original_stamps
+            .insert(canon, OriginalStamp { original: path.to_path_buf(), new: None, state });
     }
 
     /// orig-shell-p1: called by bash just before it spawns a command. A
@@ -430,11 +448,18 @@ impl ToolCtx {
             let note = match (&stamp.state, &now) {
                 (_, OriginalState::Unreadable) => None,
                 (OriginalState::Missing, OriginalState::Missing) => None,
-                (_, OriginalState::Missing) => Some(original_note(stamp, "no longer exists after this command", None)),
+                (_, OriginalState::Missing) => Some(original_note(stamp, Change::Missing, None)),
                 (OriginalState::Present(before), OriginalState::Present(after)) if before.same_bytes(after) => None,
+                // redirect-wipe-p1: a watched read document (no copy) that
+                // had bytes and has none now: B22's shape.
+                (OriginalState::Present(before), OriginalState::Present(after))
+                    if stamp.new.is_none() && before.len > 0 && after.len == 0 =>
+                {
+                    Some(original_note(stamp, Change::Emptied { was: before.len }, None))
+                }
                 (_, OriginalState::Present(_)) => {
                     let problem = document_open_problem(&canon);
-                    Some(original_note(stamp, "changed while this command ran", problem))
+                    Some(original_note(stamp, Change::Changed, problem))
                 }
             };
             if !matches!(now, OriginalState::Unreadable) {
@@ -1196,13 +1221,26 @@ struct DocumentStamp {
 const ORIGINAL_HASH_CAP: u64 = 16 * 1024 * 1024;
 
 /// orig-shell-p1: one original of a save-beside pair, as last seen.
+/// redirect-wipe-p1: or a document the read tool showed, with no copy.
 #[derive(Debug, Clone)]
 struct OriginalStamp {
-    /// The original as the write named it, for the note.
+    /// The original as the write (or the read) named it, for the note.
     original: PathBuf,
-    /// Where temur saved the edit instead.
-    new: PathBuf,
+    /// Where temur saved the edit instead; `None` for a document that was
+    /// only read ([`ToolCtx::watch_read_document`]), of which temur kept no
+    /// copy.
+    new: Option<PathBuf>,
     state: OriginalState,
+}
+
+/// What a bash command did to a watched file, for [`original_note`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Changed,
+    Missing,
+    /// Now 0 bytes; `was` is the length last seen before the command.
+    /// Only for a read document: a saved-beside original says "changed".
+    Emptied { was: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1271,12 +1309,29 @@ fn fingerprint(path: &std::path::Path) -> OriginalState {
     OriginalState::Present(Fingerprint { len, mtime, sha256 })
 }
 
-fn original_note(stamp: &OriginalStamp, what: &str, problem: Option<String>) -> String {
-    let mut note = format!(
-        "Note: {} {what}. temur had left it as it was and saved your edit as {}.",
-        stamp.original.display(),
-        stamp.new.display()
-    );
+fn original_note(stamp: &OriginalStamp, change: Change, problem: Option<String>) -> String {
+    let path = stamp.original.display();
+    let mut note = match (&stamp.new, change) {
+        // orig-shell-p1's wording, byte for byte.
+        (Some(new), Change::Changed | Change::Emptied { .. }) => format!(
+            "Note: {path} changed while this command ran. temur had left it as it was and saved your edit as {}.",
+            new.display()
+        ),
+        (Some(new), Change::Missing) => format!(
+            "Note: {path} no longer exists after this command. temur had left it as it was and saved your edit as {}.",
+            new.display()
+        ),
+        // redirect-wipe-p1: a document that was only read.
+        (None, Change::Changed) => {
+            format!("Note: {path} changed while this command ran. temur kept no copy of it.")
+        }
+        (None, Change::Missing) => {
+            format!("Note: {path} no longer exists after this command. temur kept no copy of it.")
+        }
+        (None, Change::Emptied { was }) => format!(
+            "Note: {path} was emptied by this command (0 bytes; it was {was} bytes when you read it). temur kept no copy of it."
+        ),
+    };
     if let Some(p) = problem {
         note.push(' ');
         note.push_str(&p);
@@ -1426,5 +1481,105 @@ mod tests {
         assert!(ctx.is_own_document_write(&p));
         std::fs::write(&p, "one and more").unwrap();
         assert!(!ctx.is_own_document_write(&p));
+    }
+
+    /// redirect-wipe-p1: the three no-copy notes, exactly as DESIGN.txt
+    /// words them, and orig-shell-p1's two notes unchanged.
+    #[test]
+    fn original_note_wording() {
+        let read_only = OriginalStamp {
+            original: PathBuf::from("/work/harbour.pdf"),
+            new: None,
+            state: OriginalState::Missing,
+        };
+        assert_eq!(
+            original_note(&read_only, Change::Emptied { was: 1045 }, None),
+            "Note: /work/harbour.pdf was emptied by this command (0 bytes; it was 1045 bytes when you read it). temur kept no copy of it."
+        );
+        assert_eq!(
+            original_note(&read_only, Change::Changed, None),
+            "Note: /work/harbour.pdf changed while this command ran. temur kept no copy of it."
+        );
+        assert_eq!(
+            original_note(&read_only, Change::Changed, Some("It no longer opens as a .docx file: it is not a zip archive.".into())),
+            "Note: /work/harbour.pdf changed while this command ran. temur kept no copy of it. It no longer opens as a .docx file: it is not a zip archive."
+        );
+        assert_eq!(
+            original_note(&read_only, Change::Missing, None),
+            "Note: /work/harbour.pdf no longer exists after this command. temur kept no copy of it."
+        );
+        let beside = OriginalStamp { new: Some(PathBuf::from("/work/harbour.edited.pdf")), ..read_only };
+        let changed = "Note: /work/harbour.pdf changed while this command ran. temur had left it as it was and saved your edit as /work/harbour.edited.pdf.";
+        assert_eq!(original_note(&beside, Change::Changed, None), changed);
+        assert_eq!(original_note(&beside, Change::Emptied { was: 1045 }, None), changed);
+        assert_eq!(
+            original_note(&beside, Change::Missing, None),
+            "Note: /work/harbour.pdf no longer exists after this command. temur had left it as it was and saved your edit as /work/harbour.edited.pdf."
+        );
+    }
+
+    /// A read keeps an existing stamp (a saved-beside pair keeps its copy
+    /// path), and a save beside replaces a read's stamp.
+    #[test]
+    fn watch_read_document_never_replaces_a_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("a.pdf");
+        let new = dir.path().join("a.edited.pdf");
+        std::fs::write(&doc, "one").unwrap();
+        let canon = std::fs::canonicalize(&doc).unwrap();
+
+        let mut ctx = ToolCtx::new(dir.path().to_path_buf());
+        ctx.watch_read_document(&doc);
+        assert_eq!(ctx.original_stamps[&canon].new, None);
+        ctx.record_saved_beside(&doc, &new);
+        assert_eq!(ctx.original_stamps[&canon].new.as_deref(), Some(new.as_path()));
+        ctx.watch_read_document(&doc);
+        assert_eq!(ctx.original_stamps[&canon].new.as_deref(), Some(new.as_path()));
+        assert_eq!(ctx.original_stamps.len(), 1);
+
+        // A repeat read keeps the first fingerprint; the refresh before the
+        // next spawn is what takes an outside change.
+        let mut ctx = ToolCtx::new(dir.path().to_path_buf());
+        ctx.watch_read_document(&doc);
+        let first = ctx.original_stamps[&canon].state.clone();
+        std::fs::write(&doc, "two and more").unwrap();
+        ctx.watch_read_document(&doc);
+        assert_eq!(ctx.original_stamps[&canon].state, first);
+        ctx.refresh_originals_before_spawn();
+        assert_ne!(ctx.original_stamps[&canon].state, first);
+        assert!(ctx.check_originals().is_empty());
+    }
+
+    /// Emptied is reported only from a non-empty state; a file that was
+    /// already empty and is still empty has no note.
+    #[test]
+    fn check_originals_emptied_needs_bytes_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("a.pdf");
+        std::fs::write(&doc, "four").unwrap();
+        let mut ctx = ToolCtx::new(dir.path().to_path_buf());
+        ctx.watch_read_document(&doc);
+        std::fs::write(&doc, "").unwrap();
+        assert_eq!(
+            ctx.check_originals(),
+            vec![format!(
+                "Note: {} was emptied by this command (0 bytes; it was 4 bytes when you read it). temur kept no copy of it.",
+                doc.display()
+            )]
+        );
+        assert!(ctx.check_originals().is_empty());
+        std::fs::write(&doc, "").unwrap();
+        assert!(ctx.check_originals().is_empty());
+    }
+
+    /// No document read, no save beside: nothing is stamped, and the check
+    /// returns nothing.
+    #[test]
+    fn a_fresh_context_watches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolCtx::new(dir.path().to_path_buf());
+        assert!(ctx.original_stamps.is_empty());
+        ctx.refresh_originals_before_spawn();
+        assert!(ctx.check_originals().is_empty());
     }
 }

@@ -273,6 +273,13 @@ impl Tool for ReadTool {
         }
         // T19: a successful file read arms write's read-first check.
         ctx.record_read(&path);
+        // redirect-wipe-p1: a document the model has now seen is watched by
+        // later bash calls, which say if a command empties, changes or
+        // removes it. Only documents: a .txt or .py overwritten by bash is
+        // an ordinary edit.
+        if document.is_some() {
+            ctx.watch_read_document(&path);
+        }
         // F28: the lines this read showed, keyed to the file as it was before
         // opening; an approximate edit may splice only inside them. F29: only
         // lines the model receives whole. A line cut at MAX_LINE_LENGTH is
