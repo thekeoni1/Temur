@@ -1793,31 +1793,62 @@ not checked for whether it still opens.
 temur watches a document it has read the same way, even if it never
 saved anything beside it. Once `read` has shown a `.pdf`, `.docx`,
 `.xlsx`, `.xlsm`, `.xls` or `.ods`, temur fingerprints it for the rest
-of the session, and a `bash` command that changes it gets a note in
-one of three forms:
+of the session and keeps a copy of it as it was read. A `bash` command
+that changes it gets a note in one of three forms:
 
 ```
-Note: <path> changed while this command ran. temur kept no copy of it.
-Note: <path> no longer exists after this command. temur kept no copy of it.
-Note: <path> was emptied by this command (0 bytes; it was <N> bytes before it ran). temur kept no copy of it.
+Note: <path> changed while this command ran. temur kept a copy of it as it was before the command: <copy>.
+Note: <path> no longer exists after this command. temur kept a copy of it as it was before the command: <copy>.
+Note: <path> was emptied by this command (0 bytes; it was <N> bytes before it ran). temur kept a copy of it as it was before the command: <copy>.
 ```
 
-`<N>` is the file's size before the command. A `.docx` or `.xlsx`
-that changed and no longer opens gets the first form followed by
-`It no longer opens as a .<ext> file: <reason>.`, with the reasons
-above. temur keeps no copy of a document it has only read, so it only
-reports: it cannot give the old content back, and a document a command
-emptied or deleted is lost. Only a `read` through temur's read tool
-starts the watch; a document read with `cat` or any other `bash`
-command is not watched. temur's own `.edited` copies are watched once
-they have been read, so a command that deletes one gets a note. A
-document temur has saved an edit beside gets the notes that name both
-files instead. The rules above hold here too: a change made between
-commands is not reported, a file whose bytes are the same (after
-`touch`) gets no note, and a document over 16 MiB is compared by size
-and modification time only and is not checked for whether it still
-opens. A session started with `--continue` or `--resume` watches no
-document until temur reads one, or saves an edit beside one, again.
+`<N>` is the file's size before the command. `<copy>` is the path of
+the copy; copy that file back to recover the document. A `.docx` or
+`.xlsx` that changed and no longer opens gets the first form followed
+by `It no longer opens as a .<ext> file: <reason>.`, with the reasons
+above. A document over 16 MiB is not copied, and its note ends
+`temur kept no copy of it: it is too large (<N> bytes).` instead. A
+note names a copy only when the copy matches the document as it was
+just before the command. When none does, for example because the
+document changed between commands or copies are turned off, the note
+ends `temur kept no copy of it.` and temur cannot give the old content
+back.
+
+Copies live in `$XDG_STATE_HOME/temur/originals/<run id>/`, or in
+`~/.local/state/temur/originals/<run id>/` when `XDG_STATE_HOME` is not
+set to an absolute path. Each run of temur gets its own directory,
+mode 0700, named for the time it started and its process id. Each copy
+is a file named `<n>-<file name>`, mode 0600. temur copies a document
+the first time `read` shows it with given bytes, so a document read
+again after it changed gets a second copy. A run keeps at most 64 MiB
+of copies. When a new copy would pass that, temur deletes the oldest
+copies of documents that have not changed since they were copied; if
+that does not make room, the new document gets no copy. A run's
+directory is removed at a later startup of temur once its newest file
+is more than 7 days old, so a run left open longer than that can lose
+its copies, and its notes then say no copy was kept. temur keeps no
+copies under `--mock`.
+
+To turn the copies off, set `"document_copies": false` in the config,
+top-level next to `provider`. temur then keeps no copy and removes no
+old ones, and every note ends `temur kept no copy of it.` as it did
+before copies existed. `temur doctor` accepts the key and runs no
+check for it.
+
+Only a `read` through temur's read tool starts the watch and the copy;
+a document read with `cat` or any other `bash` command is neither
+watched nor copied. temur's own `.edited` copies are watched once they
+have been read, so a command that deletes one gets a note. A document
+temur has saved an edit beside gets the notes that name both files
+instead, with `temur kept a copy of it as it was before the command:
+<copy>.` added at the end when a copy matches. The rules above hold
+here too: a change made between commands is not reported, a file whose
+bytes are the same (after `touch`) gets no note, and a document over
+16 MiB is compared by size and modification time only, so `touch` on
+it counts as a change, and it is not checked for whether it still
+opens. An in-session `/resume` keeps the watch and the copies. A
+session started with `--continue` or `--resume` watches no document
+until temur reads one, or saves an edit beside one, again.
 
 `edit` changes an existing `.xlsx` in place, cell by cell. It works on
 the text `read` shows (a `== Sheet: <name> ==` line per sheet, then

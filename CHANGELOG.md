@@ -2,6 +2,13 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.12 - 2026-12-18
+
+- temur now keeps a copy of a document it has read, so a document a
+  shell command empties or deletes can be recovered. The command's
+  note names the copy.
+- `"document_copies": false` in the config turns the copies off.
+
 ## v0.46.11 - 2026-12-18
 
 - When a shell command changes, empties or deletes a document

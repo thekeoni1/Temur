@@ -1725,6 +1725,19 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.11 (v0.46.12, 2026-12-18)
+
+- Done: temur keeps a copy of each document the read tool shows, and
+  the bash note names the copy when a command changes, empties or
+  deletes the document (`9e39307`, test cleanup `48730d7`).
+  `"document_copies": false` turns it off.
+- Known limit: only documents read with the read tool are copied; no
+  copy over 16 MiB, at most 64 MiB of copies per run; copies are
+  removed after 7 days, so a run idle for longer than that can lose
+  its copies to another run's startup, and its note then falls back
+  to "temur kept no copy of it."; the copy path has had no CPU or GPU
+  behaviour run beyond the `tests/cli.rs` replays and the smoke eval.
+
 ### Fixes after v0.46.10 (v0.46.11, 2026-12-18)
 
 - Done: bash reports a change to a document temur has read
