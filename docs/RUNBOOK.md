@@ -21810,3 +21810,233 @@ gate, build and eval run, except the bump script's own runs.
   run yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.13 ship record
+
+2026-12-19 (cut and tag). **Fixes after v0.46.12, shipped at tag
+`v0.46.13`.** A PATCH release: a PDF printed from Microsoft Edge in a
+font such as Calibri no longer reads with spaces inside words, and an
+HTML comment line in a document temur writes is dropped instead of
+joining the heading after it. The range is `c7c08c6..d194d19`, 12
+commits:
+
+- cleanup (A1-A4): `838572c`, `6ca38d2`, `43be570`, `dd1b99f` (HTML
+  comment lines in the .pdf and .docx writers), `20e74e9` (extraction
+  hushes only its own thread's panic), `2dd52d5` (tests for a read
+  .xlsx that no longer opens, per copy state). A1 needed no commit; it
+  was fixed before v0.46.12.
+- PDF word split: `57104c6` (a CID font's W ranges are spelled out
+  before extraction), with comment-only follow-ups `4d085b8`,
+  `f9897aa`, `fabec17`
+- the docs (`4025935`) and the bump (`d194d19`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 8 files changed, 644 insertions and 28
+deletions; under `src/` and `tests/`, 2 files, 611 insertions and 18
+deletions.
+
+- **Product code change:** after loading a PDF, temur rewrites each
+  CIDFontType0/CIDFontType2 font's W array from the range form
+  (`c_first c_last w`) into the array form, which pdf-extract 0.12.0
+  reads correctly; it misreads the range form, so glyphs in a range
+  had no width and a space was written before the next glyph. At most
+  65,536 widths are spelled out per document; past that, a range is
+  left as it was. In the .pdf and .docx writers, a Markdown HTML block
+  that is entirely one comment is dropped, a comment spread over
+  several lines included; other HTML is passed through as before. PDF
+  and .xls extraction now silence a panic only on the extracting
+  thread, under a lock, and put the same panic hook back afterwards;
+  before, a panic on any other thread during the window was hushed
+  too. No prompt file changed. The asset sizes changed (below).
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **Tests:** 12 unit tests in `src/tools/office.rs` (6 for the comment
+  rule, among them an indented comment line and HTML in a container; 3
+  for the panic hook; 3 for the W range rewrite and its budget) and 3
+  in `tests/tools.rs` for the .xlsx clause with a kept copy, no copy
+  and a too-large copy.
+- **USAGE:** unchanged. It says nothing about HTML comments or spaces
+  inside PDF words, so nothing in it became false.
+- **CHANGELOG:** the panic-hook change is left out: a user sees no
+  difference unless another thread panics during an extraction, which
+  has not been seen outside parallel tests. It is in the ROADMAP.
+
+### The fix's measurement
+
+The word-split fix was measured on one Microsoft Edge Calibri page
+before and after. No PDF from another producer that writes CID fonts
+was tested. The comment rule was shown by the tests and by a
+differential run of every `.md` in the tree through both writers,
+where only the one file with a comment line changed. No model
+behaviour A/B ran.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 2696 s (44m56s). Outside the nine: resume-feedback (D22),
+memo-docx and summary-pdf passed; pdf-section (T62, task 13) failed:
+`TIMEOUT@1200s`. T59 find-needle printed `glob=none none`
+(informational). Tasks 14 to 18 are not in the default task list and
+did not run.
+
+- **Task 13:** the run generated its own task 13 PDF
+  (`T13_GENERATE=1`): 9659 bytes, PDF sha256 `86845630...`, Markdown
+  sha256 `35e0c2c1...`, the same as v0.46.12's. The written file, the
+  preflight and both read-backs through temur's read path are
+  byte-identical to v0.46.12's run. The model read the PDF twice, then
+  turned to shell commands until the window compacted and the 1200 s
+  limit hit; in v0.46.12's run it used the grep tool and read a third
+  time. Not rerun. Planning accepted it: outside the nine, not a gate.
+- **Copies:** an `originals/` directory appeared for tasks 10, 11 and
+  13 only, one copy each.
+- Setup: Qwen3.5-4B Q4_K_M, window 8192, the script's own server in a
+  `--network none` pod (`server starting (ctx 8192, --jinja, server
+  flags --reasoning off --cache-ram 0)`,
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`). `READBACK_BIN` was the
+  tools test binary `tools-d08d06039dfeb2e7`, built by the gate. The
+  eval ran on a copy of the staged asset named `temur`, same sha256
+  (`7c7b5ea1...`).
+- **Servers:** no llama-server process, no temur-llama container and
+  nothing on :8080 before or after the eval.
+- **Memory:** a 30 s `free -m` sampler ran beside the eval (90
+  samples); its lowest sample was 8,263 MiB available.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.12 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,824,716 | 8.82 | 8,816,364 | +8,352 | 1,175,284 under |
+| x86_64 | 10,438,856 | 10.44 | 10,425,896 | +12,960 | 438,856 over |
+| aarch64 | 8,483,824 | 8.48 | 8,472,528 | +11,296 | 1,516,176 under |
+| armv7 | 8,166,216 | 8.17 | 8,158,360 | +7,856 | 1,833,784 under |
+
+The README gives exact sizes: 8,824,716 bytes on i686 and 10,438,856
+bytes on x86_64, equal to the gated assets. They were measured before
+the docs commit from a build with the bump applied in the working tree
+only, then reverted, so the version string matched what ships; all
+four were byte-identical to the gated assets. The i686 asset is
+175,284 bytes under the 9,000,000 check.
+
+### Gates
+
+The test-result sums below strip ANSI codes, ESC ( B, the \x0e/\x0f
+bytes and CR. `git rev-parse HEAD` was logged at the start of every
+gate, build and eval run, and the bump script's runs were wrapped so
+their logs carry it too.
+
+- **Nothing on :8080:** before and after each release.sh run: 0
+  listeners, 0 temur-llama containers, and
+  `curl http://127.0.0.1:8080/health` returned 000 (rc=7). During the
+  runs the port was probed with each memory sample, all 0 listeners.
+- **Memory rule:** before each run, the cargo and rustc processes and
+  `free -m` were logged, with up to 20 minutes' wait for none to run
+  and a stop for one inside this repository. Every run found none.
+  The 30 s sampler, the 512 MiB floor and `CARGO_BUILD_JOBS=2` held.
+  Lowest samples: size build 8,482 MiB, gate 9,000 MiB, drift and
+  installer 10,606 MiB, final run 10,414 MiB. The floor never fired.
+- **Container plan:** written to its own log, with HEAD, before
+  release.sh, the drift check and the installer test.
+- **Bump:** `scripts/bump_version.sh 0.46.13` exited 0 and changed the
+  pinning files: Cargo.toml, the temur entry in Cargo.lock, install.sh,
+  and 6 README pin lines. The size figures were updated in the docs
+  commit. Nothing was reverted.
+- **release.sh at `d194d19`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,750 passed and 0 failed. That is 21
+    more than v0.46.12's 3,729: the 12 new unit tests run once, and the
+    3 new `tests/tools.rs` tests run on three paths (host, gnu-debug
+    container, musl-release container). No compiler warnings; the only
+    warning lines are podman's expected linux/386 platform line.
+  - The size check printed `OK(size): ... is 8824716 bytes, 175284
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD:
+    `scripts/metadata_drift.sh` matched all 4 profiles, and
+    `scripts/install_test.sh` passed 6/6.
+- **The tag is the gated commit:** no commit was added between the
+  gate and the tag.
+- **Final release.sh at the tag (`d194d19`):** exited 0 with the same
+  counts (54 lines, 3,750 passed, 0 failed). Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `a92ceaa2...`), so the shipped
+  binaries are the gated and evaluated ones.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.13` points at `d194d19`, tag object
+  `ba2a85c807e42e05d0947e2736e5b86192018b45`. The message is
+  `temur v0.46.13 - Edge PDFs read without spaces inside words`.
+- **Push:** `git push origin main v0.46.13` moved main
+  `c7c08c6..d194d19` and added the tag. The remote carries 77 tags.
+- **CI:** run 50555747831 on `d194d19` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.13`, release
+  id 489558241.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.13 section body (232 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG and ROADMAP are dated 2026-12-19. The tag
+  was made 2026-12-19T15:47:32-08:00 and the release published
+  2026-12-19T23:56:39Z (UTC), the same local day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.13`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `7c7b5ea1e09e002fb57993b576bc7449a9b0befec218e729c8dfe5c672dda186` |
+| x86_64-unknown-linux-musl | `dd3f5793b92042851846b0f44a2f198b5b78a22f6d5ef51ec150ffe91c82f1d1` |
+| aarch64-unknown-linux-musl | `39b2f0ff3cac2e81e6b86e26b288c82a7e6f3ca61d77a6143b027f04685aa353` |
+| armv7-unknown-linux-musleabihf | `6e3d88d3caed47aef4dbadef4cc5860026aed18be451997af51906ce34d0d170` |
+| SHA256SUMS (432 bytes) | `a92ceaa25842982eb141fb0b1b15bc7c65ba6d2e623e4c6b7db90d7f079e27e8` |
+
+### STOP rulings
+
+- **STOP 2:** planning verified the report from primaries and ruled
+  on two points. The ROADMAP known limit keeps "no Chrome PDF ... was
+  tested": it names what was not tested, and the kickoff's "do not
+  mention Chrome" was meant for claims about what works. The task 13
+  timeout is accepted without a rerun. Planning approved the tag
+  message. The operator typed their word for the tag, push and
+  release in the implementing session.
+
+### Corrections
+
+- **Planning, kickoff:** the kickoff said both "do not mention Chrome"
+  and, in the known-limit text it dictated, "No Chrome PDF ... was
+  tested". The wrong assumption: that one rule covered every mention.
+  Ruled at STOP 2.
+- **Implementation, eval:** the previous release's eval wrapper was
+  assumed reusable with only its log directory changed; it named the
+  previous release's tools test binary. Caught before the eval ran,
+  and pointed at the binary this gate built.
+- **Implementation, step 5:** the first CI query asked `gh run list`
+  for a field it does not offer and printed "Unknown JSON field"; the
+  run was then read by the fields it does offer and through the API.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The results outside the /9 are one run each; the
+  T62 pdf-section task (task 13) failed by timeout in this single CPU
+  eval run, and no rerun was made.
+- **Word split:** measured on one Microsoft Edge Calibri page. No
+  Chrome PDF and no other producer of CID fonts was tested. A CID font
+  dictionary written inline, not as its own object, is not rewritten;
+  no producer seen does that.
+- **Width budget:** past 65,536 widths per document, a W range is left
+  as it was, so such a document can still read with split words.
+- **Comments:** a multi-line HTML comment block is dropped whole. A
+  line with a comment and other text on it (`<!-- c --> tail`) still
+  joins the next block, as before.
+- **Panic hook:** no user-visible behaviour change was observed; the
+  fix is shown by unit tests only. No unit test checks the hook around
+  an .xls panic specifically.
+- **Assets:** no dogfood or soak of the published v0.46.13 asset has
+  run yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
