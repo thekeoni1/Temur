@@ -3948,6 +3948,72 @@ mod tests {
         assert_eq!(got, [(None, 0, 0, s("a")), (None, 1, 1, s("a1")), (Some(1), 2, 2, s("x")), (None, 0, 0, s("b")), (Some(5), 0, 3, s("five"))]);
     }
 
+    /// Each block as (kind, text), for the comment-line tests.
+    fn block_summary(md: &str) -> Vec<(String, String)> {
+        markdown_blocks(md)
+            .iter()
+            .map(|b| match b {
+                Block::Heading(l, r) => (format!("h{l}"), runs_text(r)),
+                Block::Paragraph(r) => ("p".to_string(), runs_text(r)),
+                Block::Code(c) => ("code".to_string(), c.join("\n")),
+                Block::Item(i) => ("item".to_string(), runs_text(&i.runs)),
+            })
+            .collect()
+    }
+
+    /// cleanup-p1 A2: an HTML comment line before a heading is dropped and
+    /// the heading stays a heading (it joined the heading's text before).
+    /// Control: fails on c7c08c6.
+    #[test]
+    fn markdown_blocks_drop_a_comment_line_before_a_heading() {
+        let s = |k: &str, t: &str| (k.to_string(), t.to_string());
+        assert_eq!(block_summary("<!-- note -->\n# Title\n\ntext\n"), [s("h1", "Title"), s("p", "text")]);
+        assert_eq!(block_summary("intro\n\n<!-- a\nb -->\n## Two\n"), [s("p", "intro"), s("h2", "Two")]);
+    }
+
+    /// cleanup-p1 A2: a comment line and a heading, for the writer tests.
+    /// The body line is the longer one: a PDF read takes the body size from
+    /// the line with the most text.
+    const A2_MD: &str = "<!-- note -->\n# Title\n\nThe body text of the page.\n";
+
+    /// cleanup-p1 A2: the PDF writer, read back. Control: fails on c7c08c6.
+    #[test]
+    fn pdf_writer_drops_a_comment_line_before_a_heading() {
+        assert_eq!(lines(&round_trip("pdf", A2_MD)), ["# Title", "The body text of the page."]);
+    }
+
+    /// cleanup-p1 A2: the docx writer, read back and by paragraph style.
+    /// Control: fails on c7c08c6.
+    #[test]
+    fn docx_writer_drops_a_comment_line_before_a_heading() {
+        let md = A2_MD;
+        assert_eq!(lines(&round_trip("docx", md)), ["# Title", "The body text of the page."]);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("c.docx");
+        write_markdown_as_docx(&p, md).unwrap();
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(doc_paragraph_styles(&p), [s("Heading1", "Title"), s("", "The body text of the page.")]);
+    }
+
+    /// cleanup-p1 A2: HTML that is not a whole comment line keeps the
+    /// blocks c7c08c6 gave it. Passes before and after the fix.
+    #[test]
+    fn markdown_blocks_other_html_unchanged() {
+        let got: Vec<Vec<(String, String)>> = [
+            "<div>x</div>\n# T\n",
+            "<!-- c --> tail\n# T\n",
+            "a <!-- c --> b\n\n# T\n",
+            "# T\n\n<br>\n\ntext\n",
+        ]
+        .iter()
+        .map(|md| block_summary(md))
+        .collect();
+        assert_eq!(
+            format!("{got:?}"),
+            "[[(\"p\", \"<div>x</div>\\n# T\\n\")], [(\"h1\", \"<!-- c --> tail\\nT\")], [(\"p\", \"a <!-- c --> b\"), (\"h1\", \"T\")], [(\"h1\", \"T\"), (\"p\", \"<br>\\ntext\")]]"
+        );
+    }
+
     /// (viii) a document with no list items writes byte for byte what
     /// 2020529 wrote: the five parts, the same bytes.
     #[test]
