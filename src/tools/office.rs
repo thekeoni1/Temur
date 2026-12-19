@@ -242,8 +242,9 @@ fn pdf_pages(bytes: &[u8], want_lines: u64) -> Result<(String, bool), ToolError>
     // lopdf through pdf-extract's own re-export, so the Document type is
     // definitionally the one output_doc_page expects and the two can never
     // drift to different lopdf versions.
-    let doc =
+    let mut doc =
         pdf_extract::Document::load_mem(bytes).map_err(|e| pdf_open_error(&e.to_string()))?;
+    pdf_cid_width_ranges(&mut doc);
     let mut pages: Vec<u32> = doc.get_pages().keys().copied().collect();
     pages.sort_unstable();
     let state = std::cell::RefCell::new(PdfText::default());
@@ -495,6 +496,90 @@ impl pdf_extract::OutputDev for PdfSizeSink<'_> {
     }
     fn end_line(&mut self) -> Result<(), pdf_extract::OutputError> {
         self.inner.end_line()
+    }
+}
+
+/// pdf-split-p1: the most CID widths the range rewrite below may spell out
+/// per document. A range costs one PDF number per CID it covers, so this
+/// caps the added memory at a few MiB on a 32-bit build; a range past it
+/// is left as a range, which is how every range read before the rewrite.
+const PDF_CID_WIDTH_BUDGET: u64 = 65_536;
+
+/// pdf-split-p1: rewrite each CIDFont's W ranges into the array form.
+///
+/// A CIDFont's W array gives widths two ways: `c [w1 w2 ...]` (one width
+/// per CID from c) and `c_first c_last w` (one width for the whole range).
+/// pdf-extract 0.12.0 reads the second form wrongly (lib.rs:1024-1030: it
+/// takes both c_last and w from c_first's slot and stops short of c_last),
+/// so no range CID gets a width and each falls back to DW. Chrome and Edge
+/// (Skia) write DW 0 and put most letters in ranges, so those glyphs were 0
+/// wide and every next glyph looked like the start of a new word: "plain"
+/// read as "p l ai n". Spelling each range out as `c_first [w w ... w]`
+/// gives pdf-extract the widths the font declares; its space rule is
+/// untouched. The walk steps through W exactly as pdf-extract does (an
+/// array after a number is the array form, else three entries are a
+/// range), and anything it cannot read as numbers is left as it was.
+/// Covers CIDFont dictionaries stored as their own objects, with W direct
+/// or by reference, which is how producers write them.
+fn pdf_cid_width_ranges(doc: &mut pdf_extract::Document) {
+    use pdf_extract::Object;
+    let mut direct = Vec::new();
+    let mut by_ref = Vec::new();
+    for (id, obj) in &doc.objects {
+        let Object::Dictionary(d) = obj else { continue };
+        let cid_font = matches!(d.get(b"Subtype"), Ok(Object::Name(n))
+            if n.as_slice() == b"CIDFontType0" || n.as_slice() == b"CIDFontType2");
+        match d.get(b"W") {
+            Ok(Object::Array(_)) if cid_font => direct.push(*id),
+            Ok(Object::Reference(r)) if cid_font => by_ref.push(*r),
+            _ => {}
+        }
+    }
+    let mut budget = PDF_CID_WIDTH_BUDGET;
+    for id in direct {
+        if let Some(Object::Dictionary(d)) = doc.objects.get_mut(&id) {
+            if let Ok(Object::Array(w)) = d.get_mut(b"W") {
+                pdf_spell_out_ranges(w, &mut budget);
+            }
+        }
+    }
+    for id in by_ref {
+        if let Some(Object::Array(w)) = doc.objects.get_mut(&id) {
+            pdf_spell_out_ranges(w, &mut budget);
+        }
+    }
+}
+
+/// One W array, rewritten in place; see pdf_cid_width_ranges.
+fn pdf_spell_out_ranges(w: &mut Vec<pdf_extract::Object>, budget: &mut u64) {
+    use pdf_extract::Object;
+    let old = std::mem::take(w);
+    let mut i = 0;
+    while i < old.len() {
+        if i + 1 < old.len() && matches!(old[i + 1], Object::Array(_)) {
+            w.extend_from_slice(&old[i..i + 2]);
+            i += 2;
+            continue;
+        }
+        if i + 2 >= old.len() {
+            w.extend_from_slice(&old[i..]);
+            break;
+        }
+        let span = match (&old[i], &old[i + 1], &old[i + 2]) {
+            (Object::Integer(a), Object::Integer(b), Object::Integer(_) | Object::Real(_)) if 0 <= *a && a <= b => {
+                Some((*b as i128 - *a as i128 + 1) as u64)
+            }
+            _ => None,
+        };
+        match span {
+            Some(n) if n <= *budget => {
+                *budget -= n;
+                w.push(old[i].clone());
+                w.push(Object::Array(vec![old[i + 2].clone(); n as usize]));
+            }
+            _ => w.extend_from_slice(&old[i..i + 3]),
+        }
+        i += 3;
     }
 }
 
@@ -4965,5 +5050,124 @@ mod tests {
             let _ = std::panic::catch_unwind(|| panic!("a3-after-concurrent"));
             assert_eq!(a3_seen("a3-after-concurrent"), 1);
         });
+    }
+
+    // ---------------------------------------------------- pdf-split-p1
+
+    /// A one-page PDF in one Type0 font (Identity-H, CIDFontType2, DW 0)
+    /// with a ToUnicode map. CIDs 1-4 are w o r d, 5 is a space glyph,
+    /// 6-7 are a y. `w` is the CIDFont's W array, given as PDF source text;
+    /// `content` is the page's content stream. Synthetic: no font program.
+    fn split_cid_pdf(dir: &Path, name: &str, w: &str, content: &str) -> std::path::PathBuf {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let w = lopdf::content::Content::decode(format!("{w} W").as_bytes()).unwrap().operations[0]
+            .operands[0]
+            .clone();
+        let desc = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor", "FontName" => "SplitTest", "Flags" => 32,
+            "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+            "ItalicAngle" => 0, "Ascent" => 800, "Descent" => -200, "CapHeight" => 700, "StemV" => 80,
+        });
+        let cidfont = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "SplitTest",
+            "CIDSystemInfo" => dictionary! { "Registry" => Object::string_literal("Adobe"),
+                "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 },
+            "FontDescriptor" => desc, "DW" => 0, "W" => w,
+        });
+        let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+            /CMapName /SplitTest-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\n\
+            endcodespacerange\n7 beginbfchar\n<0001> <0077>\n<0002> <006F>\n<0003> <0072>\n\
+            <0004> <0064>\n<0005> <0020>\n<0006> <0061>\n<0007> <0079>\nendbfchar\nendcmap\n\
+            CMapName currentdict /CMap defineresource pop\nend\nend\n";
+        let tu = doc.add_object(Stream::new(dictionary! {}, cmap.as_bytes().to_vec()));
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "SplitTest",
+            "Encoding" => "Identity-H", "DescendantFonts" => vec![cidfont.into()], "ToUnicode" => tu,
+        });
+        let res = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+        let cid = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
+        let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => cid });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1, "Resources" => res,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        let p = dir.join(name);
+        doc.save(&p).unwrap();
+        p
+    }
+
+    /// One glyph per Tj, each placed by Td at its true advance, as Skia
+    /// (Chrome/Edge print) writes text. `glyphs` is (CID, advance in text
+    /// space units) pairs at 10 pt.
+    fn split_skia_line(glyphs: &[(u16, f64)]) -> String {
+        let mut s = String::from("BT /F1 10 Tf 72 720 Td\n");
+        for (cid, adv) in glyphs {
+            s += &format!("<{cid:04X}> Tj {adv} 0 Td\n");
+        }
+        s + "ET\n"
+    }
+
+    /// pdf-split-p1: CIDs whose width is given only in W's range form
+    /// (c_first c_last w) read as one word. pdf-extract 0.12.0 drops every
+    /// range entry (lib.rs:1024-1030), so with DW 0 each such glyph is 0
+    /// wide and the next glyph starts a "gap": "wo r d" before the fix.
+    /// Control: fails on dd1b99f.
+    #[test]
+    fn pdf_split_cid_range_widths_read_as_one_word() {
+        let dir = tempfile::tempdir().unwrap();
+        // w has an array-form width, o r d share one range-form width.
+        let line = split_skia_line(&[(1, 5.0), (2, 5.0), (3, 5.0), (4, 5.0)]);
+        let p = split_cid_pdf(dir.path(), "range.pdf", "[1 [500] 2 4 500]", &line);
+        assert_eq!(read_pdf(&p).trim(), "word");
+    }
+
+    /// pdf-split-p1: next to the same range-form widths, a real gap stays
+    /// a space: once as a drawn space glyph (as Skia writes it), once as a
+    /// bare 3 pt move with no glyph. Neither may be merged.
+    #[test]
+    fn pdf_split_cid_range_widths_keep_real_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let word = [(1u16, 5.0), (2, 5.0), (3, 5.0), (4, 5.0)];
+        let mut glyphs = word.to_vec();
+        glyphs.push((5, 2.5));
+        glyphs.extend_from_slice(&[(6, 5.0), (7, 8.0)]);
+        glyphs.extend_from_slice(&word);
+        let p = split_cid_pdf(dir.path(), "gaps.pdf", "[1 [500] 2 4 500 5 [250] 6 7 500]", &split_skia_line(&glyphs));
+        assert_eq!(read_pdf(&p).trim(), "word ay word");
+    }
+
+    /// pdf-split-p1: the W rewrite itself. A range becomes the array form
+    /// pdf-extract reads, inclusive of c_last; the array form and anything
+    /// malformed stay as they were; a range over the work budget stays a
+    /// range (the pre-fix reading), so a hostile W cannot cost more than
+    /// the budget.
+    #[test]
+    fn pdf_split_cid_width_rewrite_and_budget() {
+        use lopdf::{dictionary, Document, Object};
+        let w = |src: &str| -> Object {
+            lopdf::content::Content::decode(format!("{src} W").as_bytes()).unwrap().operations[0].operands[0].clone()
+        };
+        let font = |sub: &str, w: Object| Object::Dictionary(dictionary! { "Subtype" => sub, "W" => w });
+        let mut doc = Document::with_version("1.4");
+        let ok = doc.add_object(font("CIDFontType2", w("[1 [9] 3 5 7 /X 8 9 10 [1] 11 12]")));
+        let warr = doc.add_object(w("[2 3 6.5]"));
+        let by_ref = doc.add_object(font("CIDFontType0", warr.into()));
+        let huge = doc.add_object(font("CIDFontType2", w("[0 4000000 1]")));
+        let not_cid = doc.add_object(font("TrueType", w("[3 5 7]")));
+        pdf_cid_width_ranges(&mut doc);
+        let got = |id| format!("{:?}", doc.get_object(id).unwrap());
+        let want = |o: Object| format!("{o:?}");
+        assert_eq!(got(ok), want(font("CIDFontType2", w("[1 [9] 3 [7 7 7] /X 8 9 10 [1] 11 12]"))));
+        assert_eq!(got(warr), want(w("[2 [6.5 6.5]]")));
+        assert_eq!(got(by_ref), want(font("CIDFontType0", warr.into())));
+        assert_eq!(got(huge), want(font("CIDFontType2", w("[0 4000000 1]"))));
+        assert_eq!(got(not_cid), want(font("TrueType", w("[3 5 7]"))));
     }
 }
