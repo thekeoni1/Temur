@@ -2,6 +2,13 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## v0.46.13 - 2026-12-19
+
+- A PDF printed from Microsoft Edge in some fonts, such as Calibri,
+  no longer reads with spaces inside words.
+- An HTML comment line in a document temur writes (.pdf, .docx) is
+  dropped, and no longer joins the heading after it.
+
 ## v0.46.12 - 2026-12-18
 
 - temur now keeps a copy of a document it has read, so a document a

@@ -1725,6 +1725,22 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### Fixes after v0.46.12 (v0.46.13, 2026-12-19)
+
+- Done: cleanup (A1-A4): an HTML comment line in a written .pdf or
+  .docx is dropped instead of joining the next heading (`838572c`,
+  `6ca38d2`, `43be570`, `dd1b99f`); PDF and .xls extraction hushes
+  only its own thread's panic (`20e74e9`); tests for a read .xlsx that
+  no longer opens, per copy state (`2dd52d5`); A1 was already fixed
+  before v0.46.12. PDF word split: a CID font's W ranges are spelled
+  out before extraction, so an Edge Calibri PDF no longer reads with
+  spaces inside words (`57104c6`, comments `4d085b8`, `f9897aa`,
+  `fabec17`).
+- Known limit: the split fix was measured on one Edge Calibri page; no
+  Chrome PDF and no other CID font producer was tested. Past 65,536
+  widths per document, a W range is left as it was. A multi-line HTML
+  comment block is dropped whole.
+
 ### Fixes after v0.46.11 (v0.46.12, 2026-12-18)
 
 - Done: temur keeps a copy of each document the read tool shows, and
