@@ -2800,9 +2800,12 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
                 }
                 _ => {}
             },
-            Event::Text(t) => match code.as_mut() {
-                Some(buf) => buf.push_str(&t),
-                None => push_text(&mut runs, &t, bold > 0, italic > 0, false),
+            // Text inside an HTML block (the indent pulldown-cmark gives back
+            // as text) is held with the block's HTML, in order.
+            Event::Text(t) => match (code.as_mut(), html_block.as_mut()) {
+                (Some(buf), _) => buf.push_str(&t),
+                (None, Some(parts)) => parts.push(t.to_string()),
+                (None, None) => push_text(&mut runs, &t, bold > 0, italic > 0, false),
             },
             Event::Code(t) => push_text(&mut runs, &t, bold > 0, italic > 0, true),
             Event::Html(t) => match html_block.as_mut() {
