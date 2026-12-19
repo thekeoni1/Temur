@@ -21802,9 +21802,10 @@ gate, build and eval run, except the bump script's own runs.
   copy of it.". Not exercised outside unit tests.
 - **.docx and .xlsx:** the open-problem clause together with a named
   copy is covered by the unit test `original_note_copy_wording` only.
-- **The tag commit:** `d932ef8` was not gated itself; the final
-  release.sh at the tag reproduced the gate's `SHA256SUMS` byte for
-  byte.
+- **The tag commit:** `d932ef8` was not gated before it was tagged.
+  The final release.sh at the tag ran the full check there (54 lines,
+  3,729 passed, 0 failed) and reproduced the gate's `SHA256SUMS` byte
+  for byte.
 - **Assets:** no dogfood or soak of the published v0.46.12 asset has
   run yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
