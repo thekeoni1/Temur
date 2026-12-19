@@ -509,7 +509,7 @@ const PDF_CID_WIDTH_BUDGET: u64 = 65_536;
 ///
 /// A CIDFont's W array gives widths two ways: `c [w1 w2 ...]` (one width
 /// per CID from c) and `c_first c_last w` (one width for the whole range).
-/// pdf-extract 0.12.0 reads the second form wrongly (lib.rs:1024-1030: it
+/// pdf-extract 0.12.0 reads the second form wrongly (lib.rs:1026-1031: it
 /// takes both c_last and w from c_first's slot and stops short of c_last),
 /// so no range CID gets a width and each falls back to DW. Chrome and Edge
 /// (Skia) write DW 0 and put most letters in ranges, so those glyphs were 0
@@ -5116,7 +5116,7 @@ mod tests {
 
     /// pdf-split-p1: CIDs whose width is given only in W's range form
     /// (c_first c_last w) read as one word. pdf-extract 0.12.0 drops every
-    /// range entry (lib.rs:1024-1030), so with DW 0 each such glyph is 0
+    /// range entry (lib.rs:1026-1031), so with DW 0 each such glyph is 0
     /// wide and the next glyph starts a "gap": "wo r d" before the fix.
     /// Control: fails on dd1b99f.
     #[test]
