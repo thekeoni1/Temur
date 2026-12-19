@@ -7268,3 +7268,78 @@ fn safety_copy_saved_beside_appends_only_on_a_match() {
     let out = bash(&reg, &mut ctx, dir.path(), "printf '' > notes.pdf");
     assert!(out.ends_with(&format!("\n\n{saved_beside_note}")), "{out:?}");
 }
+
+// --- cleanup-p1 A4: a read .xlsx that no longer opens, per copy state ------
+
+const A4_CLAUSE: &str = "It no longer opens as a .xlsx file: it is not a zip archive.";
+
+/// A copy kept: the note names it, then the clause.
+#[test]
+fn a4_xlsx_no_longer_opens_with_a_kept_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "sample-timesheet.xlsx", "plan.xlsx");
+    let out = bash(&reg, &mut ctx, dir.path(), "printf 'plain text now' > plan.xlsx");
+    let copies = kept_copies(&root);
+    assert_eq!(copies.len(), 1);
+    assert!(
+        out.ends_with(&format!(
+            "\n\nNote: {} changed while this command ran. {} {A4_CLAUSE}",
+            doc.display(),
+            kept_sentence(&copies[0])
+        )),
+        "{out:?}"
+    );
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), std::fs::read(office_fixture("sample-timesheet.xlsx")).unwrap());
+}
+
+/// Copies off: redirect-wipe-p1's sentence, then the clause.
+#[test]
+fn a4_xlsx_no_longer_opens_with_no_copy_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let (doc, _) = read_document_copy(&reg, &mut ctx, dir.path(), "sample-timesheet.xlsx", "plan.xlsx");
+    let out = bash(&reg, &mut ctx, dir.path(), "printf 'plain text now' > plan.xlsx");
+    assert!(out.ends_with(&format!("\n\n{} {A4_CLAUSE}", no_copy_changed_note(&doc))), "{out:?}");
+}
+
+/// Over 16 MiB before the command: the "too large" sentence, then the
+/// clause (the file after the command is small enough to be checked).
+#[test]
+fn a4_xlsx_no_longer_opens_after_a_copy_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let (mut ctx, root) = copying_ctx(dir.path());
+    // The fixture's parts plus one stored part that pads it past 16 MiB.
+    let doc = dir.path().join("big.xlsx");
+    {
+        let mut src = zip::ZipArchive::new(std::fs::File::open(office_fixture("sample-timesheet.xlsx")).unwrap()).unwrap();
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&doc).unwrap());
+        for i in 0..src.len() {
+            let mut f = src.by_index(i).unwrap();
+            let name = f.name().to_string();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut bytes).unwrap();
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, &bytes).unwrap();
+        }
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        z.start_file("docProps/pad.bin", stored).unwrap();
+        std::io::Write::write_all(&mut z, &vec![0u8; 16 * 1024 * 1024]).unwrap();
+        z.finish().unwrap();
+    }
+    let len = std::fs::metadata(&doc).unwrap().len();
+    assert!(len > 16 * 1024 * 1024, "{len}");
+    run(&reg, &mut ctx, "read", json!({"filePath": doc.to_str().unwrap()})).unwrap();
+    assert!(kept_copies(&root).is_empty());
+    let out = bash(&reg, &mut ctx, dir.path(), "printf 'plain text now' > big.xlsx");
+    assert!(
+        out.ends_with(&format!(
+            "\n\nNote: {} changed while this command ran. temur kept no copy of it: it is too large ({len} bytes). {A4_CLAUSE}",
+            doc.display()
+        )),
+        "{out:?}"
+    );
+}
