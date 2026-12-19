@@ -511,12 +511,13 @@ const PDF_CID_WIDTH_BUDGET: u64 = 65_536;
 /// per CID from c) and `c_first c_last w` (one width for the whole range).
 /// pdf-extract 0.12.0 reads the second form wrongly (lib.rs:1026-1031: it
 /// takes both c_last and w from c_first's slot and stops short of c_last),
-/// so no range CID gets a width and each falls back to DW. Chrome and Edge
-/// (Skia) write DW 0 and put most letters in ranges, so those glyphs were 0
-/// wide and every next glyph looked like the start of a new word: "plain"
-/// read as "p l ai n". Spelling each range out as `c_first [w w ... w]`
-/// gives pdf-extract the widths the font declares; its space rule is
-/// untouched. The walk steps through W exactly as pdf-extract does (an
+/// so no range CID gets a width and each falls back to DW. Measured on
+/// Edge's print of a Calibri page: DW 0 with most letters in ranges, so
+/// those glyphs were 0 wide and every next glyph looked like the start of
+/// a new word: "plain" read as "p l ai n". Edge's Times print has DW 500,
+/// near the true widths, and read clean. Spelling each range out as
+/// `c_first [w w ... w]` gives pdf-extract the widths the font declares;
+/// its space rule is untouched. The walk steps through W exactly as pdf-extract does (an
 /// array after a number is the array form, else three entries are a
 /// range), and anything it cannot read as numbers is left as it was.
 /// Covers CIDFont dictionaries stored as their own objects, with W direct
@@ -5103,9 +5104,9 @@ mod tests {
         p
     }
 
-    /// One glyph per Tj, each placed by Td at its true advance, as Skia
-    /// (Chrome/Edge print) writes text. `glyphs` is (CID, advance in text
-    /// space units) pairs at 10 pt.
+    /// One glyph per Tj, each placed by Td at its true advance, as Edge's
+    /// Calibri and Times prints write text. `glyphs` is (CID, advance in
+    /// text space units) pairs at 10 pt.
     fn split_skia_line(glyphs: &[(u16, f64)]) -> String {
         let mut s = String::from("BT /F1 10 Tf 72 720 Td\n");
         for (cid, adv) in glyphs {
