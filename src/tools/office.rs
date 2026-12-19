@@ -2646,6 +2646,9 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
     let mut lists: Vec<(Option<u64>, u32)> = Vec::new();
     let mut next_list = 0u32;
     let mut in_item = 0u32;
+    // cleanup-p1 A2: the text of the HTML block being read, held until its
+    // end so a block that is one whole comment can be dropped.
+    let mut html_block: Option<Vec<String>> = None;
 
     fn push_text(runs: &mut Vec<Run>, text: &str, bold: bool, italic: bool, code: bool) {
         if text.is_empty() {
@@ -2720,6 +2723,7 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
                 }
                 Tag::Emphasis => italic += 1,
                 Tag::Strong => bold += 1,
+                Tag::HtmlBlock => html_block = Some(Vec::new()),
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -2747,6 +2751,20 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
                 }
                 TagEnd::Emphasis => italic = italic.saturating_sub(1),
                 TagEnd::Strong => bold = bold.saturating_sub(1),
+                // A block that is one HTML comment (`<!-- ... -->`, on one
+                // line or several) is dropped: its text used to join the
+                // next block, so a comment line before a heading became
+                // part of the heading. Any other HTML block keeps its text
+                // in the runs, as before.
+                TagEnd::HtmlBlock => {
+                    if let Some(parts) = html_block.take() {
+                        if !is_comment_block(&parts.concat()) {
+                            for t in &parts {
+                                push_text(&mut runs, t, bold > 0, italic > 0, false);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             },
             Event::Text(t) => match code.as_mut() {
@@ -2754,9 +2772,11 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
                 None => push_text(&mut runs, &t, bold > 0, italic > 0, false),
             },
             Event::Code(t) => push_text(&mut runs, &t, bold > 0, italic > 0, true),
-            Event::Html(t) | Event::InlineHtml(t) => {
-                push_text(&mut runs, &t, bold > 0, italic > 0, false)
-            }
+            Event::Html(t) => match html_block.as_mut() {
+                Some(parts) => parts.push(t.to_string()),
+                None => push_text(&mut runs, &t, bold > 0, italic > 0, false),
+            },
+            Event::InlineHtml(t) => push_text(&mut runs, &t, bold > 0, italic > 0, false),
             // A line break inside an ordinary paragraph ends that paragraph:
             // read shows a document one paragraph per line with no blank
             // line between, so a model writing back what it read sends
@@ -2782,6 +2802,17 @@ fn markdown_blocks(content: &str) -> Vec<Block> {
         blocks.push(Block::Paragraph(runs));
     }
     blocks
+}
+
+/// True when an HTML block's text is exactly one comment: it opens with
+/// `<!--` and the first `-->` closes it at the end (surrounding whitespace
+/// aside). `<!-- a --> text` is not one.
+fn is_comment_block(text: &str) -> bool {
+    let t = text.trim();
+    match t.strip_prefix("<!--") {
+        Some(rest) => rest.find("-->").map(|i| i + 3) == Some(rest.len()),
+        None => false,
+    }
 }
 
 /// The list prefix the PDF writer prints.
