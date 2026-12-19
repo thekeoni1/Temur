@@ -517,9 +517,9 @@ const PDF_CID_WIDTH_BUDGET: u64 = 65_536;
 /// a new word: "plain" read as "p l ai n". Edge's Times print has DW 500,
 /// near the true widths, and read clean. Spelling each range out as
 /// `c_first [w w ... w]` gives pdf-extract the widths the font declares;
-/// its space rule is untouched. The walk steps through W exactly as pdf-extract does (an
-/// array after a number is the array form, else three entries are a
-/// range), and anything it cannot read as numbers is left as it was.
+/// its space rule is untouched. The walk steps through W exactly as
+/// pdf-extract does (an array after a number is the array form, else three
+/// entries are a range), and anything it cannot read as numbers is left as it was.
 /// Covers CIDFont dictionaries stored as their own objects, with W direct
 /// or by reference, which is how producers write them.
 fn pdf_cid_width_ranges(doc: &mut pdf_extract::Document) {
