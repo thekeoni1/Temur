@@ -163,6 +163,47 @@ pub fn extract(
 
 // --------------------------------------------------------------- PDF
 
+thread_local! {
+    /// cleanup-p1 A3: true on a thread while [`quietly`] runs its closure.
+    static QUIET_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// cleanup-p1 A3: held while [`quietly`] has its hook installed, so two
+/// calls on different threads cannot restore each other's hook.
+static HOOK_SWAP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `f` under `catch_unwind`, with a panic on THIS thread kept quiet: the
+/// hook in force is not called for it, so its payload is never printed. A
+/// panic on any other thread meanwhile goes to the hook in force, as it
+/// would without this call (before cleanup-p1 the hook was swapped for a
+/// silent one, which hushed every thread, the TUI render thread's restore
+/// hook included). The hook in force before the call is the one in force
+/// after it, a caught panic or not.
+fn quietly<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    use std::sync::Arc;
+    let _swap = HOOK_SWAP.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = Arc::new(std::panic::take_hook());
+    let forward = Arc::clone(&prev);
+    std::panic::set_hook(Box::new(move |info| {
+        if !QUIET_PANICS.try_with(|q| q.get()).unwrap_or(false) {
+            forward(info);
+        }
+    }));
+    let was = QUIET_PANICS.with(|q| q.replace(true));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    QUIET_PANICS.with(|q| q.set(was));
+    // Dropping the hook installed above drops its clone of `prev`, so the
+    // original box can be put back as it was.
+    drop(std::panic::take_hook());
+    match Arc::try_unwrap(prev) {
+        Ok(hook) => std::panic::set_hook(hook),
+        // Only if something outside this function kept the hook installed
+        // above: forward to the original all the same.
+        Err(prev) => std::panic::set_hook(Box::new(move |info| prev(info))),
+    }
+    caught
+}
+
 /// PDF text, page at a time, under `catch_unwind`.
 ///
 /// pdf-extract panics rather than erroring on malformed input: the T54 P0
@@ -175,12 +216,7 @@ pub fn extract(
 /// on, and printing it would invite the model to debug our dependency.
 fn pdf(path: &Path, want_lines: u64) -> Result<(String, bool), ToolError> {
     let bytes = std::fs::read(path).map_err(|e| ToolError::failed(e.to_string()))?;
-    let hushed = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        pdf_pages(&bytes, want_lines)
-    }));
-    std::panic::set_hook(hushed);
+    let caught = quietly(|| pdf_pages(&bytes, want_lines));
 
     let (text, complete) = match caught {
         Ok(Ok(pair)) => pair,
@@ -981,13 +1017,10 @@ fn dense_sheets<RS: std::io::Read + std::io::Seek>(
 /// open by `xls_layout_within_cap` and not left to this.
 fn xls_sheets(path: &Path, want_lines: u64) -> Result<(String, bool), ToolError> {
     use calamine::open_workbook_auto;
-    let hushed = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let caught = quietly(|| {
         let mut wb = open_workbook_auto(path).map_err(|e| spreadsheet_error(&e.to_string()))?;
         dense_sheets(&mut wb, want_lines)
-    }));
-    std::panic::set_hook(hushed);
+    });
     match caught {
         Ok(result) => result,
         Err(_) => Err(spreadsheet_error("")),
@@ -4749,5 +4782,162 @@ mod tests {
         assert!(size_of::<Vec<(String, ViewKind)>>() as u64 <= COST_HEADER);
         assert!(size_of::<String>() as u64 <= COST_HEADER);
         assert!(size_of::<(String, ViewKind)>() as u64 <= COST_SLOT);
+    }
+
+    // ------------------------------------------- cleanup-p1 A3: the hook
+
+    /// Payloads of panics this module's A3 tests care about: those that
+    /// start with "a3-" or carry pdf-extract's encoding message.
+    static A3_SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    fn a3_payload(info: &std::panic::PanicHookInfo<'_>) -> String {
+        let p = info.payload();
+        p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default()
+    }
+
+    fn a3_seen(needle: &str) -> usize {
+        A3_SEEN.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|s| s.contains(needle)).count()
+    }
+
+    /// The data address of the hook in force, put back unchanged. Taken
+    /// under HOOK_SWAP so no `quietly` call is mid-swap.
+    fn a3_hook_addr() -> usize {
+        let _swap = HOOK_SWAP.lock().unwrap_or_else(|e| e.into_inner());
+        let hook = std::panic::take_hook();
+        let addr = &*hook as *const _ as *const () as usize;
+        std::panic::set_hook(hook);
+        addr
+    }
+
+    /// Runs `body` with a recording hook in force, which forwards every
+    /// panic to the hook it replaced. `body` gets the recording hook's
+    /// address. The replaced hook is put back afterwards.
+    fn with_a3_hook(body: impl FnOnce(usize)) {
+        use std::sync::Arc;
+        // One A3 test at a time: two recording hooks stacked would see each
+        // panic twice and could put each other's hook back.
+        static A3_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = A3_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let (addr, prev) = {
+            let _swap = HOOK_SWAP.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = Arc::new(std::panic::take_hook());
+            let forward = Arc::clone(&prev);
+            let hook: Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send> = Box::new(move |info| {
+                let s = a3_payload(info);
+                if s.starts_with("a3-") || s.contains("unexpected encoding") {
+                    A3_SEEN.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+                }
+                forward(info);
+            });
+            let addr = &*hook as *const _ as *const () as usize;
+            std::panic::set_hook(hook);
+            (addr, prev)
+        };
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(addr)));
+        {
+            let _swap = HOOK_SWAP.lock().unwrap_or_else(|e| e.into_inner());
+            drop(std::panic::take_hook());
+            match Arc::try_unwrap(prev) {
+                Ok(h) => std::panic::set_hook(h),
+                Err(p) => std::panic::set_hook(Box::new(move |i| p(i))),
+            }
+        }
+        if let Err(e) = out {
+            std::panic::resume_unwind(e);
+        }
+    }
+
+    /// A one-page PDF whose font names an encoding pdf-extract does not
+    /// know, so extraction panics ("unexpected encoding").
+    fn a3_panicking_pdf(dir: &Path) -> std::path::PathBuf {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "A3BogusEncoding",
+        });
+        let res = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+        let cid = doc.add_object(Stream::new(dictionary! {}, b"BT /F1 11 Tf 72 720 Td (Hello) Tj ET\n".to_vec()));
+        let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => cid });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1, "Resources" => res,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        let p = dir.join("a3.pdf");
+        doc.save(&p).unwrap();
+        p
+    }
+
+    /// cleanup-p1 A3: a panic inside PDF extraction is the ordinary error
+    /// sentence; the hook in force is not called for it, so the payload is
+    /// never shown; and the same hook is in force after the call, which
+    /// still sees a later panic. Control: on c7c08c6 the sentence and the
+    /// silence hold, and the hook is the same box after (this pins them).
+    #[test]
+    fn a3_pdf_panic_is_the_sentence_and_the_hook_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = a3_panicking_pdf(dir.path());
+        with_a3_hook(|addr| {
+            let before = a3_seen("unexpected encoding");
+            let e = pdf(&p, u64::MAX).unwrap_err().to_string();
+            assert_eq!(
+                e,
+                "temur could not read this PDF: it is malformed or uses a feature temur \
+                 does not support. Ask the user for the text."
+            );
+            assert!(!e.contains("encoding"), "{e}");
+            assert_eq!(a3_seen("unexpected encoding"), before, "the hook was called for the extraction panic");
+            assert_eq!(a3_hook_addr(), addr, "a different hook is in force after the call");
+            let _ = std::panic::catch_unwind(|| panic!("a3-after-pdf"));
+            assert_eq!(a3_seen("a3-after-pdf"), 1);
+        });
+    }
+
+    /// cleanup-p1 A3: while `quietly` runs, a panic on ANOTHER thread goes
+    /// to the hook in force; the panic on the calling thread does not.
+    /// Control: fails on c7c08c6's swap (the other thread was hushed too);
+    /// shown by the overnight A3 before-run against a copy of the old swap.
+    #[test]
+    fn a3_quietly_hushes_only_its_own_thread() {
+        with_a3_hook(|addr| {
+            let caught = quietly(|| {
+                let other = std::thread::spawn(|| panic!("a3-other-thread")).join();
+                assert!(other.is_err());
+                panic!("a3-own-thread")
+            });
+            assert!(caught.is_err());
+            assert_eq!(a3_seen("a3-other-thread"), 1, "the other thread's panic was hushed");
+            assert_eq!(a3_seen("a3-own-thread"), 0, "the calling thread's panic reached the hook");
+            assert_eq!(a3_hook_addr(), addr);
+        });
+    }
+
+    /// cleanup-p1 A3: calls on several threads at once, each with a caught
+    /// panic, leave the hook that was in force before them.
+    #[test]
+    fn a3_concurrent_quietly_calls_keep_the_hook() {
+        with_a3_hook(|addr| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    std::thread::spawn(|| {
+                        for _ in 0..50 {
+                            assert!(quietly(|| panic!("a3-concurrent")).is_err());
+                        }
+                    })
+                })
+                .collect();
+            for t in threads {
+                t.join().unwrap();
+            }
+            assert_eq!(a3_seen("a3-concurrent"), 0);
+            assert_eq!(a3_hook_addr(), addr);
+            let _ = std::panic::catch_unwind(|| panic!("a3-after-concurrent"));
+            assert_eq!(a3_seen("a3-after-concurrent"), 1);
+        });
     }
 }
