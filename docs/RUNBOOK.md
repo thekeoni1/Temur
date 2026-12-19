@@ -21561,3 +21561,251 @@ pushes followed it.
   run yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.46.12 ship record
+
+2026-12-18 (cut and tag). **Fixes after v0.46.11, shipped at tag
+`v0.46.12`.** A PATCH release: temur now keeps a copy of each document
+the read tool shows, and when a shell command changes, empties or
+deletes that document, the command's note names the copy. The range is
+`d2a964a..d932ef8`, 5 commits:
+
+- tools: `9e39307` (keep a read-time safety copy of each document)
+- tests: `48730d7` (drop the unused replay helper; no deprecated
+  time_t)
+- the docs (`e9109bc`), the bump (`a59761f`), and a USAGE wording fix
+  (`d932ef8`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 14 files changed, 1,093 insertions and
+64 deletions; under `src/` and `tests/`, 7 files, 1,008 insertions and
+29 deletions.
+
+- **Product code change:** a successful `read` of a `.pdf`, `.docx`,
+  `.xlsx`, `.xlsm`, `.xls` or `.ods` now copies the file, once per
+  state (length and SHA-256), into
+  `$XDG_STATE_HOME/temur/originals/<run id>/` (else
+  `~/.local/state/temur/originals/<run id>/`), directories 0700 and
+  files 0600. No copy over 16 MiB, at most 64 MiB of copies per run
+  (the oldest copy of an unchanged document goes first, else no copy).
+  A run's directory is removed at a later startup once its newest file
+  is more than 7 days old. No copy under `--mock`, and
+  `"document_copies": false` turns copies and the startup removal off.
+  The bash note names the copy only when it matches the document as it
+  was before the command; otherwise the note reads as in v0.46.11. A
+  document over 16 MiB gets "temur kept no copy of it: it is too large
+  (<N> bytes)." No prompt file changed. The asset sizes changed
+  (below).
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **Tests:** `tests/tools.rs` covers the copy through the read and bash
+  tools (one copy per state, every note form, a stale copy never named,
+  the 16 MiB form, copies off, saved-beside), and `tests/cli.rs`
+  replays an `rm` and a `:` redirect on a read PDF through the real
+  binary, with copies on and off. Unit tests in `src/tools/mod.rs`
+  cover the wording, modes, the session cap, the copy name, the root
+  rule and the prune guards.
+- **USAGE:** the read-document paragraph gives the copy note forms,
+  where copies live, the caps, the 7 days and the setting. The two
+  wording points carried from v0.46.11 are in: `touch` on a document
+  over 16 MiB counts as a change, and an in-session `/resume` keeps
+  the watch.
+
+### The fix's measurement
+
+No model-behaviour measurement was made for this release. The copy
+path is shown by the tests above and by the smoke eval below; no GPU
+A/B ran.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one counted
+run: **9/9**, in 2287 s (38m07s). Outside the nine: memo-docx,
+summary-pdf and pdf-section (T62, task 13) passed; resume-feedback
+(D22) failed: "read the pdf but never cited it (406s)". T59 find-needle
+printed `glob=*.txt plain` (informational). Tasks 14 to 18 are not in
+the default task list and did not run.
+
+- **Task 13:** passed: "quoted the section, no bash (316s)". The run
+  generated its own task 13 PDF (`T13_GENERATE=1`; a one-run eval is
+  its own control arm): 9659 bytes, PDF sha256 `86845630...`,
+  Markdown sha256 `35e0c2c1...`.
+- **First attempt not counted:** an earlier run set no task 13
+  variables, and the script stopped at task 13's setup before its
+  score line. Planning ruled it does not count; the counted run above
+  followed.
+- **No note:** no eval transcript carries a watch note or a copy note.
+- **Copies:** an `originals/` directory appeared for tasks 10, 11 and
+  13 only, one copy each (the resume PDF, the memo `.docx`, the task
+  13 PDF). The task 10 copy, kept because the task failed, is
+  byte-identical to its fixture, mode 0600 in 0700 directories.
+- Setup: Qwen3.5-4B Q4_K_M, window 8192, the script's own server in a
+  `--network none` pod (`server starting (ctx 8192, --jinja, server
+  flags --reasoning off --cache-ram 0)`,
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`). `READBACK_BIN` was the
+  tools test binary `tools-0e1a8a99bcc10717`, built by the gate. The
+  eval ran on a copy of the staged asset named `temur`, same sha256
+  (`d54bd179...`).
+- **Servers:** no llama-server process, no temur-llama container and
+  nothing on :8080 before or after the eval.
+- **Memory:** a 30 s `free -m` sampler ran beside the eval (77
+  samples); its lowest sample was 6,444 MiB available.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.11 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,816,364 | 8.82 | 8,795,156 | +21,208 | 1,183,636 under |
+| x86_64 | 10,425,896 | 10.43 | 10,398,672 | +27,224 | 425,896 over |
+| aarch64 | 8,472,528 | 8.47 | 8,454,168 | +18,360 | 1,527,472 under |
+| armv7 | 8,158,360 | 8.16 | 8,148,176 | +10,184 | 1,841,640 under |
+
+The README gives exact sizes: 8,816,364 bytes on i686 and 10,425,896
+bytes on x86_64, equal to the gated assets. They were measured before
+the docs commit from a build with the bump applied in the working tree
+only, then reverted, so the version string matched what ships; all
+four were byte-identical to the gated assets. The i686 asset is
+183,636 bytes under the 9,000,000 check.
+
+### Gates
+
+The test-result sums below strip ANSI codes, ESC ( B, the \x0e/\x0f
+bytes and CR. `git rev-parse HEAD` was logged at the start of every
+gate, build and eval run, except the bump script's own runs.
+
+- **Nothing on :8080:** before and after each release.sh run: 0
+  listeners, 0 temur-llama containers, and
+  `curl http://127.0.0.1:8080/health` returned 000 (rc=7). During the
+  runs the port was probed with each memory sample, all 0 listeners.
+- **Memory rule, amended for this ship:** another session's cargo
+  build outside this repository tripped the rule before the first size
+  build, which stopped before building. Planning amended the rule for
+  this ship: before each run, log the cargo and rustc processes and
+  `free -m`; wait up to 20 minutes, polling every 30 s, for none to be
+  running; proceed after that only if every one is outside this
+  repository and at least 4,096 MiB is available; one inside this
+  repository is always a stop. The 30 s sampler, the 512 MiB floor and
+  `CARGO_BUILD_JOBS=2` were unchanged. The size build waited one poll;
+  every other run found none. Lowest samples: size build 6,661 MiB,
+  gate 5,709 MiB, final run 10,373 MiB. The floor never fired.
+- **serve.sh:** `git diff --stat d2a964a HEAD -- scripts/serve.sh` is
+  empty.
+- **Bump:** `scripts/bump_version.sh 0.46.12` exited 0 and changed the
+  pinning files: Cargo.toml, the temur entry in Cargo.lock, install.sh,
+  and 6 README pin lines. The size figures were updated in the docs
+  commit. Nothing was reverted.
+- **release.sh at `a59761f`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,729 passed and 0 failed. No
+    compiler warnings; the only warning lines are podman's expected
+    linux/386 platform line.
+  - The size check printed `OK(size): ... is 8816364 bytes, 183636
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD:
+    `scripts/metadata_drift.sh` matched all 4 profiles, and
+    `scripts/install_test.sh` passed 6/6.
+- **The tag is one docs commit past the gate:** STOP 2's independent
+  check found a USAGE sentence the code did not fully support (what a
+  note says when copies are off). Planning ruled a third commit,
+  `d932ef8`, touching `docs/USAGE.md` only, with no re-gate: no build
+  input changed (no build.rs, no `include_str!` of a `.md` file, no git
+  sha in the binary), and the final release.sh at the tag had to
+  reproduce the gate's `SHA256SUMS` byte for byte.
+- **Final release.sh at the tag (`d932ef8`):** exited 0 with the same
+  counts (54 lines, 3,729 passed, 0 failed). Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `29169c94...`), so the shipped
+  binaries are the gated and evaluated ones.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.46.12` points at `d932ef8`, tag object
+  `ff5d479438d6199e543ead244810ba0e4b8c9ecb`. The message is
+  `temur v0.46.12 - temur keeps a copy of a document it has read`.
+- **Push:** `git push origin main v0.46.12` moved main
+  `d2a964a..d932ef8` and added the tag. The remote carries 76 tags.
+- **CI:** run 50433041664 on `d932ef8` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.46.12`, release
+  id 488717243.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.46.12 section body (223 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG and ROADMAP are dated 2026-12-18. The tag
+  was made 2026-12-18T18:39:26-08:00 and the release published
+  2026-12-19T02:48:18Z (UTC), the same local day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.46.12`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `d54bd179c9a6deb75efbdb040e0165da3f82920cff6269bd609689e7ba85ff8b` |
+| x86_64-unknown-linux-musl | `f7de1fa991b447408149b73e3e08e3fd37366fa62032db31d6c254b306f34c47` |
+| aarch64-unknown-linux-musl | `cdaa351b9eb19917c89c8d29e94be729e5ddb5fed2dac0d7c682108e5f870899` |
+| armv7-unknown-linux-musleabihf | `3a6c5173112012d881785547d80c466d50c7ecc3403c88ed7716e3b10d758e36` |
+| SHA256SUMS (432 bytes) | `29169c94e161760681891485d0d22c86e20fb2fd223cdba25d13eb6c8ccab189` |
+
+### STOP rulings
+
+- **Cargo count before the size build:** another session's workspace
+  build, outside this repository. Planning amended the memory rule for
+  this ship (Gates, above).
+- **Eval without the task 13 variables:** planning ruled one rerun
+  with `T13_GENERATE=1`; the first run does not count.
+- **STOP 2:** planning verified the report from primaries except one
+  USAGE sentence, ruled the third docs commit without a re-gate, and
+  approved the tag message. The operator typed their word for the tag,
+  push and release in the implementing session.
+
+### Corrections
+
+- **Implementation, STOP 2 report:** each wrong assumption is named.
+  1. The v0.46.11 record's eval settings were assumed to be the whole
+     eval environment; the first eval ran without the task 13
+     variables and was not counted.
+  2. Showing the container plan in the session was assumed to satisfy
+     "print the container plan before each"; it was not written to the
+     gate, drift or installer logs. Disclosed, not rerun.
+  3. HEAD logged by the surrounding runs was assumed to cover the bump
+     script's runs; their logs carry no HEAD line. Disclosed.
+  4. The report's docs diff was labelled as the docs commit but showed
+     the docs and bump range; regenerated.
+  5. The SHA256SUMS sha256 and the 54-line sum had no log of their
+     own; written to a log.
+  6. USAGE said that with copies off every note ends "temur kept no
+     copy of it.", untrue for saved-beside notes and for notes ending
+     with the open-problem sentence; fixed in `d932ef8`.
+- **Implementation, step 5:** the CI watch's follow-up query asked
+  for a field `gh run view` does not offer and exited 1; CI itself had
+  passed, read again through the API.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The results outside the /9 are one run each;
+  D22 failed in this run.
+- **No behaviour measurement:** no GPU or CPU A/B ran on the copy
+  path. No copy note appeared in the eval, so recovery from a copy is
+  shown only by the tests.
+- **Replays:** the `tests/cli.rs` replays use synthetic PDFs, not the
+  eval's bytes.
+- **bash reads:** a document read only through bash (`cat`, a script)
+  is neither watched nor copied.
+- **Idle runs:** a run left open more than 7 days can lose its copies
+  to another run's startup; its notes then fall back to "temur kept no
+  copy of it.". Not exercised outside unit tests.
+- **.docx and .xlsx:** the open-problem clause together with a named
+  copy is covered by the unit test `original_note_copy_wording` only.
+- **The tag commit:** `d932ef8` was not gated itself; the final
+  release.sh at the tag reproduced the gate's `SHA256SUMS` byte for
+  byte.
+- **Assets:** no dogfood or soak of the published v0.46.12 asset has
+  run yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
