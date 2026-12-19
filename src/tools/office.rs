@@ -4059,6 +4059,29 @@ mod tests {
         assert_eq!(doc_paragraph_styles(&p), [s("Heading1", "Title"), s("", "The body text of the page.")]);
     }
 
+    /// cleanup-p1 A2 follow-up (independent check): a comment line indented
+    /// 1-3 spaces is dropped whole; its indent no longer reaches the
+    /// heading. Control: fails on 6ca38d2 ("  Title") and on c7c08c6.
+    #[test]
+    fn markdown_blocks_drop_an_indented_comment_line() {
+        let s = |k: &str, t: &str| (k.to_string(), t.to_string());
+        assert_eq!(
+            block_summary("  <!-- note -->\n# Title\n\nThe body text of the page.\n"),
+            [s("h1", "Title"), s("p", "The body text of the page.")]
+        );
+        assert_eq!(block_summary("   <!-- note -->\n# Title\n"), [s("h1", "Title")]);
+    }
+
+    /// cleanup-p1 A2 follow-up (independent check): a non-comment HTML block
+    /// in a container, whose later line is indented by a tab, keeps
+    /// c7c08c6's text order. Control: fails on 6ca38d2, passes on c7c08c6.
+    #[test]
+    fn markdown_blocks_html_in_a_container_keeps_its_order() {
+        let s = |k: &str, t: &str| (k.to_string(), t.to_string());
+        assert_eq!(block_summary("> <div>\n>\tx</div>\n\n# T\n"), [s("h1", "<div>\n  x</div>\nT")]);
+        assert_eq!(block_summary("-\t<div>\n \tx</div>\n\n# T\n"), [s("item", "<div>\nx</div>\n"), s("h1", "T")]);
+    }
+
     /// cleanup-p1 A2: HTML that is not a whole comment line keeps the
     /// blocks c7c08c6 gave it. Passes before and after the fix.
     #[test]
