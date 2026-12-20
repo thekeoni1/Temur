@@ -3635,6 +3635,84 @@ fn wrap_chars(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// pdf-format-p1: wrap_chars over styled characters. The breaks, the
+/// joining spaces and the cuts are exactly wrap_chars's on the same text,
+/// so the character budget and every unstyled line are unchanged; a
+/// joining space takes the style of the characters on both sides when they
+/// share one, else none.
+fn wrap_styled(text: &[(char, u8)], width: usize) -> Vec<Vec<(char, u8)>> {
+    let mut lines = Vec::new();
+    let mut line: Vec<(char, u8)> = Vec::new();
+    let mut line_len = 0usize;
+    let mut i = 0;
+    while i < text.len() {
+        if text[i].0.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < text.len() && !text[i].0.is_whitespace() {
+            i += 1;
+        }
+        let mut word: Vec<(char, u8)> = text[start..i].to_vec();
+        while !word.is_empty() {
+            let wlen = word.len();
+            if line_len == 0 {
+                let take = wlen.min(width);
+                line.extend(word.drain(..take));
+                line_len = take;
+            } else if line_len + 1 + wlen <= width {
+                let before = line.last().map_or(0, |&(_, f)| f);
+                line.push((' ', if before == word[0].1 { before } else { 0 }));
+                line.extend(word.drain(..));
+                line_len += 1 + wlen;
+            } else {
+                lines.push(std::mem::take(&mut line));
+                line_len = 0;
+            }
+        }
+    }
+    if line_len > 0 || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The base-14 face a run is written in: F1 Helvetica, F2 Helvetica-Bold,
+/// F4 Helvetica-Oblique, F5 Helvetica-BoldOblique (F3 is Courier, code).
+fn pdf_run_font(fmt: u8) -> &'static str {
+    match fmt {
+        0 => "F1",
+        FMT_BOLD => "F2",
+        FMT_ITALIC => "F4",
+        _ => "F5",
+    }
+}
+
+/// A block's runs as styled characters. Inline code is written plain, as
+/// before, unless it sits inside bold or italic.
+fn runs_chars(runs: &[Run]) -> Vec<(char, u8)> {
+    let mut out = Vec::new();
+    for r in runs {
+        let f = (if r.bold { FMT_BOLD } else { 0 }) | (if r.italic { FMT_ITALIC } else { 0 });
+        out.extend(r.text.chars().map(|c| (c, f)));
+    }
+    out
+}
+
+/// One wrapped line as (font, bytes) parts, one per change of face.
+fn styled_parts(line: &[(char, u8)], replaced: &mut u64) -> Vec<(&'static str, Vec<u8>)> {
+    let mut parts: Vec<(&'static str, String)> = Vec::new();
+    for &(c, f) in line {
+        let font = pdf_run_font(f);
+        match parts.last_mut() {
+            Some((pf, s)) if *pf == font => s.push(c),
+            _ => parts.push((font, c.to_string())),
+        }
+    }
+    parts.into_iter().map(|(f, s)| (f, winansi_encode(&s, replaced))).collect()
+}
+
 /// Hard-cut at a character count: code keeps its own spacing.
 fn cut_chars(text: &str, width: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
@@ -3644,13 +3722,19 @@ fn cut_chars(text: &str, width: usize) -> Vec<String> {
     chars.chunks(width).map(|c| c.iter().collect()).collect()
 }
 
-/// One typeset line: which base-14 font, at what size, with what leading
-/// (the distance to the next baseline) and which bytes.
+/// One typeset line: at what size, with what leading (the distance to the
+/// next baseline), and its text as (base-14 font, bytes) parts. A line in
+/// one face has one part, as every line had before pdf-format-p1.
 struct PdfLine {
-    font: &'static str,
     size: u32,
     leading: u32,
-    bytes: Vec<u8>,
+    parts: Vec<(&'static str, Vec<u8>)>,
+}
+
+impl PdfLine {
+    fn one(font: &'static str, size: u32, leading: u32, bytes: Vec<u8>) -> Self {
+        PdfLine { size, leading, parts: vec![(font, bytes)] }
+    }
 }
 
 const PDF_BODY_WIDTH: usize = 90;
@@ -3660,20 +3744,18 @@ fn runs_text(runs: &[Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
 
-/// Blocks into lines. Bold, italic and inline code are written plain (the
-/// PDF writer, unlike the docx one, keeps no run formatting); a blank line
-/// (leading only) separates blocks.
+/// Blocks into lines. pdf-format-p1: in paragraphs and list items, bold,
+/// italic and bold-italic runs are written in Helvetica-Bold, -Oblique and
+/// -BoldOblique, switching face inside a line, and wrapped at the same
+/// character budget as before. Headings and code are written as before,
+/// in one face; inline code is written plain. A blank line (leading only)
+/// separates blocks.
 fn pdf_lines(blocks: &[Block], replaced: &mut u64) -> Vec<PdfLine> {
     let mut lines: Vec<PdfLine> = Vec::new();
     let mut last_was_item = false;
     let gap = |lines: &mut Vec<PdfLine>, leading: u32| {
         if !lines.is_empty() {
-            lines.push(PdfLine {
-                font: "F1",
-                size: 11,
-                leading,
-                bytes: Vec::new(),
-            });
+            lines.push(PdfLine::one("F1", 11, leading, Vec::new()));
         }
     };
     for block in blocks {
@@ -3687,23 +3769,13 @@ fn pdf_lines(blocks: &[Block], replaced: &mut u64) -> Vec<PdfLine> {
                 };
                 gap(&mut lines, leading);
                 for l in wrap_chars(&runs_text(runs), PDF_BODY_WIDTH) {
-                    lines.push(PdfLine {
-                        font: "F2",
-                        size,
-                        leading,
-                        bytes: winansi_encode(&l, replaced),
-                    });
+                    lines.push(PdfLine::one("F2", size, leading, winansi_encode(&l, replaced)));
                 }
             }
             Block::Paragraph(runs) => {
                 gap(&mut lines, 14);
-                for l in wrap_chars(&runs_text(runs), PDF_BODY_WIDTH) {
-                    lines.push(PdfLine {
-                        font: "F1",
-                        size: 11,
-                        leading: 14,
-                        bytes: winansi_encode(&l, replaced),
-                    });
+                for l in wrap_styled(&runs_chars(runs), PDF_BODY_WIDTH) {
+                    lines.push(PdfLine { size: 11, leading: 14, parts: styled_parts(&l, replaced) });
                 }
             }
             Block::Item(item) => {
@@ -3712,30 +3784,22 @@ fn pdf_lines(blocks: &[Block], replaced: &mut u64) -> Vec<PdfLine> {
                 if !last_was_item {
                     gap(&mut lines, 14);
                 }
-                let prefix = item_prefix(item.number);
-                let text = format!("{prefix}{}", runs_text(&item.runs));
+                let mut text: Vec<(char, u8)> = item_prefix(item.number).chars().map(|c| (c, 0)).collect();
+                text.extend(runs_chars(&item.runs));
                 let mut first = true;
-                for l in wrap_chars(&text, PDF_BODY_WIDTH - 2) {
-                    let l = if first { l } else { format!("  {l}") };
+                for mut l in wrap_styled(&text, PDF_BODY_WIDTH - 2) {
+                    if !first {
+                        l.splice(0..0, [(' ', 0), (' ', 0)]);
+                    }
                     first = false;
-                    lines.push(PdfLine {
-                        font: "F1",
-                        size: 11,
-                        leading: 14,
-                        bytes: winansi_encode(&l, replaced),
-                    });
+                    lines.push(PdfLine { size: 11, leading: 14, parts: styled_parts(&l, replaced) });
                 }
             }
             Block::Code(code_lines) => {
                 gap(&mut lines, 13);
                 for src in code_lines {
                     for l in cut_chars(src, PDF_CODE_WIDTH) {
-                        lines.push(PdfLine {
-                            font: "F3",
-                            size: 10,
-                            leading: 13,
-                            bytes: winansi_encode(&l, replaced),
-                        });
+                        lines.push(PdfLine::one("F3", 10, 13, winansi_encode(&l, replaced)));
                     }
                 }
             }
@@ -3769,7 +3833,16 @@ pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolErro
     let mut doc = Document::with_version("1.4");
     let pages_id = doc.new_object_id();
     let mut fonts = lopdf::Dictionary::new();
-    for (name, base) in [("F1", "Helvetica"), ("F2", "Helvetica-Bold"), ("F3", "Courier")] {
+    // pdf-format-p1: the oblique faces join only a document that uses them,
+    // so an unstyled document is written byte for byte as before.
+    let uses = |f: &str| lines.iter().any(|l| l.parts.iter().any(|(pf, b)| *pf == f && !b.is_empty()));
+    let mut faces = vec![("F1", "Helvetica"), ("F2", "Helvetica-Bold"), ("F3", "Courier")];
+    for (name, base) in [("F4", "Helvetica-Oblique"), ("F5", "Helvetica-BoldOblique")] {
+        if uses(name) {
+            faces.push((name, base));
+        }
+    }
+    for (name, base) in faces {
         let id = doc.add_object(dictionary! {
             "Type" => "Font",
             "Subtype" => "Type1",
@@ -3793,17 +3866,19 @@ pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolErro
         // The baseline sits one leading below the top of the line box.
         y -= i64::from(line.leading);
         first_on_page = false;
-        if line.bytes.is_empty() {
-            continue;
-        }
+        let parts: Vec<&(&str, Vec<u8>)> = line.parts.iter().filter(|(_, b)| !b.is_empty()).collect();
+        let Some((first, rest)) = parts.split_first() else { continue };
         let ops = page_ops.last_mut().expect("one page always open");
         ops.push(Operation::new("BT", vec![]));
-        ops.push(Operation::new("Tf", vec![line.font.into(), line.size.into()]));
+        ops.push(Operation::new("Tf", vec![first.0.into(), line.size.into()]));
         ops.push(Operation::new("Td", vec![MARGIN.into(), y.into()]));
-        ops.push(Operation::new(
-            "Tj",
-            vec![Object::String(line.bytes.clone(), StringFormat::Literal)],
-        ));
+        ops.push(Operation::new("Tj", vec![Object::String(first.1.clone(), StringFormat::Literal)]));
+        // A change of face inside the line: Tf, then the next run where the
+        // last one ended.
+        for (font, bytes) in rest {
+            ops.push(Operation::new("Tf", vec![(*font).into(), line.size.into()]));
+            ops.push(Operation::new("Tj", vec![Object::String(bytes.clone(), StringFormat::Literal)]));
+        }
         ops.push(Operation::new("ET", vec![]));
     }
 
@@ -6311,6 +6386,29 @@ mod tests {
         assert_eq!(b.iter().map(|l| without_marks(l)).collect::<Vec<_>>(), a);
         assert!(b[0].ends_with("**word11 word12 word13**"), "{b:?}");
         assert!(b[1].starts_with("**word14 word15 word16**"), "{b:?}");
+    }
+
+    /// wrap_styled over unstyled text gives wrap_chars's lines, character
+    /// for character, at both budgets and at small widths. No control:
+    /// wrap_styled is new.
+    #[test]
+    fn pdf_format_wrap_styled_matches_wrap_chars() {
+        let samples = [
+            "",
+            "one",
+            "  lead and   inner   spaces  ",
+            "The harbour office keeps a ledger of every crossing, and the clerk on the early shift copies the night watch totals.",
+            &"y".repeat(250),
+            "short then a verylongwordthatrunspasttheedgeofthelineandkeepsgoingforawhile and more",
+            "tab\there\u{a0}nbsp \u{3b1}\u{3b2}\u{3b3} end",
+        ];
+        for s in samples {
+            for w in [90, 88, 78, 10, 3, 1] {
+                let chars: Vec<(char, u8)> = s.chars().map(|c| (c, 0)).collect();
+                let got: Vec<String> = wrap_styled(&chars, w).iter().map(|l| l.iter().map(|(c, _)| *c).collect()).collect();
+                assert_eq!(got, wrap_chars(s, w), "{s:?} at {w}");
+            }
+        }
     }
 
     /// Step 2 round trip: read -> write -> read keeps every bold, italic
