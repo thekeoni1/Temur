@@ -3750,12 +3750,14 @@ fn writing_a_pdf_round_trips_through_pdf_extract() {
     assert!(!out.output.contains("WinAnsi"), "{}", out.output);
 
     // The read tool's PDF path IS pdf-extract, the same parser the eval
-    // scores task 12 with.
+    // scores task 12 with. Since pdf-format-p1 the writer keeps bold and
+    // italic, and the read keeps their marks ("**bold**", "*italic*");
+    // inline code is still written plain.
     let text = run(&reg, &mut ctx, "read", json!({"filePath": p.to_str().unwrap()})).unwrap().output;
     let mut at = 0usize;
     for needle in [
         "Title",
-        "First paragraph with bold, italic and code.",
+        "First paragraph with **bold**, *italic* and code.",
         "Section",
         "- alpha item",
         "- beta item",
