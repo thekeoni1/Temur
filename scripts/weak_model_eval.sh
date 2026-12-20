@@ -79,6 +79,12 @@
 #                            '{"enable_thinking": false}'. Unset: not passed.
 #         EVAL_SERVER_FLAGS  extra llama.cpp server flags, word-split, e.g.
 #                            '-ngl 99' for GPU offload. Unset: not passed.
+#         EVAL_LLAMA_PODMAN_ARGS  extra podman run arguments for the server
+#                            container only, word-split, e.g. the WSL GPU
+#                            pass-through '--device /dev/dxg -v
+#                            /usr/lib/wsl:/usr/lib/wsl:ro -e
+#                            LD_LIBRARY_PATH=/usr/lib/wsl/lib'. Unset: not
+#                            passed, and the podman argv is as before.
 #         READBACK_BIN       explicit tools test binary for the tasks 11, 12,
 #                            13 and 14 read-backs, overriding the newest tools-*
 #                            beside MUSL_BIN. Unset: discovered as before.
@@ -133,6 +139,7 @@ LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b10438}"
 #                      tools-* found beside MUSL_BIN
 THINKING_KWARGS="${THINKING_KWARGS:-}"
 EVAL_SERVER_FLAGS="${EVAL_SERVER_FLAGS:-}"
+EVAL_LLAMA_PODMAN_ARGS="${EVAL_LLAMA_PODMAN_ARGS:-}"
 APP_IMG=docker.io/i386/debian:stable
 BARE_IMG=docker.io/library/busybox:stable
 # Task 10's seed document, found relative to this script's own directory
@@ -562,12 +569,12 @@ start_server() {
     # shellcheck disable=SC2086  # deliberate word split: several flags
     [ -z "$EVAL_SERVER_FLAGS" ] || set -- "$@" $EVAL_SERVER_FLAGS
     set -- "$@" --host 127.0.0.1 --port 8080
-    # shellcheck disable=SC2086  # $TMPL_MOUNT is deliberately word-split
-    podman run -d --pod "$POD" --name "$POD-llama" \
+    # shellcheck disable=SC2086  # $TMPL_MOUNT and $EVAL_LLAMA_PODMAN_ARGS are deliberately word-split
+    podman run -d --pod "$POD" --name "$POD-llama" $EVAL_LLAMA_PODMAN_ARGS \
         -v "$MODEL_GGUF":/model.gguf:ro $TMPL_MOUNT "$LLAMA_IMAGE" "$@" >/dev/null
 }
 start_server
-echo "server starting (ctx $CTX, --jinja${CHAT_TEMPLATE_FILE:+, template $CHAT_TEMPLATE_FILE}${THINKING_KWARGS:+, chat template kwargs $THINKING_KWARGS}${EVAL_SERVER_FLAGS:+, server flags $EVAL_SERVER_FLAGS})"
+echo "server starting (ctx $CTX, --jinja${CHAT_TEMPLATE_FILE:+, template $CHAT_TEMPLATE_FILE}${THINKING_KWARGS:+, chat template kwargs $THINKING_KWARGS}${EVAL_SERVER_FLAGS:+, server flags $EVAL_SERVER_FLAGS}${EVAL_LLAMA_PODMAN_ARGS:+, podman args $EVAL_LLAMA_PODMAN_ARGS})"
 template_banner
 
 i=0
