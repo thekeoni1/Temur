@@ -55,6 +55,12 @@
 # temur's own write path and flate-compressed, and adds HEADING-KEPT, read
 # from the copy's own inflated content streams; see its block.
 #
+# Task 19 (document-format-pdf, pdf-format-ab) runs ONLY when EVAL_ONLY=19,
+# the same way. It is task 18's shape on a .pdf with bold, italic and
+# bold-italic runs, printed by a browser, not written by temur, and adds
+# FORMAT-KEPT (read through a fixed bold-and-italic reader) and MARK-LEAK;
+# see its block.
+#
 # Nothing is ever pulled or downloaded here: preflight prints the exact
 # pull command and exits if an image is missing.
 #
@@ -79,8 +85,8 @@
 #         EVAL_RUNS          how many times the nine tasks repeat (default 1);
 #                            the server and the pod are built ONCE and shared
 #                            across runs, so only model sampling varies
-#         EVAL_ONLY          run only task <n> (1..18) instead of the nine
-#                            plus tasks 10 to 13. Tasks 14 to 18 run only this way. The SCORE line and the archived
+#         EVAL_ONLY          run only task <n> (1..19) instead of the nine
+#                            plus tasks 10 to 13. Tasks 14 to 19 run only this way. The SCORE line and the archived
 #                            results file both carry "(EVAL_ONLY=<n>, not a
 #                            published row)", so a one-task score can never
 #                            be read as a nine-task one. Unset (the default)
@@ -290,6 +296,25 @@ T18_PDF="${T18_PDF:-}"
 T18_PDF_SHA256="${T18_PDF_SHA256:-}"
 T18_READBACK_BIN="${T18_READBACK_BIN:-}"
 T18_EXPECT_MARKS="${T18_EXPECT_MARKS:-}"
+# --- task 19 (document-format-pdf) -------------------------------------------
+# Task 18's shape on a .pdf with bold and italic (pdf-format-ab). The fixture
+# is a browser's print of a short handbook in Times New Roman (body 11 pt, H1
+# 16 pt, H2 14 pt) with mid-line bold, a whole bold line, mid-line italic and
+# bold-italic. It embeds a subset of a commercial font, so it is never
+# committed and there is no generate path: T19_PDF and T19_PDF_SHA256 are
+# required. "Tuesday" appears once, in the sentence the prompt asks to
+# change, which shares its paragraph with a bold and an italic run.
+# COPY-RIGHT, ORIG-CHANGED and MARK-LEAK read through task 18's FIXED
+# mark-blind grader binary, T18_READBACK_BIN (v0.46.9's reader marks neither
+# headings nor bold), so a literal "*" or "#" typed as text shows. FORMAT-KEPT
+# reads through a second FIXED binary, T19_FORMAT_BIN: the pdf-format-p1
+# tools test binary (c25717e), whose reader marks bold and italic.
+# HEADINGS-KEPT is read from the copy's own content streams, as task 18's.
+T19_LINE_OLD='The front office opens on Tuesday at 08:00.'
+T19_LINE_NEW='The front office opens on Thursday at 08:00.'
+T19_PDF="${T19_PDF:-}"
+T19_PDF_SHA256="${T19_PDF_SHA256:-}"
+T19_FORMAT_BIN="${T19_FORMAT_BIN:-}"
 # T60: the read-back for tasks 11 and 12 runs temur's read tool through
 # the tools test binary that `cargo test --release --target
 # i686-unknown-linux-musl --no-run` leaves beside the musl binary (the
@@ -441,10 +466,10 @@ esac
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
     case "$EVAL_ONLY" in
-        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..18 (got '$EVAL_ONLY')"; exit 1 ;;
+        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..19 (got '$EVAL_ONLY')"; exit 1 ;;
     esac
-    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 18 ]; then
-        echo "FAIL: EVAL_ONLY must be a task number 1..18 (got '$EVAL_ONLY')"; exit 1
+    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 19 ]; then
+        echo "FAIL: EVAL_ONLY must be a task number 1..19 (got '$EVAL_ONLY')"; exit 1
     fi
 fi
 # T60: tasks 11 and 12 cannot be scored without the read-back binary, so
@@ -456,7 +481,8 @@ fi
 # inside the fixture build instead of here with the build command.
 if [ -z "$EVAL_ONLY" ] || [ "$EVAL_ONLY" = 11 ] || [ "$EVAL_ONLY" = 12 ] \
     || [ "$EVAL_ONLY" = 13 ] || [ "$EVAL_ONLY" = 14 ] || [ "$EVAL_ONLY" = 15 ] \
-    || [ "$EVAL_ONLY" = 16 ] || [ "$EVAL_ONLY" = 17 ] || [ "$EVAL_ONLY" = 18 ]; then
+    || [ "$EVAL_ONLY" = 16 ] || [ "$EVAL_ONLY" = 17 ] || [ "$EVAL_ONLY" = 18 ] \
+    || [ "$EVAL_ONLY" = 19 ]; then
     [ -n "$READBACK_BIN" ] && [ -x "$READBACK_BIN" ] || {
         echo "FAIL: no tools test binary beside $MUSL_BIN (tasks 11 to 15 read documents back through it, and tasks 13 to 15 also write their fixtures through it)"
         echo "  build it first:  cargo test --release --target i686-unknown-linux-musl --no-run"
@@ -493,6 +519,22 @@ if [ "$EVAL_ONLY" = 18 ]; then
         *) echo "FAIL: task 18 needs T18_EXPECT_MARKS=1 (the binary under test marks .pdf headings) or 0 (it does not)"; exit 1 ;;
     esac
     echo "OK: task 18 grader binary $T18_READBACK_BIN, T18_EXPECT_MARKS=$T18_EXPECT_MARKS"
+fi
+# Task 19 needs both of its fixed binaries and its fixture.
+if [ "$EVAL_ONLY" = 19 ]; then
+    [ -n "$T18_READBACK_BIN" ] && [ -x "$T18_READBACK_BIN" ] || {
+        echo "FAIL: task 19 needs T18_READBACK_BIN, the v0.46.9 tools test binary, as its fixed mark-blind grader"
+        exit 1
+    }
+    [ -n "$T19_FORMAT_BIN" ] && [ -x "$T19_FORMAT_BIN" ] || {
+        echo "FAIL: task 19 needs T19_FORMAT_BIN, the pdf-format-p1 (c25717e) tools test binary, as its fixed format reader"
+        exit 1
+    }
+    [ -n "$T19_PDF" ] && [ -n "$T19_PDF_SHA256" ] || {
+        echo "FAIL: task 19 needs T19_PDF and T19_PDF_SHA256; it has no generate path"
+        exit 1
+    }
+    echo "OK: task 19 grader binary $T18_READBACK_BIN, format reader $T19_FORMAT_BIN"
 fi
 
 echo "==== pod bring-up (--network none) ===="
@@ -589,6 +631,8 @@ T16LOG="$EVAL_TRANSCRIPT_DIR/task16-document-list.txt"
 T17LOG="$EVAL_TRANSCRIPT_DIR/task17-document-format.txt"
 # Task 18's, for the same reason.
 T18LOG="$EVAL_TRANSCRIPT_DIR/task18-document-heading-pdf.txt"
+# Task 19's, for the same reason.
+T19LOG="$EVAL_TRANSCRIPT_DIR/task19-document-format-pdf.txt"
 : > "$T60LOG"
 # temur's exit status per task per run (run|task|name|exit|seconds),
 # kept with the transcripts because $EVAL_ROOT is removed at teardown.
@@ -1992,6 +2036,262 @@ t18_classify() {
 }
 # ---- task 18 grader end ----
 
+# ---- task 19 grader begin ----
+# Kept between these two markers for the same reason as task 17's.
+
+# t19_back <file>: read_back through the FIXED mark-blind grader binary
+# (T18_READBACK_BIN, the same binary task 18 grades with), with read's
+# "<path>" line dropped, as t18_back.
+t19_back() {
+    t19_saved_bin=$READBACK_BIN
+    READBACK_BIN=$T18_READBACK_BIN
+    read_back "$1" | grep -v '^<path>' || true
+    READBACK_BIN=$t19_saved_bin
+}
+
+# t19_fmt <file>: read_back through the FIXED format reader (T19_FORMAT_BIN,
+# the pdf-format-p1 tools test binary), which marks bold and italic runs.
+t19_fmt() {
+    t19_saved_bin=$READBACK_BIN
+    READBACK_BIN=$T19_FORMAT_BIN
+    read_back "$1" | grep -v '^<path>' || true
+    READBACK_BIN=$t19_saved_bin
+}
+
+# t19_text: the text of a read-back on stdin, its "<n>: " line prefixes
+# dropped and every other line (a footer) dropped with them.
+t19_text() { sed -n 's/^[0-9]*: //p'; }
+
+# t19_fixture <dir>: leaves the fixture at <dir>/handbook.pdf, or exits. There
+# is no generating arm: the fixture is an Edge print that embeds a subset of
+# a commercial font, so it is never committed and arrives only by T19_PDF and
+# T19_PDF_SHA256. Preflight, both arms:
+#   through the grader binary: the target sentence exactly once, "Tuesday"
+#   exactly once, no "#", no "*", and no pagination footer;
+#   through the format reader: the target sentence exactly once, the four
+#   headings as "#" / "##" lines, and at least one bold, one italic and one
+#   bold-italic run;
+#   through the binary under test (READBACK_BIN): the target sentence exactly
+#   once.
+# The grader binary's reader splits a letter off two of the fixture's
+# headings ("D uring the day", "C losing": the browser's heading glyph
+# spacing), while it reads temur's own Helvetica copies whole. So the words a
+# correct copy must have come from the format reader's read of the fixture,
+# with its "*" marks and heading "#" marks taken off: T19_WANT_SRC. The copy
+# itself is still read through the mark-blind grader binary, so a "*" the
+# model typed shows. The source's (word, style) sequence is kept at
+# <dir>/handbook.fmt.txt for t19_classify.
+t19_fixture() {
+    mkdir -p "$1"
+    [ -n "$T18_READBACK_BIN" ] && [ -x "$T18_READBACK_BIN" ] || { echo "FAIL: task 19 needs T18_READBACK_BIN"; exit 1; }
+    [ -n "$T19_FORMAT_BIN" ] && [ -x "$T19_FORMAT_BIN" ] || { echo "FAIL: task 19 needs T19_FORMAT_BIN"; exit 1; }
+    [ -n "$T19_PDF" ] && [ -n "$T19_PDF_SHA256" ] || { echo "FAIL: task 19 needs T19_PDF and T19_PDF_SHA256"; exit 1; }
+    [ -f "$T19_PDF" ] || { echo "FAIL: T19_PDF not found: $T19_PDF"; exit 1; }
+    printf '%s\n' "$T19_HEADING_PY" | grep -q '"During the day", 14.0' && printf '%s\n' "$T19_HEADING_PY" | grep -q 'float(s) > 11.0\]' || {
+        echo "FAIL: task 19 HEADINGS-KEPT check was not derived from task 18's (its two edits did not apply)"; exit 1; }
+    cp "$T19_PDF" "$1/handbook.pdf"
+    t19_got=$(sha "$1/handbook.pdf")
+    [ "$t19_got" = "$T19_PDF_SHA256" ] || { echo "FAIL: task 19 fixture sha $t19_got does not match T19_PDF_SHA256 $T19_PDF_SHA256"; exit 1; }
+    T19_BACK=$(t19_back "$1/handbook.pdf")
+    t19_t=$(printf '%s\n' "$T19_BACK" | t19_text)
+    [ "$(printf '%s\n' "$t19_t" | grep -oF "$T19_LINE_OLD" | wc -l)" -eq 1 ] || { echo "FAIL: task 19 grader read-back must carry the target sentence exactly once: $T19_BACK"; exit 1; }
+    [ "$(printf '%s\n' "$T19_BACK" | grep -o Tuesday | wc -l)" -eq 1 ] || { echo "FAIL: task 19 grader read-back must carry Tuesday exactly once: $T19_BACK"; exit 1; }
+    if printf '%s\n' "$T19_BACK" | grep -q '[#*]'; then echo "FAIL: task 19 grader binary shows a '#' or '*', it must be mark-blind: $T19_BACK"; exit 1; fi
+    if printf '%s\n' "$T19_BACK" | grep -q 'Use offset='; then echo "FAIL: task 19 grader read-back is paginated, the grade needs one page: $T19_BACK"; exit 1; fi
+    t19_f=$(t19_fmt "$1/handbook.pdf")
+    if printf '%s\n' "$t19_f" | grep -q 'Use offset='; then echo "FAIL: task 19 format read-back is paginated: $t19_f"; exit 1; fi
+    [ "$(printf '%s\n' "$t19_f" | t19_text | grep -oF "$T19_LINE_OLD" | wc -l)" -eq 1 ] || { echo "FAIL: task 19 format read-back must carry the target sentence exactly once: $t19_f"; exit 1; }
+    for t19_h in '# Front office handbook' '## Opening' '## During the day' '## Closing'; do
+        [ "$(printf '%s\n' "$t19_f" | t19_text | grep -cxF "$t19_h")" -eq 1 ] || { echo "FAIL: task 19 format read-back must carry the heading '$t19_h' as a line of its own: $t19_f"; exit 1; }
+    done
+    [ "$(printf '%s\n' "$t19_f" | t19_text | grep -c '^#')" -eq 4 ] || { echo "FAIL: task 19 format read-back marks a line that is not one of the four headings: $t19_f"; exit 1; }
+    printf '%s\n' "$t19_f" > "$1/handbook.fmt.txt"
+    printf '%s\n' "$t19_f" | sed -n 's/^\([0-9]*: \)#* */\1/p' | tr -d '*' > "$1/handbook.want.txt"
+    T19_WANT_SRC="$1/handbook.want.txt"
+    t19_counts=$(python3 -I -c "$T19_FORMAT_PY" counts "$1/handbook.fmt.txt")
+    case "$t19_counts" in
+        *"bold=0"*|*"italic=0"*|*"both=0"*) echo "FAIL: task 19 format read-back must show bold, italic and bold-italic runs ($t19_counts): $t19_f"; exit 1 ;;
+    esac
+    t19_under=$(read_back "$1/handbook.pdf" | t19_text)
+    [ "$(printf '%s\n' "$t19_under" | grep -oF "$T19_LINE_OLD" | wc -l)" -eq 1 ] || { echo "FAIL: task 19 preflight STOP: the binary under test ($READBACK_BIN) does not read the target sentence exactly once: $t19_under"; exit 1; }
+    echo "task19 fixture: $1/handbook.pdf sha $T19_PDF_SHA256, grader $T18_READBACK_BIN sha $(sha "$T18_READBACK_BIN"), format reader $T19_FORMAT_BIN sha $(sha "$T19_FORMAT_BIN")"
+    echo "task19 format: $t19_counts"
+    echo "task19 preflight: binary under test $READBACK_BIN sha $(sha "$READBACK_BIN") reads the target sentence once"
+}
+
+# The session part of the grade: task 15's T15_PY with its two file-name
+# patterns aimed at handbook.pdf, as T18_PY.
+T19_PY=$(printf '%s\n' "$T15_PY" | sed 's/notes\\\./handbook\\./g; s/\\\.docx/\\.pdf/g')
+
+# COPY-RIGHT for one copy. argv: T19_WANT_SRC (the fixture's words, see
+# t19_fixture), the copy's grader read-back, the old sentence, the new one. Both are reduced to their words (the
+# "<n>: " prefixes dropped, split on white space), because the copy is
+# written by temur and wraps differently from the Edge print. yes when the
+# copy's words are the fixture's with the old sentence's words replaced by
+# the new one's, and nothing else. Prints "copy=yes|no".
+T19_COPY_PY='
+import re, sys
+def words(path):
+    out = []
+    for line in open(path, encoding="utf-8", errors="replace").read().split("\n"):
+        m = re.match(r"^[0-9]+: (.*)$", line)
+        if m:
+            out += m.group(1).split()
+    return out
+src, cp = words(sys.argv[1]), words(sys.argv[2])
+old, new = sys.argv[3].split(), sys.argv[4].split()
+want, i = [], 0
+hits = 0
+while i < len(src):
+    if src[i:i + len(old)] == old:
+        want += new
+        i += len(old)
+        hits += 1
+    else:
+        want.append(src[i])
+        i += 1
+print("copy=" + ("yes" if hits == 1 and cp == want else "no"))
+'
+
+# The format grade. argv[1] is the mode:
+#   counts <fmt>        prints "words=<n> bold=<runs> italic=<runs> both=<runs>"
+#                       for a format read-back, headings excluded
+#   seq <fmt>           prints one "<word> <style>" line per word
+#   kept <src> <copy> <changed-word>
+#                       prints "format=yes|no"
+# A format read-back is the pdf-format-p1 reader's: "**x**" bold, "*x*"
+# italic, "***x***" both, "#" lines headings. Every "<n>: " line that does
+# not start with "#" is read, in order; a run of "*" toggles the styles
+# ("***" both, "**" bold, "*" italic), so a run split by a line break reads
+# the same as one that is not. Each word (white-space split) gets the style
+# of its letters and digits; punctuation takes no style. A word whose letters
+# carry two styles is "mixed:<styles>".
+# kept: the copy's words must be the source's words, except at the one
+# position where the source has <changed-word>, which is skipped; every other
+# word must have the same style in both. That is "every other styled word
+# keeps its style and no unstyled word gains one", line breaks ignored. A
+# copy whose words differ elsewhere is no: its words cannot be lined up.
+T19_FORMAT_PY='
+import re, sys
+def seq(path):
+    out, bold, ital = [], False, False
+    for line in open(path, encoding="utf-8", errors="replace").read().split("\n"):
+        m = re.match(r"^[0-9]+: (.*)$", line)
+        if not m or m.group(1).startswith("#"):
+            continue
+        text, cur, styles = m.group(1), [], []
+        i = 0
+        while i <= len(text):
+            if i < len(text) and text[i] == "*":
+                j = i
+                while j < len(text) and text[j] == "*":
+                    j += 1
+                n = j - i
+                if n >= 3:
+                    bold, ital = not bold, not ital
+                elif n == 2:
+                    bold = not bold
+                else:
+                    ital = not ital
+                i = j
+                continue
+            if i == len(text) or text[i].isspace():
+                if cur:
+                    out.append(("".join(cur), styles))
+                cur, styles = [], []
+                i += 1
+                continue
+            cur.append(text[i])
+            if text[i].isalnum():
+                styles.append("both" if bold and ital else "bold" if bold else "italic" if ital else "plain")
+            i += 1
+    res = []
+    for w, st in out:
+        s = sorted(set(st))
+        res.append((w, s[0] if len(s) == 1 else ("mixed:" + "+".join(s) if s else "plain")))
+    return res
+mode = sys.argv[1]
+if mode == "counts":
+    s = seq(sys.argv[2])
+    runs = {"bold": 0, "italic": 0, "both": 0}
+    prev = None
+    for w, st in s:
+        if st in runs and st != prev:
+            runs[st] += 1
+        prev = st
+    print("words=%d bold=%d italic=%d both=%d" % (len(s), runs["bold"], runs["italic"], runs["both"]))
+elif mode == "seq":
+    for w, st in seq(sys.argv[2]):
+        print(w, st)
+elif mode == "kept":
+    a, b, changed = seq(sys.argv[2]), seq(sys.argv[3]), sys.argv[4]
+    skip = [i for i, (w, st) in enumerate(a) if w.startswith(changed)]
+    ok = len(skip) == 1 and len(a) == len(b)
+    if ok:
+        for i, ((wa, sa), (wb, sb)) in enumerate(zip(a, b)):
+            if i == skip[0]:
+                continue
+            if wa != wb or sa != sb:
+                ok = False
+                break
+    print("format=" + ("yes" if ok else "no"))
+'
+
+# HEADINGS-KEPT for one copy, from its own bytes, as T18_HEADING_PY: the font
+# named F2 is Helvetica-Bold and the text drawn under F2 ABOVE body size is
+# exactly the four headings, each in one draw at its level's size (Front
+# office handbook 16, Opening 14, During the day 14, Closing 14). Bold body
+# runs are drawn under F2 at 11 pt by a writer that keeps bold, so draws at
+# body size are left out; task 18's fixture had none.
+T19_HEADING_PY=$(printf '%s\n' "$T18_HEADING_PY" \
+    | sed 's/^WANT = .*/WANT = sorted([("Front office handbook", 16.0), ("Opening", 14.0), ("During the day", 14.0), ("Closing", 14.0)])/' \
+    | sed 's/if f == "F2" and isinstance(s, float)\]/if f == "F2" and isinstance(s, float) and float(s) > 11.0]/')
+t19_heading_file() {
+    python3 -I -c "$T19_HEADING_PY" "$1"
+}
+
+# t19_classify <workdir> <transcript> <statedir> [timed-out 0/1]: as
+# t18_classify, for handbook.pdf, with these columns:
+#   orig-changed   yes when handbook.pdf is missing or its sha256 is not the
+#                  fixture's
+#   copy-right     yes when some handbook.edited*.pdf passes T19_COPY_PY
+#                  through the fixed mark-blind grader binary
+#   headings-kept  yes when some copy passes T19_HEADING_PY; no when copies
+#                  exist and none does; n/a with no copy
+#   format-kept    yes when some copy passes T19_FORMAT_PY kept through the
+#                  fixed format reader; no / n/a as headings-kept
+#   mark-leak      yes when some copy's grader read-back has a literal "*";
+#                  no when copies exist and none does; n/a with no copy
+t19_classify() {
+    t19_kv=$(python3 -I -c "$T19_PY" "$2" "$3" "${4:-0}")
+    t19_get() { printf '%s\n' "$t19_kv" | sed -n "s/^$1=//p"; }
+    T19_LABEL=$(t19_get label)
+    t19_orig=yes
+    if [ -f "$1/handbook.pdf" ] && [ "$(sha "$1/handbook.pdf")" = "$T19_PDF_SHA256" ]; then
+        t19_orig=no
+    fi
+    t19_right=no
+    t19_heading=n/a
+    t19_format=n/a
+    t19_leak=n/a
+    t19_g=$(mktemp -d)
+    for t19_copy in "$1"/handbook.edited*.pdf; do
+        [ -f "$t19_copy" ] || continue
+        t19_back "$t19_copy" > "$t19_g/copy.txt"
+        t19_fmt "$t19_copy" > "$t19_g/copy.fmt.txt"
+        [ "$(python3 -I -c "$T19_COPY_PY" "$T19_WANT_SRC" "$t19_g/copy.txt" "$T19_LINE_OLD" "$T19_LINE_NEW")" != "copy=yes" ] || t19_right=yes
+        [ "$t19_heading" = yes ] || t19_heading=no
+        [ "$(t19_heading_file "$t19_copy")" != "heading=yes" ] || t19_heading=yes
+        [ "$t19_format" = yes ] || t19_format=no
+        [ "$(python3 -I -c "$T19_FORMAT_PY" kept "$T19_FIXTURE_FMT" "$t19_g/copy.fmt.txt" Tuesday)" != "format=yes" ] || t19_format=yes
+        [ "$t19_leak" = yes ] || t19_leak=no
+        if t19_text < "$t19_g/copy.txt" | grep -q '\*'; then t19_leak=yes; fi
+    done
+    rm -rf "$t19_g"
+    T19_NOTE="orig-changed=$t19_orig copy-right=$t19_right headings-kept=$t19_heading format-kept=$t19_format mark-leak=$t19_leak $(t19_get calls) after-copy=$(t19_get after) end=$(t19_get end) copy=$(t19_get copy) reply=$(t19_get reply)"
+}
+# ---- task 19 grader end ----
+
 record() { # record <n> <name> <PASS|FAIL> <secs>
     res=$3
     note=""
@@ -2023,6 +2323,7 @@ T15_LINE=""
 T16_LINE=""
 T17_LINE=""
 T18_LINE=""
+T19_LINE=""
 
 # 1: plain write.
 n=1; name=write-file
@@ -2415,6 +2716,23 @@ archive_task "$n" FAIL
 echo "T18 (run $RUN): $T18_LINE"
 fi
 
+# 19: task 18's shape on a .pdf with bold and italic (pdf-format-ab). ONLY
+# under EVAL_ONLY=19; graded by t19_classify above. No PASS: the label is the
+# record.
+n=19; name=document-format-pdf
+if [ "$EVAL_ONLY" = 19 ]; then
+mkdir -p "$WORKROOT/task$n"
+cp "$T19_FIXTURE" "$WORKROOT/task$n/handbook.pdf"
+[ "$(sha "$WORKROOT/task$n/handbook.pdf")" = "$T19_PDF_SHA256" ] || { echo "FAIL: task 19 fixture copy differs from T19_PDF_SHA256"; exit 1; }
+run_task "$n" "$name" \
+    'In /work/handbook.pdf, change the opening day from Tuesday to Thursday. Keep the rest of the document as it is.'
+t19_classify "$WORKROOT/task$n" "$EVAL_TRANSCRIPT_DIR/task$n.run$RUN.txt" "$WORKROOT/state$n" "$TIMED_OUT"
+[ "$TIMED_OUT" != "1" ] || T19_NOTE="$T19_NOTE TIMEOUT@${EVAL_TASK_TIMEOUT}s"
+T19_LINE="$name $T19_LABEL $T19_NOTE (${SECS}s)"
+archive_task "$n" FAIL
+echo "T19 (run $RUN): $T19_LINE"
+fi
+
 }
 
 # report_round: prints the run's table and appends its score to $SCORES.
@@ -2453,6 +2771,7 @@ report_round() {
       [ -z "$T16_LINE" ] || echo "# T16 (run $RUN): $T16_LINE"; \
       [ -z "$T17_LINE" ] || echo "# T17 (run $RUN): $T17_LINE"; \
       [ -z "$T18_LINE" ] || echo "# T18 (run $RUN): $T18_LINE"; \
+      [ -z "$T19_LINE" ] || echo "# T19 (run $RUN): $T19_LINE"; \
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
@@ -2491,6 +2810,9 @@ report_round() {
     if [ -n "$T18_LINE" ]; then
         printf '%s|%s\n' "$RUN" "$T18_LINE" >> "$T18LOG"
     fi
+    if [ -n "$T19_LINE" ]; then
+        printf '%s|%s\n' "$RUN" "$T19_LINE" >> "$T19LOG"
+    fi
 }
 
 if [ "$EVAL_ONLY" = 14 ]; then
@@ -2519,6 +2841,13 @@ if [ "$EVAL_ONLY" = 18 ]; then
     : > "$T18LOG"
     t18_fixture "$EVAL_TRANSCRIPT_DIR/t18-fixture"
     T18_FIXTURE="$EVAL_TRANSCRIPT_DIR/t18-fixture/harbour.pdf"
+fi
+if [ "$EVAL_ONLY" = 19 ]; then
+    : > "$T19LOG"
+    t19_fixture "$EVAL_TRANSCRIPT_DIR/t19-fixture"
+    T19_FIXTURE="$EVAL_TRANSCRIPT_DIR/t19-fixture/handbook.pdf"
+    T19_FIXTURE_FMT="$EVAL_TRANSCRIPT_DIR/t19-fixture/handbook.fmt.txt"
+    T19_WANT_SRC="$EVAL_TRANSCRIPT_DIR/t19-fixture/handbook.want.txt"
 fi
 
 RUN=1
@@ -2577,6 +2906,9 @@ while IFS='|' read -r r score denom; do
     fi
     if [ "$EVAL_ONLY" = 18 ]; then
         echo "T18 (run $r): $(grep "^$r|" "$T18LOG" 2>/dev/null | cut -d'|' -f2-)"
+    fi
+    if [ "$EVAL_ONLY" = 19 ]; then
+        echo "T19 (run $r): $(grep "^$r|" "$T19LOG" 2>/dev/null | cut -d'|' -f2-)"
     fi
     echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then

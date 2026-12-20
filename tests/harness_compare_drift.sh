@@ -48,6 +48,12 @@
 # streams. It runs only under EVAL_ONLY=18. Eighteen extracted, nine
 # compared, nine pinned by name and text.
 #
+# Task 19 (document-format-pdf, pdf-format-ab) joins them, for the same
+# reason: it is task 18's shape on a browser-printed .pdf with bold and
+# italic, graded through two fixed temur reads and the copy's own content
+# streams. It runs only under EVAL_ONLY=19. Nineteen extracted, nine
+# compared, ten pinned by name and text.
+#
 # Why a pin rather than a shared sourced file: weak_model_eval.sh is
 # gate-covered and its wording underpins the published OFFLINE.md matrix,
 # so it is left untouched and this test carries the no-drift guarantee.
@@ -83,12 +89,12 @@ N_TASK=$(wc -l < "$TMP/from_tasks")
 
 # A zero-length extraction must never pass as "identical": that is how a
 # refactor of run_task's call shape would silently disable this pin.
-[ "$N_EVAL" -eq 18 ] \
-    || fail "extracted $N_EVAL prompts from $EVAL, expected 18 (did run_task's call shape change?)"
+[ "$N_EVAL" -eq 19 ] \
+    || fail "extracted $N_EVAL prompts from $EVAL, expected 19 (did run_task's call shape change?)"
 [ "$N_TASK" -eq 9 ] \
     || fail "found $N_TASK PROMPT_n lines in $TASKS, expected 9"
 
-# The tenth through eighteenth prompts, pinned verbatim and then held out
+# The tenth through nineteenth prompts, pinned verbatim and then held out
 # of the comparison.
 D22_PROMPT="'can you read my resume and give me feedback?'"
 [ "$(sed -n 10p "$TMP/from_eval")" = "$D22_PROMPT" ] \
@@ -117,6 +123,9 @@ T17_FORMAT_PROMPT="'In /work/policy.docx, change the front desk opening day from
 T18_HEADING_PROMPT="'In /work/harbour.pdf, change the opening day from Tuesday to Thursday. Keep the rest of the document as it is.'"
 [ "$(sed -n 18p "$TMP/from_eval")" = "$T18_HEADING_PROMPT" ] \
     || fail "the eighteenth eval prompt is not the task 18 document-heading-pdf literal: $(sed -n 18p "$TMP/from_eval")"
+T19_FORMAT_PDF_PROMPT="'In /work/handbook.pdf, change the opening day from Tuesday to Thursday. Keep the rest of the document as it is.'"
+[ "$(sed -n 19p "$TMP/from_eval")" = "$T19_FORMAT_PDF_PROMPT" ] \
+    || fail "the nineteenth eval prompt is not the task 19 document-format-pdf literal: $(sed -n 19p "$TMP/from_eval")"
 head -n 9 "$TMP/from_eval" > "$TMP/from_eval_nine"
 
 if ! cmp -s "$TMP/from_eval_nine" "$TMP/from_tasks"; then
@@ -130,8 +139,8 @@ fi
 # The digit class takes 10 as well as 1-9, so a renumbering cannot slip a
 # task past this by widening past the old single-digit pattern.
 grep -o '^n=[0-9][0-9]*; name=[a-z-]*' "$EVAL" | sed 's/.*name=//' > "$TMP/names_all"
-[ "$(wc -l < "$TMP/names_all")" -eq 18 ] \
-    || fail "extracted $(wc -l < "$TMP/names_all") task names from $EVAL, expected 18"
+[ "$(wc -l < "$TMP/names_all")" -eq 19 ] \
+    || fail "extracted $(wc -l < "$TMP/names_all") task names from $EVAL, expected 19"
 [ "$(sed -n 10p "$TMP/names_all")" = "resume-feedback" ] \
     || fail "the tenth task is not resume-feedback: $(sed -n 10p "$TMP/names_all")"
 [ "$(sed -n 11p "$TMP/names_all")" = "memo-docx" ] \
@@ -150,6 +159,8 @@ grep -o '^n=[0-9][0-9]*; name=[a-z-]*' "$EVAL" | sed 's/.*name=//' > "$TMP/names
     || fail "the seventeenth task is not document-format: $(sed -n 17p "$TMP/names_all")"
 [ "$(sed -n 18p "$TMP/names_all")" = "document-heading-pdf" ] \
     || fail "the eighteenth task is not document-heading-pdf: $(sed -n 18p "$TMP/names_all")"
+[ "$(sed -n 19p "$TMP/names_all")" = "document-format-pdf" ] \
+    || fail "the nineteenth task is not document-format-pdf: $(sed -n 19p "$TMP/names_all")"
 head -n 9 "$TMP/names_all" > "$TMP/names_eval"
 # shellcheck disable=SC1090
 . "$TASKS"
@@ -158,4 +169,4 @@ cmp -s "$TMP/names_eval" "$TMP/names_tasks" \
     || { echo "FAIL: task NAMES drifted" >&2; diff -u "$TMP/names_eval" "$TMP/names_tasks" >&2 || true; exit 1; }
 
 echo "OK: 9 task prompts and 9 task names byte-identical between $EVAL and $TASKS"
-echo "OK: tasks 10 to 18 (resume-feedback, memo-docx, summary-pdf, pdf-section, workbook-cell, document-copy, document-list, document-format, document-heading-pdf) present in $EVAL and held out of $TASKS"
+echo "OK: tasks 10 to 19 (resume-feedback, memo-docx, summary-pdf, pdf-section, workbook-cell, document-copy, document-list, document-format, document-heading-pdf, document-format-pdf) present in $EVAL and held out of $TASKS"
