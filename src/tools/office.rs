@@ -5938,14 +5938,15 @@ mod tests {
         );
     }
 
-    /// Ruling 2 on P5: text set through a skewed text matrix (a synthetic
-    /// oblique; nothing in the font says italic) reads italic, and a
-    /// skewed bold face reads bold italic. KNOWN LIMIT, pinned: a WHOLE
-    /// line set through the skew reads as a "### " heading, as it did on
-    /// f60ab93, because the size rule takes the crate's effective size,
-    /// which the skew enlarges (11 pt at 0.21 is 12.1 pt, over 1.05 x the
-    /// body); ruling 3 then gives that heading no italic mark. The
-    /// mid-line skewed word is marked. Control: fails on f60ab93.
+    /// Ruling 2 on P5: a mid-line word set through a skewed text matrix (a
+    /// synthetic oblique; nothing in the font says italic) reads italic,
+    /// "*ital01*". KNOWN LIMIT, pinned: a WHOLE line set through the skew
+    /// reads as a "### " heading, as it did on f60ab93, because the size
+    /// rule takes the crate's effective size, which the skew enlarges (11
+    /// pt at 0.21 is 12.1 pt, over 1.05 x the body); ruling 3 then gives
+    /// that heading no marks. So "### ital02 ital03 ital04" loses its
+    /// italic mark, and the skewed bold line "### both01 both02" loses both
+    /// its bold and italic marks. Control: fails on f60ab93.
     #[test]
     fn pdf_format_p5_skewed_text_matrix_is_italic() {
         let dir = tempfile::tempdir().unwrap();
