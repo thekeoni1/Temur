@@ -22040,3 +22040,255 @@ their logs carry it too.
   run yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.47.0 ship record
+
+2026-12-20 (cut and tag). **PDF bold and italic, shipped at tag
+`v0.47.0`.** A MINOR release, because what a .pdf read returns has
+changed: a .pdf read now marks bold and italic runs as Markdown
+`**bold**`, `*italic*` and `***both***`, as a .docx read does, and a
+.pdf write keeps them. The range is `f60ab93..5497fb1`, 12 commits:
+
+- the read: `8e2a313` (tests), `8bb67bd`
+- the write: `67d1c2d` (tests), `d1fac1c`
+- tests and docs: `9367f8a`, `fff0e83`, `c25717e`
+- eval task 19 and the opt-in podman knob: `7920a7f`, `206389c`,
+  `f298cf0`
+- the docs (`ea368a9`) and the bump (`5497fb1`)
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 11 files changed, 1,799 insertions and
+94 deletions; under `src/` and `tests/`, 3 files, 1,388 insertions and
+72 deletions.
+
+- **Product code change:** a .pdf read walks each page's content a
+  second time to give every shown string its style, and lines the
+  styles up with the extracted text. A run is bold when the font's
+  name (without a subset prefix) says bold, black, heavy, semibold or
+  demi, when its descriptor sets ForceBold, or when it is drawn with
+  render mode 2. It is italic when the name says italic or oblique,
+  when the descriptor sets the Italic flag or a non-zero ItalicAngle,
+  or when the text matrix is skewed. FontWeight and StemV are not
+  used. A size heading keeps its `#` marks and gets no bold or italic
+  marks, and a line whose marks would not parse back to the same spans
+  comes back plain. A PDF with no bold or italic reads byte-identical
+  to before. The .pdf writer sets bold, italic and bold-italic runs in
+  paragraphs and list items in Helvetica-Bold, Helvetica-Oblique and
+  Helvetica-BoldOblique, switching face inside a line. No prompt file
+  changed. The asset sizes changed (below).
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **Tests:** 21 unit tests in `src/tools/office.rs` (base-14 names,
+  subset TrueType with full and sparse descriptors, render mode 2, the
+  bold-name known limit, the skewed matrix, a rotated page, synthetic Edge
+  and Word font shapes, each signal alone, TJ arrays and forms, an
+  unaligned page, the writer's faces and wrapping). One existing
+  known-limit test now expects `**Results**`; one `tests/tools.rs`
+  read-back expects the marks.
+- **Eval tooling:** task 19 changes one word in a .pdf with bold and
+  italic. It runs only under `EVAL_ONLY=19` with a PDF the operator
+  supplies; no PDF is committed. `EVAL_LLAMA_PODMAN_ARGS` passes extra
+  arguments to the eval server's podman run, and is unset by default.
+  Neither changes the nine-task smoke eval.
+- **USAGE:** updated in `fff0e83` with the read's font rules and the
+  writer's faces; unchanged in the ship.
+- **CHANGELOG:** two bullets, the read and the write. The eval tooling
+  has no bullet: users do not see it.
+
+### The change's measurement
+
+Before the ship, the read was measured on three real PDFs, each with
+the same marked text, and marked every bold, italic and heading token
+as expected; on all three, the new read with its marks removed equals
+the v0.46.13 read. A 40-run A/B on one Edge PDF with a 4B local model
+compared the v0.46.13 and new binaries on a task that changes one word
+in a bold and italic .pdf, and met its rule. The skew signal has been
+seen only in synthetic test files.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run:
+**9/9**, in 2642 s (44m02s). Outside the nine: resume-feedback (D22),
+memo-docx and summary-pdf passed; pdf-section (T62, task 13) failed:
+`TIMEOUT@1200s`. T59 find-needle printed `glob=none none`
+(informational). Tasks 14 to 19 are not in the default task list and
+did not run.
+
+- **Task 12 (summary-pdf):** its grader line reads
+  `summary-pdf PASS read back Tinyq[- ]Rollout`. Its transcript has no
+  read call: the model wrote the PDF and checked it with `file` and
+  `head`, so no read in it carried a mark near that text. The
+  grader's own read-back is not saved by the script.
+- **Task 13:** the run generated its own task 13 PDF
+  (`T13_GENERATE=1`), PDF sha256 `86845630...`, Markdown sha256
+  `35e0c2c1...`. The written file, the preflight and both read-backs
+  are byte-identical to v0.46.13's run, and the read-back holds no
+  `*`. The model read the PDF four times, then turned to shell
+  commands until the 1200 s limit hit, as in v0.46.13's run. Not
+  rerun; outside the nine, not a gate.
+- **Copies:** an `originals/` directory appeared for tasks 10, 11 and
+  13 only, one copy each.
+- Setup: Qwen3.5-4B Q4_K_M, window 8192, the script's own server in a
+  `--network none` pod (`server starting (ctx 8192, --jinja, server
+  flags --reasoning off --cache-ram 0)`,
+  `ghcr.io/ggml-org/llama.cpp:server-b10438`), on CPU.
+  `EVAL_ONLY`, `EVAL_LLAMA_PODMAN_ARGS` and `T19_*` were unset.
+  `READBACK_BIN` was the tools test binary `tools-3c2ce24c78f7f2b7`,
+  built by the gate. The eval ran on a copy of the staged asset named
+  `temur`, same sha256 (`bb2d6706...`).
+- **Servers:** no llama-server process, no temur-llama container and
+  nothing on :8080 before or after the eval.
+- **Memory:** a 30 s `free -m` sampler ran beside the eval (89
+  samples); its lowest sample was 8,342 MiB available.
+
+### Sizes
+
+| asset | bytes | MB | v0.46.13 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,855,724 | 8.86 | 8,824,716 | +31,008 | 1,144,276 under |
+| x86_64 | 10,473,704 | 10.47 | 10,438,856 | +34,848 | 473,704 over |
+| aarch64 | 8,513,056 | 8.51 | 8,483,824 | +29,232 | 1,486,944 under |
+| armv7 | 8,196,184 | 8.20 | 8,166,216 | +29,968 | 1,803,816 under |
+
+The README gives exact sizes: 8,855,724 bytes on i686 and 10,473,704
+bytes on x86_64, equal to the gated assets. They were measured before
+the docs commit from a build with the bump applied in the working tree
+only, then reverted, so the version string matched what ships; all
+four were byte-identical to the gated assets. The i686 asset is
+144,276 bytes under the 9,000,000 check. It is 64 bytes smaller than
+the branch's own build before the bump (8,855,788): the only source
+change between them is the version string, and the difference is in
+`.text` (-64) and `.gcc_except_table` (-4).
+
+### Gates
+
+The test-result sums below strip ANSI codes, ESC ( B, the \x0e/\x0f
+bytes and CR, and add the "N passed" fields with awk. `git rev-parse
+HEAD` was logged at the start of every gate, build and eval run.
+
+- **Nothing on :8080:** before and after each release.sh run: 0
+  listeners, 0 temur-llama containers, and
+  `curl http://127.0.0.1:8080/health` returned 000 (rc=7). During the
+  runs the port was probed with each memory sample, all 0 listeners.
+- **Memory rule:** before each run, the cargo and rustc processes and
+  `free -m` were logged, with up to 20 minutes' wait for none to run
+  and a stop for one inside this repository. Every run found none.
+  The 30 s sampler, the 512 MiB floor and `CARGO_BUILD_JOBS=2` held.
+  Lowest samples: size build 8,477 MiB, gate 8,966 MiB, drift 10,704
+  MiB, installer 10,653 MiB, eval 8,342 MiB, final run 10,459 MiB. The
+  floor never fired.
+- **Container plan:** written to its own log, with HEAD, before
+  release.sh, the drift check and the installer test.
+- **Bump:** `scripts/bump_version.sh 0.47.0` exited 0 and changed the
+  pinning files: Cargo.toml, the temur entry in Cargo.lock, install.sh,
+  and 6 README pin lines. The size figures were updated in the docs
+  commit. Nothing was reverted.
+- **release.sh at `5497fb1`:** in a pty, exited 0.
+  - check.sh ran on both paths, printing "OK: 17 suites" once, with 54
+    test-result lines summing to 3,771 passed and 0 failed. That is 21
+    more than v0.46.13's 3,750: the 21 new unit tests run once. No
+    compiler warnings; the only warning lines are podman's expected
+    linux/386 platform line (42).
+  - The size check printed `OK(size): ... is 8855724 bytes, 144276
+    under the limit of 9000000 bytes`, and 4/4 artifacts were gated.
+  - Run separately right after it, at the same HEAD:
+    `scripts/metadata_drift.sh` matched all 4 profiles, and
+    `scripts/install_test.sh` passed 6/6. `bash -n` on
+    `scripts/weak_model_eval.sh` and `tests/harness_compare_drift.sh`
+    exited 0.
+- **The tag is the gated commit:** no commit was added between the
+  gate and the tag.
+- **Final release.sh at the tag (`5497fb1`):** exited 0 with the same
+  counts (54 lines, 3,771 passed, 0 failed). Its `SHA256SUMS` is
+  byte-identical to the gate's (sha256 `356cb530...`), so the shipped
+  binaries are the gated and evaluated ones.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.47.0` points at `5497fb1`, tag object
+  `4f4324fd568f6cd7a99699a5082781ac75c43907`. The message is
+  `temur v0.47.0 - PDF reads and writes keep bold and italic`.
+- **Push:** `git push origin main v0.47.0` moved main
+  `f60ab93..5497fb1` and added the tag. The remote carries 78 tags.
+- **CI:** run 50659368544 on `5497fb1` passed in one attempt
+  (`run_attempt` 1), with both jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per
+  file, then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.47.0`, release
+  id 490266095.
+  - It is not a draft and not a prerelease, and it is the latest
+    release (the API's releases/latest).
+  - It has five assets, each the same size as the staged file.
+  - The notes are the CHANGELOG v0.47.0 section body (348 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG and ROADMAP are dated 2026-12-20. The tag
+  was made 2026-12-20T09:51:10-08:00 and the release published
+  2026-12-20T17:59:35Z (UTC), the same local day.
+- **Installer:** the README one-liner, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.47.0`.
+- **SHA256SUMS:** the file downloaded from the release is
+  byte-identical to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `bb2d6706dd68ad5dd4bea3438c7b43de15858c7f71d9a414c428a0eba539e885` |
+| x86_64-unknown-linux-musl | `7eb42619c06896f470550986461f30df322710f29ed0d8d83a96aa9ac19eb6c5` |
+| aarch64-unknown-linux-musl | `00c70539af7efaca67d811c0d18cc80835b000d154e681609b934e895faa51f0` |
+| armv7-unknown-linux-musleabihf | `7b371acce3839c5d6e59079d4b2fb4d26e16b24b8b14e822d912f2a5e2484491` |
+| SHA256SUMS (428 bytes) | `356cb530c4f3ad3bb0d783566fc867ef4193b46af0f35fc0c18dd2567c93cbc9` |
+
+### STOP rulings
+
+- **STOP 2:** planning verified the report from primaries and ruled
+  on one point. The ROADMAP known limit names no measured producer and
+  keeps only "no PDF from LibreOffice was tested": the kickoff's
+  candidate text said the change was measured on one real PDF, which
+  was not so. Planning approved the tag message. The operator typed
+  their word for the tag, push and release in the implementing
+  session.
+
+### Corrections
+
+- **Planning, kickoff:** the kickoff offered a known limit saying the
+  read was measured on one real Edge PDF, with Word-shaped fonts only
+  synthetic. The wrong assumption: that the A/B's one-PDF scope was
+  the whole measurement; the read had been measured on three real
+  PDFs. Ruled at STOP 2.
+- **Implementation, logging:** some Step 0 facts (HEAD, branch, clean
+  status, the full origin/main sha) and the gate's SHA256SUMS sha256
+  were printed in the session but not written to a log at the time,
+  and the env check's log file was written after the fetch log. The
+  wrong assumption: that printing a fact was enough. The independent
+  check found it; the SHA256SUMS sha256 was logged afterwards from the
+  staged file.
+- **Implementation, step 5:** the first CI query asked `gh run list`
+  for a field it does not offer, as in v0.46.13; the run was read by
+  its other fields and through the API. The first release check
+  called `jq`, which is not installed here; it was redone with `gh
+  --jq` and a Python read of the saved JSON.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9. No other score is claimed
+  for this release. The results outside the /9 are one run each; the
+  T62 pdf-section task (task 13) failed by timeout in this single CPU
+  eval run, and no rerun was made. Task 12 made no read call, so the
+  eval shows nothing about the model reading marks in its own .pdf.
+- **Producers:** no PDF from LibreOffice was tested. The A/B used one
+  Edge PDF and one 4B local model.
+- **Skew:** the skewed-matrix italic signal has been seen only in
+  synthetic files. A whole slanted line can read as a `###` heading,
+  and then carries no italic mark.
+- **Bold headings:** a whole line of bold text at body size reads as
+  `**text**`, not as a heading.
+- **Weights:** a font named bold at a regular weight reads bold; a
+  weight the name does not spell out (Medium, a number), a Type3 font,
+  or a fake bold drawn twice with an offset reads plain.
+- **Write:** a written .pdf uses the built-in Helvetica faces, so the
+  original fonts are not kept. Inline code takes the face of the text
+  around it.
+- **Assets:** no dogfood or soak of the published v0.47.0 asset has
+  run yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
