@@ -1655,7 +1655,18 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   default window of 8192, and tool_choice "none" did not change the
   rendered prompt on the pinned server.
 - Queued: fewer folds, by trimming large tool results harder before a
-  fold.
+  fold. fold-trim-p0 (2026-12-20) measured it: 10-15% of folds; its Rules
+  B and C are HELD.
+- In progress (fold-head-p1, 2026-12-20, operator ruling on
+  fold-levers-p0 R1): fewer folds by a smaller head. The compact profile
+  drops todowrite and todoread and gets compact texts for read, glob and
+  grep (est -897 tokens of the 3,413-token head at 8192; simulated 36 of
+  121 folds avoided). This reverses T54's "the compact profile trims
+  descriptions, it does not drop tools" for those two tools only. GPU
+  measurement against v0.47.0 pending (pass rule in the kickoff); the
+  prompt-floor reference figures are to be re-measured. The T19 cap's
+  chars/token assumption stays a deliberate non-change (fold-levers-p0
+  R2: not a fold lever at 8192).
 - Queued: measure one slot with a shared cache (`--kv-unified`) against
   one slot without it.
 - Queued (planning to rule): whether scripts/weak_model_eval.sh

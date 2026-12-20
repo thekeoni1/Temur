@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- The compact prompt profile (the default below a 20480 window) no
+  longer offers the todowrite and todoread tools, and sends shorter
+  descriptions for read, glob and grep. At a window of 8192 that leaves
+  about 900 more tokens for the task (an estimate; the measured figure
+  comes with the release). A model that calls a todo tool anyway gets
+  an unknown-tool error. The full profile is unchanged.
+
 ## v0.47.0 - 2026-12-20
 
 - Reading a .pdf now marks bold and italic text as Markdown

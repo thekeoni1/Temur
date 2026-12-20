@@ -55,7 +55,8 @@ pub const DEFAULT_COST_ADVISORY_STEP_USD: f64 = 5.0;
 /// loudly instead of shipping the contradiction again. Compact is the
 /// better choice at 16384 anyway: it leaves 13.2k tokens for the task
 /// where full leaves 9.0k (re-measured for T54, whose one new tool
-/// definition cost both profiles 461 tokens).
+/// definition cost both profiles 461 tokens; the compact side is TO BE
+/// RE-MEASURED since fold-head-p1 dropped todowrite and todoread from it).
 ///
 /// It stays a threshold rather than a ratio because a threshold is
 /// something a user can read off their own config and predict.

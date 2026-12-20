@@ -4420,8 +4420,9 @@ fn a1_parsing_covers_the_shapes_a_model_writes() {
 
 #[test]
 fn the_new_tool_is_served_in_both_profiles() {
-    // Registration follows the existing rule: the compact profile trims
-    // DESCRIPTIONS, never the tool set, so every profile can do everything.
+    // Registration rule for spreadsheet: served in both profiles. (Since
+    // fold-head-p1 the compact profile does drop todowrite and todoread,
+    // COMPACT_PROFILE_DROPS; spreadsheet is not among them.)
     for profile in [PromptProfile::Full, PromptProfile::Compact] {
         let defs = Registry::standard().with_profile(profile).definitions();
         let d = defs.iter().find(|d| d.name == "spreadsheet").expect("registered");

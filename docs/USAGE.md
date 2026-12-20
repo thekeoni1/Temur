@@ -1087,9 +1087,20 @@ active at that moment.
 `prompt_profile` picks the SIZE of what temur sends before your first
 word: the tool descriptions and the default system prompt. `"full"` is
 the stock OpenCode-ported set, sized for Claude-class windows;
-`"compact"` is hand-trimmed for small local models. The tool set,
-order, and input schemas are identical in both, and an explicit
-`system_prompt` in config wins over either default.
+`"compact"` is hand-trimmed for small local models. The input schemas
+are identical in both, and an explicit `system_prompt` in config wins
+over either default.
+
+The compact profile also offers fewer tools: it leaves out `todowrite`
+and `todoread`, which cost about 570 prompt tokens of an 8192 window and
+which small models seldom call. The other tools keep their order. This
+follows the profile, not the window: `"auto"` below 20480 and an
+explicit `"compact"` at any window both drop them; `"full"` never does.
+A model that calls one of them anyway gets the ordinary unknown-tool
+error (`unknown tool: todowrite`) and the turn goes on. A saved session's
+todo list is kept as it is under compact and saved again unchanged; a
+`/model` switch onto a full-profile selection offers both tools again
+from the next request, with the same list.
 
 It takes three values, and an absent field means `"auto"`, which is the
 default:
@@ -1167,7 +1178,7 @@ not depend on the device.
 | Prompt profile | Floor | Left of a 12288 window |
 | --- | --- | --- |
 | `full` | 7,501 tokens | ~4,787 |
-| `compact` | 3,267 tokens | ~9,021 |
+| `compact` | to be re-measured (3,267 before the compact profile dropped `todowrite` and `todoread`) | to be re-measured |
 
 That is the reason auto-selection exists: on the full profile a 12288
 window is 61% spent before the model reads the task, and at a

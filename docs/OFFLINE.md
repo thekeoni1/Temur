@@ -278,7 +278,8 @@ Claude-class context windows (~24 KB of tool text). On a small local
 window that is a tax before the conversation starts: measured against a
 live llama.cpp server, the full profile spends 7,501 prompt tokens
 before the task is read, 61% of a 12288-token window. The compact
-profile spends 3,267.
+profile spent 3,267 before it stopped offering `todowrite` and
+`todoread`; its new figure is to be re-measured.
 
 ```json
 { "prompt_profile": "compact" }
