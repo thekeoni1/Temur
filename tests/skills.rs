@@ -530,6 +530,8 @@ fn the_compact_profile_serves_the_compact_skill_prompt() {
     // Both describe the index path, so a compact-profile model is not left
     // guessing what <skill_index> is when it sees one.
     assert!(desc(&compact).contains("<skill_index>"), "{}", desc(&compact));
+    // fold-head-p1: every compact text served has a size cap.
+    assert!(desc(&compact).chars().count() <= 500, "skill compact text over 500 chars");
     assert!(desc(&compact).contains("section"), "{}", desc(&compact));
 }
 

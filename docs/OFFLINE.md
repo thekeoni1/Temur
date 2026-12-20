@@ -286,10 +286,11 @@ profile spent 3,267 before it stopped offering `todowrite` and
 ```
 
 (top-level, next to `provider`) swaps in hand-trimmed descriptions for
-the largest tools (bash, todowrite, edit) and a shorter default system
-prompt, bringing total tool text under 8 KB. Tool set, order, and input
-schemas are identical in both profiles; only the description text
-varies. An explicit `system_prompt` in config wins over either default.
+bash, edit, read, glob and grep, leaves out the todowrite and todoread
+tools, and uses a shorter default system prompt, bringing total tool
+text under 5 KB. The input schemas are identical in both profiles, and
+the tools both offer keep their order. An explicit `system_prompt` in
+config wins over either default.
 
 ### Auto-selection (the default since v0.30.0)
 

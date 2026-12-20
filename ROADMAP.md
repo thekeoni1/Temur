@@ -1660,8 +1660,9 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
 - In progress (fold-head-p1, 2026-12-20, operator ruling on
   fold-levers-p0 R1): fewer folds by a smaller head. The compact profile
   drops todowrite and todoread and gets compact texts for read, glob and
-  grep (est -897 tokens of the 3,413-token head at 8192; simulated 36 of
-  121 folds avoided). This reverses T54's "the compact profile trims
+  grep (est -908 tokens of the 3,413-token head at 8192 from the built
+  source; fold-levers-p0 estimated -897 and simulated 36 of 121 folds
+  avoided). This reverses T54's "the compact profile trims
   descriptions, it does not drop tools" for those two tools only. GPU
   measurement against v0.47.0 pending (pass rule in the kickoff); the
   prompt-floor reference figures are to be re-measured. The T19 cap's

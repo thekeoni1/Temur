@@ -10180,3 +10180,66 @@ fn model_switch_across_20480_moves_the_todo_pair_both_ways() {
         assert_eq!(names.iter().any(|x| x == "todoread"), has_todo, "{cmd}");
     }
 }
+
+/// fold-head-p1: a resumed history that already holds todowrite calls and
+/// their results continues under compact. The old blocks are sent as they
+/// are (history is never rewritten), the request offers no todo tool, and
+/// the turn completes.
+#[test]
+fn a_history_with_todo_calls_continues_under_compact() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests = Rc::new(RefCell::new(vec![]));
+    let provider = MockProvider {
+        responses: RefCell::new(vec![msg(vec![text("continuing")], StopReason::EndTurn)]),
+        requests: requests.clone(),
+    };
+    let cfg = SessionConfig {
+        model: "m".into(),
+        max_tokens: 4096,
+        system: Some("s".into()),
+        thinking: false,
+        cwd: dir.path().to_path_buf(),
+        max_iterations: 50,
+        temperature: None,
+        top_p: None,
+        context_window: Some(8192),
+        max_tokens_source: None,
+        prose_tool_calls: true,
+        cost_rates: None,
+        cost_advisory_step_usd: temur::config::DEFAULT_COST_ADVISORY_STEP_USD,
+        auto_compact: false,
+        unattended: false,
+        unattended_nudge: true,
+    };
+    let history = vec![
+        user_msg("plan it"),
+        assistant_msg(vec![tool_use(
+            "t1",
+            "todowrite",
+            serde_json::json!({"todos": [{"content": "x", "status": "pending"}]}),
+        )]),
+        RequestMessage {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "t1".into(),
+                content: "1 todo".into(),
+                is_error: false,
+            }],
+        },
+        assistant_msg(vec![text("planned")]),
+    ];
+    let seed = temur::session_store::SessionSeed {
+        history: history.clone(),
+        session_usage: Usage::default(),
+        todos: vec![],
+        last_context_used: None,
+        errors: Vec::new(),
+    };
+    let reg = Registry::standard().with_profile(temur::tools::PromptProfile::Compact);
+    let mut session = Session::resume(Box::new(provider), reg, cfg, seed);
+    let events = collect_events(&mut session, "go on");
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnComplete { .. })), "{events:?}");
+    let reqs = requests.borrow();
+    assert!(!request_tool_names(&reqs[0]).iter().any(|n| n.starts_with("todo")));
+    assert_eq!(&reqs[0].messages[..history.len()], &history[..], "old todo blocks sent as they are");
+}

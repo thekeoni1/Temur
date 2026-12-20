@@ -1195,9 +1195,10 @@ impl Registry {
     /// site to hang on, and its result is an acknowledgement too, so it is
     /// named. bash (`ApprovalSite::Tool`) is deliberately NOT excluded: its
     /// output is exactly the information the F11 evasion re-fetches.
-    /// A tool the profile does not offer acknowledges nothing (fold-head-p1):
-    /// a todowrite call under compact is an unknown-tool error, and repeats
-    /// of that error must count like any other repeat.
+    /// A tool the profile does not offer acknowledges nothing (fold-head-p1),
+    /// so this answer agrees with `definitions()` and `execute`. (The agent
+    /// asks only about successful results, so an unknown-tool error counts
+    /// as a repeat either way.)
     pub fn acknowledges(&self, name: &str) -> bool {
         self.offered(name).is_some_and(|t| {
             t.name() == "todowrite" || t.approval_site() == ApprovalSite::Registry
