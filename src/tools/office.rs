@@ -4789,9 +4789,10 @@ mod tests {
     }
 
     /// 1b (iv) KNOWN LIMIT, pinned as a miss: a bold heading at body size is
-    /// not marked. The sink is not given the font, so bold cannot be seen.
-    /// No control: 5786857 does not mark it either; this test pins that p1
-    /// did not start to.
+    /// not marked as a heading. pdf-format-p1 ruling 3 (option (a)): it is
+    /// read as bold text instead, "**Results**", and never promoted, so the
+    /// "no # " assertion stands and only the expected text gains "**".
+    /// Control: the text half fails on f60ab93, which marks no bold.
     #[test]
     fn pdf_headings_known_limit_bold_at_body_size_is_not_marked() {
         let dir = tempfile::tempdir().unwrap();
@@ -4803,7 +4804,9 @@ mod tests {
         let p = hand_pdf(dir.path(), "bold.pdf", &[pdf_page(&rows, false)]);
         let text = read_pdf(&p);
         assert!(marked_lines(&text).is_empty(), "{text}");
-        assert_eq!(text, pdf_text_before_marks(&p, u64::MAX).0);
+        let old = pdf_text_before_marks(&p, u64::MAX).0;
+        assert_eq!(old.matches("Results").count(), 1);
+        assert_eq!(text, old.replace("Results", "**Results**"));
     }
 
     /// 1b (iv) KNOWN LIMIT, pinned as a WRONG MARK: a cover subtitle drawn
@@ -5170,5 +5173,615 @@ mod tests {
         assert_eq!(got(by_ref), want(font("CIDFontType0", warr.into())));
         assert_eq!(got(huge), want(font("CIDFontType2", w("[0 4000000 1]"))));
         assert_eq!(got(not_cid), want(font("TrueType", w("[3 5 7]"))));
+    }
+
+    // --------------------------------------------------- pdf-format-p1
+
+    const FMT_FLAG_ITALIC: i64 = 1 << 6;
+    const FMT_FLAG_FORCE_BOLD: i64 = 1 << 18;
+    /// The characters a synthetic CID font below can show, in CID order
+    /// from 1.
+    const FMT_CID_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz0123456789 ";
+
+    /// A synthetic PDF built font by font (pdf-format-p1 ruling 6: no real
+    /// producer's file or font is committed). Font dictionaries, their
+    /// descriptors and CIDFonts are each stored as their own object, as
+    /// producers write them; no font program is embedded.
+    struct FmtPdf {
+        doc: lopdf::Document,
+        pages_id: lopdf::ObjectId,
+        fonts: lopdf::Dictionary,
+        xobjects: lopdf::Dictionary,
+        cid: Vec<String>,
+    }
+
+    impl FmtPdf {
+        fn new() -> Self {
+            let mut doc = lopdf::Document::with_version("1.4");
+            let pages_id = doc.new_object_id();
+            FmtPdf { doc, pages_id, fonts: lopdf::Dictionary::new(), xobjects: lopdf::Dictionary::new(), cid: Vec::new() }
+        }
+
+        fn base14(&mut self, res: &str, base: &str) -> lopdf::ObjectId {
+            use lopdf::dictionary;
+            let id = self.doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => base, "Encoding" => "WinAnsiEncoding",
+            });
+            self.fonts.set(res, id);
+            id
+        }
+
+        fn descriptor(&mut self, name: &str, flags: i64, angle: f64, stem_v: i64, weight: Option<i64>) -> lopdf::ObjectId {
+            use lopdf::{dictionary, Object};
+            let mut d = dictionary! {
+                "Type" => "FontDescriptor", "FontName" => name, "Flags" => flags,
+                "FontBBox" => vec![(-600).into(), (-300).into(), 1500.into(), 1000.into()],
+                "ItalicAngle" => Object::Real(angle as f32), "Ascent" => 905, "Descent" => (-212),
+                "CapHeight" => 716, "StemV" => stem_v,
+            };
+            if let Some(w) = weight {
+                d.set("FontWeight", w);
+            }
+            self.doc.add_object(d)
+        }
+
+        /// A simple TrueType font with a descriptor and a flat width table
+        /// (Word's shape when `weight` is given).
+        fn truetype(&mut self, res: &str, base: &str, flags: i64, angle: f64, stem_v: i64, weight: Option<i64>) {
+            use lopdf::{dictionary, Object};
+            let desc = self.descriptor(base, flags, angle, stem_v, weight);
+            let id = self.doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => base, "Encoding" => "WinAnsiEncoding",
+                "FirstChar" => 32, "LastChar" => 126,
+                "Widths" => (32..=126).map(|_| Object::Integer(556)).collect::<Vec<_>>(),
+                "FontDescriptor" => desc,
+            });
+            self.fonts.set(res, id);
+        }
+
+        /// A Type0 font over a CIDFontType2 (Edge's shape): Identity-H, a
+        /// ToUnicode map for FMT_CID_ALPHABET, no FontWeight. Text in it is
+        /// written with `show`, which hex-encodes the CIDs.
+        fn cid(&mut self, res: &str, base: &str, flags: i64, angle: f64) {
+            use lopdf::{dictionary, Object, Stream};
+            let desc = self.descriptor(base, flags, angle, 80, None);
+            let n = FMT_CID_ALPHABET.chars().count();
+            let cidfont = self.doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => base,
+                "CIDSystemInfo" => dictionary! { "Registry" => Object::string_literal("Adobe"),
+                    "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 },
+                "FontDescriptor" => desc, "DW" => 500,
+                "W" => vec![Object::Integer(1), Object::Array((0..n).map(|_| Object::Integer(500)).collect())],
+            });
+            let mut cmap = String::from(
+                "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /FmtTest-UCS def\n\
+                 /CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+            );
+            cmap += &format!("{n} beginbfchar\n");
+            for (i, c) in FMT_CID_ALPHABET.chars().enumerate() {
+                cmap += &format!("<{:04X}> <{:04X}>\n", i + 1, c as u32);
+            }
+            cmap += "endbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+            let tu = self.doc.add_object(Stream::new(dictionary! {}, cmap.into_bytes()));
+            let id = self.doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type0", "BaseFont" => base, "Encoding" => "Identity-H",
+                "DescendantFonts" => vec![cidfont.into()], "ToUnicode" => tu,
+            });
+            self.fonts.set(res, id);
+            self.cid.push(res.to_string());
+        }
+
+        /// A form XObject named `res`, with its own font resources when given.
+        fn form(&mut self, res: &str, content: &str, own_fonts: Option<lopdf::Dictionary>) -> lopdf::ObjectId {
+            use lopdf::{dictionary, Stream};
+            let mut d = dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            };
+            if let Some(f) = own_fonts {
+                d.set("Resources", dictionary! { "Font" => f });
+            }
+            let id = self.doc.add_object(Stream::new(d, content.as_bytes().to_vec()));
+            self.xobjects.set(res, id);
+            id
+        }
+
+        /// One string shown in font `res`: a literal, or hex CIDs for a CID font.
+        fn show(&self, res: &str, text: &str) -> String {
+            if self.cid.iter().any(|c| c == res) {
+                let hex: String = text
+                    .chars()
+                    .map(|c| format!("{:04X}", FMT_CID_ALPHABET.chars().position(|a| a == c).expect("alphabet") + 1))
+                    .collect();
+                format!("/{res} 11 Tf <{hex}> Tj ")
+            } else {
+                format!("/{res} 11 Tf ({text}) Tj ")
+            }
+        }
+
+        /// One line at baseline y, one show per part.
+        fn line(&self, y: u32, parts: &[(&str, &str)]) -> String {
+            let mut s = format!("BT 1 0 0 1 72 {y} Tm ");
+            for (f, t) in parts {
+                s += &self.show(f, t);
+            }
+            s + "ET\n"
+        }
+
+        /// The five style lines of pdf-format-p0's builders over four
+        /// fonts (regular, bold, italic, bold italic), then two plain
+        /// lines so the regular font is the body.
+        fn standard(&self, r: &str, b: &str, i: &str, bi: &str) -> String {
+            [
+                self.line(720, &[(r, "plain01 plain02 "), (b, "bold01"), (r, " plain03 "), (i, "ital01"), (r, " plain04 "), (bi, "both01"), (r, " plain05")]),
+                self.line(700, &[(b, "bold02 bold03 bold04")]),
+                self.line(680, &[(i, "ital02 ital03 ital04")]),
+                self.line(660, &[(bi, "both02 both03 both04")]),
+                self.line(640, &[(r, "plain06 plain07 plain08 plain09 plain10 plain11 plain12")]),
+                self.line(620, &[(r, "plain13 plain14 plain15 plain16 plain17 plain18 plain19")]),
+            ]
+            .concat()
+        }
+
+        fn save(mut self, dir: &Path, name: &str, pages: &[String]) -> std::path::PathBuf {
+            use lopdf::{dictionary, Object, Stream};
+            let mut res = dictionary! { "Font" => self.fonts };
+            if !self.xobjects.is_empty() {
+                res.set("XObject", self.xobjects);
+            }
+            let res = self.doc.add_object(res);
+            let mut kids: Vec<Object> = Vec::new();
+            for c in pages {
+                let cid = self.doc.add_object(Stream::new(dictionary! {}, c.as_bytes().to_vec()));
+                kids.push(self.doc.add_object(dictionary! { "Type" => "Page", "Parent" => self.pages_id, "Contents" => cid }).into());
+            }
+            let count = kids.len() as i64;
+            self.doc.objects.insert(
+                self.pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages", "Kids" => kids, "Count" => count, "Resources" => res,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                }),
+            );
+            let cat = self.doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => self.pages_id });
+            self.doc.trailer.set("Root", cat);
+            let p = dir.join(name);
+            self.doc.save(&p).unwrap();
+            p
+        }
+    }
+
+    /// The read's non-empty lines, trimmed, inner whitespace collapsed:
+    /// the shape the rules decide, apart from the crate's own spacing.
+    fn marked_view(text: &str) -> Vec<String> {
+        text.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect()
+    }
+
+    /// The read with every bold and italic marker removed. For a source
+    /// with no literal '*', this must be the unmarked read byte for byte.
+    fn without_marks(text: &str) -> String {
+        text.replace('*', "")
+    }
+
+    const FMT_STANDARD_VIEW: [&str; 6] = [
+        "plain01 plain02 **bold01** plain03 *ital01* plain04 ***both01*** plain05",
+        "**bold02 bold03 bold04**",
+        "*ital02 ital03 ital04*",
+        "***both02 both03 both04***",
+        "plain06 plain07 plain08 plain09 plain10 plain11 plain12",
+        "plain13 plain14 plain15 plain16 plain17 plain18 plain19",
+    ];
+
+    /// Rulings 1 and 2 on pdf-format-p0's P1 (Base-14, no descriptors):
+    /// the name token decides, mid-line and whole-line, Courier's
+    /// BoldOblique included. Marks are the only change to the text.
+    /// Control: fails on f60ab93, which marks nothing.
+    #[test]
+    fn pdf_format_p1_base14_names_mark_bold_and_italic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        b.base14("F3", "Times-Italic");
+        b.base14("F4", "Courier-BoldOblique");
+        b.base14("F5", "Times-Roman");
+        let c = b.standard("F1", "F2", "F3", "F4") + &b.line(600, &[("F5", "plain20 plain21 plain22")]);
+        let p = b.save(dir.path(), "p1.pdf", &[c]);
+        let text = read_pdf(&p);
+        let mut want: Vec<&str> = FMT_STANDARD_VIEW.to_vec();
+        want.push("plain20 plain21 plain22");
+        assert_eq!(marked_view(&text), want, "{text}");
+        assert_eq!(without_marks(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// Rulings 1 and 2 on P2a (complete descriptors) and P2b (sparse
+    /// descriptors: Flags 32, flat StemV, no FontWeight): both read the
+    /// same marks. Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_p2_subset_truetype_marks_with_full_and_sparse_descriptors() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = FmtPdf::new();
+        a.truetype("F1", "ABCDEF+ArialMT", 32, 0.0, 80, Some(400));
+        a.truetype("F2", "ABCDEF+Arial-BoldMT", 32 | FMT_FLAG_FORCE_BOLD, 0.0, 136, Some(700));
+        a.truetype("F3", "ABCDEF+Arial-ItalicMT", 32 | FMT_FLAG_ITALIC, -12.0, 80, Some(400));
+        a.truetype("F4", "ABCDEF+Arial-BoldItalicMT", 32 | FMT_FLAG_ITALIC | FMT_FLAG_FORCE_BOLD, -12.0, 136, Some(700));
+        let ca = a.standard("F1", "F2", "F3", "F4");
+        let pa = a.save(dir.path(), "p2a.pdf", &[ca]);
+        let mut s = FmtPdf::new();
+        s.truetype("F1", "BCDEEE+Calibri", 32, 0.0, 80, None);
+        s.truetype("F2", "BCDEFF+Calibri-Bold", 32, 0.0, 80, None);
+        s.truetype("F3", "BCDEGG+Calibri-Italic", 32, -11.0, 80, None);
+        s.truetype("F4", "BCDEHH+Calibri-BoldItalic", 32, -11.0, 80, None);
+        let cs = s.standard("F1", "F2", "F3", "F4");
+        let ps = s.save(dir.path(), "p2b.pdf", &[cs]);
+        for p in [&pa, &ps] {
+            let text = read_pdf(p);
+            assert_eq!(marked_view(&text), FMT_STANDARD_VIEW, "{}: {text}", p.display());
+            assert_eq!(without_marks(&text), pdf_text_before_marks(p, u64::MAX).0);
+        }
+    }
+
+    /// Ruling 1 on P3: render mode 2 (fill then stroke) is bold, mid-line,
+    /// whole-line and inside q/Q; modes 1 and 3 are not, and q/Q restores
+    /// the mode. Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_p3_render_mode_2_is_bold() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        let c = "BT 1 0 0 1 72 720 Tm /F1 11 Tf (plain01 plain02 ) Tj 2 Tr 0.3 w (bold01) Tj 0 Tr ( plain03 plain04) Tj ET\n\
+                 BT 1 0 0 1 72 700 Tm /F1 11 Tf 2 Tr (bold02 bold03 bold04) Tj 0 Tr ET\n\
+                 BT 1 0 0 1 72 680 Tm /F1 11 Tf 1 Tr (plain05 plain06) Tj 0 Tr ET\n\
+                 BT 1 0 0 1 72 660 Tm /F1 11 Tf 3 Tr (plain07 plain08) Tj 0 Tr ET\n\
+                 q BT 1 0 0 1 72 640 Tm /F1 11 Tf 2 Tr (bold05) Tj ET Q BT 1 0 0 1 130 640 Tm /F1 11 Tf (plain09 plain10) Tj ET\n\
+                 BT 1 0 0 1 72 620 Tm /F1 11 Tf (plain11 plain12 plain13 plain14 plain15 plain16 plain17 plain18) Tj ET\n";
+        let p = b.save(dir.path(), "p3.pdf", &[c.to_string()]);
+        let text = read_pdf(&p);
+        assert_eq!(
+            marked_view(&text),
+            [
+                "plain01 plain02 **bold01** plain03 plain04",
+                "**bold02 bold03 bold04**",
+                "plain05 plain06",
+                "plain07 plain08",
+                "**bold05** plain09 plain10",
+                "plain11 plain12 plain13 plain14 plain15 plain16 plain17 plain18",
+            ],
+            "{text}"
+        );
+        assert_eq!(without_marks(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// KNOWN LIMIT (ruling 1), pinned as a WRONG MARK: P4, a font NAMED
+    /// bold whose descriptor says a regular weight (FontWeight 400, StemV
+    /// 80, no ForceBold), reads bold, because the name token wins and
+    /// FontWeight is not used (B7 was wrong on Edge). Control: fails on
+    /// f60ab93, which marks nothing.
+    #[test]
+    fn pdf_format_p4_known_limit_bold_name_at_regular_weight_reads_bold() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.truetype("F1", "ABCDEF+Garamond", 32, 0.0, 80, Some(400));
+        b.truetype("F2", "ABCDEF+Garamond-Bold", 32, 0.0, 80, Some(400));
+        let c = [
+            b.line(720, &[("F1", "plain01 plain02 plain03 plain04")]),
+            b.line(700, &[("F2", "plain05 plain06 plain07")]),
+            b.line(680, &[("F1", "plain08 plain09 plain10 plain11 plain12")]),
+        ]
+        .concat();
+        let p = b.save(dir.path(), "p4.pdf", &[c]);
+        let text = read_pdf(&p);
+        assert_eq!(
+            marked_view(&text),
+            ["plain01 plain02 plain03 plain04", "**plain05 plain06 plain07**", "plain08 plain09 plain10 plain11 plain12"],
+            "{text}"
+        );
+    }
+
+    /// Ruling 2 on P5: text set through a skewed text matrix (a synthetic
+    /// oblique; nothing in the font says italic) reads italic, and a
+    /// skewed bold face reads bold italic. Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_p5_skewed_text_matrix_is_italic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        let c = "BT 1 0 0 1 72 720 Tm /F1 11 Tf (plain01 plain02 ) Tj ET BT 1 0 0.21 1 140 720 Tm /F1 11 Tf (ital01) Tj ET BT 1 0 0 1 180 720 Tm /F1 11 Tf (plain03) Tj ET\n\
+                 BT 1 0 0.21 1 72 700 Tm /F1 11 Tf (ital02 ital03 ital04) Tj ET\n\
+                 BT 1 0 0.21 1 72 680 Tm /F2 11 Tf (both01 both02) Tj ET\n\
+                 BT 1 0 0 1 72 660 Tm /F2 11 Tf (bold01 bold02) Tj ET\n\
+                 BT 1 0 0 1 72 640 Tm /F1 11 Tf (plain04 plain05 plain06 plain07 plain08 plain09) Tj ET\n";
+        let p = b.save(dir.path(), "p5.pdf", &[c.to_string()]);
+        let text = read_pdf(&p);
+        assert_eq!(
+            marked_view(&text),
+            ["plain01 plain02 *ital01* plain03", "*ital02 ital03 ital04*", "***both01 both02***", "**bold01 bold02**", "plain04 plain05 plain06 plain07 plain08 plain09"],
+            "{text}"
+        );
+        assert_eq!(without_marks(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// A page turned a quarter by the CTM is rotated, not skewed: its text
+    /// is not italic. The skew test is on the angle between the text's
+    /// axes, which for unrotated text is the same as trm m21 != 0.
+    /// No control: f60ab93 marks nothing either. The page's lines join
+    /// oddly once rotated (the crate's own line logic), so only the italic
+    /// verdict and the unmarked text are pinned.
+    #[test]
+    fn pdf_format_rotated_page_is_not_italic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        let c = "q 0 1 -1 0 612 0 cm BT 1 0 0 1 72 500 Tm /F1 11 Tf (plain01 plain02 ) Tj /F2 11 Tf (bold01) Tj ET\n\
+                 BT 1 0 0 1 72 480 Tm /F1 11 Tf (plain03 plain04 plain05 plain06) Tj ET Q\n";
+        let p = b.save(dir.path(), "rot.pdf", &[c.to_string()]);
+        let text = read_pdf(&p);
+        // No italic mark: once "**" pairs are taken out, no '*' is left.
+        assert!(!text.replace("**", "").contains('*'), "{text}");
+        assert_eq!(without_marks(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// Ruling 6, Edge's shape: every face a Type0 font over a CIDFontType2,
+    /// Flags 4 (regular, bold) or 68 (italic faces), ItalicAngle -11 on the
+    /// italic faces, no FontWeight. The Type0/CID path reads the
+    /// descendant's descriptor. Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_edge_shape_type0_cid_fonts_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.cid("F1", "BAAAAA+Calibri", 4, 0.0);
+        b.cid("F2", "AAAAAA+Calibri-Bold", 4, 0.0);
+        b.cid("F3", "CAAAAA+Calibri-Italic", 68, -11.0);
+        b.cid("F4", "DAAAAA+Calibri-BoldItalic", 68, -11.0);
+        let c = b.standard("F1", "F2", "F3", "F4");
+        let p = b.save(dir.path(), "edge.pdf", &[c]);
+        let text = read_pdf(&p);
+        assert_eq!(marked_view(&text), FMT_STANDARD_VIEW, "{text}");
+        assert_eq!(without_marks(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// Ruling 6, Word's shape: simple TrueType, Flags 32 on every face,
+    /// FontWeight 400/700, ItalicAngle -11 on the italic faces and the
+    /// Italic flag NOT set. Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_word_shape_truetype_fonts_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.truetype("F1", "BCDFEE+Calibri", 32, 0.0, 52, Some(400));
+        b.truetype("F2", "BCDEEE+Calibri-Bold", 32, 0.0, 53, Some(700));
+        b.truetype("F3", "BCDGEE+Calibri-Italic", 32, -11.0, 52, Some(400));
+        b.truetype("F4", "BCDHEE+Calibri-BoldItalic", 32, -11.0, 53, Some(700));
+        let c = b.standard("F1", "F2", "F3", "F4");
+        let p = b.save(dir.path(), "word.pdf", &[c]);
+        let text = read_pdf(&p);
+        assert_eq!(marked_view(&text), FMT_STANDARD_VIEW, "{text}");
+        assert_eq!(without_marks(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// Each signal alone, on faces whose names say nothing: ForceBold and
+    /// mode 2 are bold; the Italic flag (on a CID face), ItalicAngle and a
+    /// skewed matrix are italic. FontWeight 700 alone and StemV 140 alone
+    /// are NOT bold (ruling 1: neither is used). Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_each_signal_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.truetype("F1", "ABCDEF+Face", 32, 0.0, 80, Some(400));
+        b.truetype("F2", "ABCDEF+FaceA", 32 | FMT_FLAG_FORCE_BOLD, 0.0, 80, None);
+        b.truetype("F3", "ABCDEF+FaceB", 32, 0.0, 80, Some(700));
+        b.truetype("F4", "ABCDEF+FaceC", 32, 0.0, 140, None);
+        b.truetype("F5", "ABCDEF+FaceD", 32, -9.5, 80, None);
+        b.cid("F6", "ABCDEF+FaceE", 68, 0.0);
+        let c = [
+            b.line(720, &[("F1", "plain01 "), ("F2", "bold01"), ("F1", " plain02")]),
+            b.line(700, &[("F1", "plain03 "), ("F3", "plain04"), ("F1", " plain05")]),
+            b.line(680, &[("F1", "plain06 "), ("F4", "plain07"), ("F1", " plain08")]),
+            b.line(660, &[("F1", "plain09 "), ("F5", "ital01"), ("F1", " plain10")]),
+            b.line(640, &[("F1", "plain11 "), ("F6", "ital02"), ("F1", " plain12")]),
+            "BT 1 0 0 1 72 620 Tm /F1 11 Tf (plain13 ) Tj 2 Tr (bold02) Tj 0 Tr ( plain14) Tj ET\n".to_string(),
+            "BT 1 0 0.25 1 72 600 Tm /F1 11 Tf (ital03) Tj ET\n".to_string(),
+            b.line(580, &[("F1", "plain15 plain16 plain17 plain18 plain19 plain20 plain21")]),
+        ]
+        .concat();
+        let p = b.save(dir.path(), "signals.pdf", &[c]);
+        let text = read_pdf(&p);
+        assert_eq!(
+            marked_view(&text),
+            [
+                "plain01 **bold01** plain02",
+                "plain03 plain04 plain05",
+                "plain06 plain07 plain08",
+                "plain09 *ital01* plain10",
+                "plain11 *ital02* plain12",
+                "plain13 **bold02** plain14",
+                "*ital03*",
+                "plain15 plain16 plain17 plain18 plain19 plain20 plain21",
+            ],
+            "{text}"
+        );
+    }
+
+    /// Alignment: a TJ array shows one string per element, and a form
+    /// XObject drawn with Do shows its strings in place, in its own
+    /// font resources (here its F1 is the bold face, not the page's).
+    /// Every style lands on its own characters. Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_tj_arrays_and_forms_keep_styles_aligned() {
+        use lopdf::dictionary;
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        b.base14("F3", "Helvetica-Oblique");
+        let bold_id = b.doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica-Bold", "Encoding" => "WinAnsiEncoding",
+        });
+        b.form("X1", "BT 1 0 0 1 72 680 Tm /F1 11 Tf [(bold05) -20 ( bold06)] TJ ET\n", Some(dictionary! { "F1" => bold_id }));
+        b.form("X2", "BT 1 0 0 1 72 660 Tm /F3 11 Tf (ital03) Tj ET\n", None);
+        let c = "BT 1 0 0 1 72 720 Tm /F1 11 Tf [(plain01 ) -30 (plain02 ) 20 (plain03 )] TJ /F2 11 Tf (bold01) Tj \
+                 /F1 11 Tf [( plain04 )] TJ /F3 11 Tf [(ital01) -30 ( ital02)] TJ ET\n\
+                 BT 1 0 0 1 72 700 Tm /F2 11 Tf [(bold02 ) (bold03)] TJ /F1 11 Tf ( plain05) Tj ET\n\
+                 /X1 Do /X2 Do\n\
+                 BT 1 0 0 1 72 640 Tm /F1 11 Tf (plain06 ) Tj /F2 11 Tf (bold07) Tj /F1 11 Tf ( plain07) Tj ET\n\
+                 /X2 Do\n\
+                 BT 1 0 0 1 72 600 Tm /F1 11 Tf (plain08 plain09 plain10 plain11 plain12 plain13) Tj ET\n";
+        let p = b.save(dir.path(), "align.pdf", &[c.to_string()]);
+        let text = read_pdf(&p);
+        let view = marked_view(&text);
+        assert_eq!(view[0], "plain01 plain02 plain03 **bold01** plain04 *ital01 ital02*", "{text}");
+        assert_eq!(view[1], "**bold02 bold03** plain05", "{text}");
+        assert!(view.iter().any(|l| l == "**bold05 bold06**"), "{text}");
+        assert!(view.iter().any(|l| l == "plain06 **bold07** plain07"), "{text}");
+        assert!(view.iter().filter(|l| l.contains("*ital03*")).count() >= 1, "{text}");
+        assert!(view.iter().any(|l| l == "plain08 plain09 plain10 plain11 plain12 plain13"), "{text}");
+        assert_eq!(without_marks(&text), pdf_text_before_marks(&p, u64::MAX).0);
+    }
+
+    /// A page whose shows cannot be lined up with the crate's (here a form
+    /// nested deeper than the walk follows) reads with no marks on that
+    /// page, exactly as f60ab93 read it; the other page keeps its marks.
+    #[test]
+    fn pdf_format_unaligned_page_reads_unmarked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        let depth = 40;
+        for i in (0..depth).rev() {
+            let body = if i + 1 == depth {
+                "BT 1 0 0 1 72 600 Tm /F2 11 Tf (bold09) Tj ET\n".to_string()
+            } else {
+                format!("/N{} Do\n", i + 1)
+            };
+            b.form(&format!("N{i}"), &body, None);
+        }
+        let page1 = b.line(720, &[("F1", "plain01 "), ("F2", "bold01"), ("F1", " plain02")]) + "/N0 Do\n";
+        let page2 = b.line(720, &[("F1", "plain03 "), ("F2", "bold02"), ("F1", " plain04")]);
+        let p = b.save(dir.path(), "deep.pdf", &[page1, page2]);
+        let text = read_pdf(&p);
+        let old = pdf_text_before_marks(&p, u64::MAX).0;
+        assert!(old.contains("bold09"), "{old}");
+        assert!(!text.contains("**bold01**") && !text.contains("**bold09**"), "{text}");
+        assert!(text.contains("**bold02**"), "{text}");
+        assert_eq!(without_marks(&text), old);
+    }
+
+    /// Ruling 3: a line marked as a heading by size gets no bold or italic
+    /// marks (the docx reader marks no run in a heading paragraph either):
+    /// "# Annual Results", never "# **Annual Results**", and an italic
+    /// heading reads "## Harbour Notes". Body lines keep theirs.
+    /// Control: fails on f60ab93 (the body bold is not marked there).
+    #[test]
+    fn pdf_format_size_heading_is_not_double_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        b.base14("F4", "Helvetica-Oblique");
+        let c = "BT /F2 16 Tf 1 0 0 1 72 720 Tm (Annual Results) Tj ET\n\
+                 BT /F1 11 Tf 1 0 0 1 72 696 Tm (The harbour ) Tj /F2 11 Tf (office) Tj /F1 11 Tf ( handled more passengers.) Tj ET\n\
+                 BT /F4 14 Tf 1 0 0 1 72 672 Tm (Harbour Notes) Tj ET\n\
+                 BT /F1 11 Tf 1 0 0 1 72 648 Tm (The ferry ran on time on most days of the year.) Tj ET\n";
+        let p = b.save(dir.path(), "head.pdf", &[c.to_string()]);
+        let text = read_pdf(&p);
+        assert_eq!(
+            marked_view(&text),
+            ["# Annual Results", "The harbour **office** handled more passengers.", "## Harbour Notes", "The ferry ran on time on most days of the year."],
+            "{text}"
+        );
+    }
+
+    /// Ruling 4: a literal "*" in a PDF's text is not escaped, as in the
+    /// docx reader; a line keeps its marks only when the writer's own
+    /// parse of the marked line gives back its text with exactly the
+    /// styled spans (markers_parse_back), and otherwise reads unmarked.
+    /// Control: fails on f60ab93 (no marks at all).
+    #[test]
+    fn pdf_format_literal_star_follows_the_docx_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        let c = [
+            b.line(720, &[("F1", "2 * 3 makes "), ("F2", "six")]),
+            b.line(700, &[("F2", "rate*"), ("F1", "x and more")]),
+            b.line(680, &[("F1", "plain01 plain02 plain03 plain04 plain05 plain06 plain07")]),
+        ]
+        .concat();
+        let p = b.save(dir.path(), "star.pdf", &[c]);
+        let text = read_pdf(&p);
+        let view = marked_view(&text);
+        assert_eq!(view[0], "2 * 3 makes **six**", "{text}");
+        assert_eq!(view[1], "rate*x and more", "{text}");
+    }
+
+    /// A PDF with no styled run (regular faces only, a code line, a
+    /// footnote, two pages) reads byte for byte as f60ab93 read it, at
+    /// every window. No control: equal by design on both.
+    #[test]
+    fn pdf_format_unstyled_pdf_reads_byte_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F3", "Courier");
+        b.base14("F5", "Times-Roman");
+        b.truetype("F6", "ABCDEF+ArialMT", 32, 0.0, 80, Some(400));
+        b.cid("F7", "BAAAAA+Calibri", 4, 0.0);
+        let page = [
+            b.line(720, &[("F1", "The harbour office keeps the daily routine below.")]),
+            b.line(700, &[("F3", "ledger --close --date today")]),
+            b.line(680, &[("F5", "The first clerk checks the overnight log.")]),
+            b.line(660, &[("F6", "Confirm the crew list against the rota.")]),
+            b.line(640, &[("F7", "plain01 plain02 plain03")]),
+        ]
+        .concat();
+        let p = b.save(dir.path(), "plain.pdf", &[page.clone(), page]);
+        for want in [0, 1, 3, 6, u64::MAX] {
+            assert_eq!(extract(&p, 0, want).unwrap(), pdf_text_before_marks(&p, want), "want {want}");
+        }
+        // Two repo fixtures in regular faces: no '*' added, and the text is
+        // the crate's own apart from f60ab93's heading marks.
+        for f in ["synth-plain.pdf", "synth-flate.pdf"] {
+            let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/office").join(f);
+            let text = read_pdf(&fx);
+            assert!(!text.contains('*'), "{f}: {text}");
+            assert_eq!(unmarked(&text), pdf_text_before_marks(&fx, u64::MAX).0, "{f}");
+        }
+    }
+
+    /// The window and the stop: on a styled three-page PDF, every want_lines
+    /// gives the same line count, the same "more follows" stop and, with
+    /// the marks taken off, the same text as f60ab93. Marks never add a
+    /// line. Control: fails on f60ab93 (no marks).
+    #[test]
+    fn pdf_format_window_and_stop_unchanged_apart_from_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        b.base14("F3", "Helvetica-Oblique");
+        let mut pages = Vec::new();
+        for pg in 0..3 {
+            let mut c = String::new();
+            for i in 0..30u32 {
+                let n = pg * 30 + i;
+                c += &b.line(740 - 20 * i, &[("F1", &format!("line{n} starts ")), ("F2", "bold"), ("F1", " then "), ("F3", "ital"), ("F1", " ends")]);
+            }
+            pages.push(c);
+        }
+        let p = b.save(dir.path(), "long.pdf", &pages);
+        let mut stops = 0;
+        for want in [0, 1, 5, 29, 31, 45, 61, 200, u64::MAX] {
+            let (text, complete) = extract(&p, 0, want).unwrap();
+            let (old, old_complete) = pdf_text_before_marks(&p, want);
+            assert_eq!(complete, old_complete, "want {want}");
+            assert_eq!(text.lines().count(), old.lines().count(), "want {want}");
+            assert_eq!(without_marks(&text), old, "want {want}");
+            assert!(text.contains("**bold**") && text.contains("*ital*"), "want {want}");
+            stops += usize::from(!complete);
+        }
+        assert!(stops >= 2, "the stop fired {stops} times");
     }
 }
