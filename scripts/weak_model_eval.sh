@@ -304,9 +304,11 @@ T18_EXPECT_MARKS="${T18_EXPECT_MARKS:-}"
 # committed and there is no generate path: T19_PDF and T19_PDF_SHA256 are
 # required. "Tuesday" appears once, in the sentence the prompt asks to
 # change, which shares its paragraph with a bold and an italic run.
-# COPY-RIGHT, ORIG-CHANGED and MARK-LEAK read through task 18's FIXED
-# mark-blind grader binary, T18_READBACK_BIN (v0.46.9's reader marks neither
-# headings nor bold), so a literal "*" or "#" typed as text shows. FORMAT-KEPT
+# COPY-RIGHT and MARK-LEAK read the copy through a FIXED mark-blind grader
+# binary, given in the variable task 18 uses, T18_READBACK_BIN: a v0.46.9
+# tools test binary (v0.46.9's reader marks neither headings nor bold), so a
+# literal "*" or "#" typed as text shows. ORIG-CHANGED is a sha256 check of
+# the original, as task 18's, with no reader. FORMAT-KEPT
 # reads through a second FIXED binary, T19_FORMAT_BIN: the pdf-format-p1
 # tools test binary (c25717e), whose reader marks bold and italic.
 # HEADINGS-KEPT is read from the copy's own content streams, as task 18's.
@@ -2040,7 +2042,7 @@ t18_classify() {
 # Kept between these two markers for the same reason as task 17's.
 
 # t19_back <file>: read_back through the FIXED mark-blind grader binary
-# (T18_READBACK_BIN, the same binary task 18 grades with), with read's
+# (T18_READBACK_BIN, the variable task 18 grades with), with read's
 # "<path>" line dropped, as t18_back.
 t19_back() {
     t19_saved_bin=$READBACK_BIN
