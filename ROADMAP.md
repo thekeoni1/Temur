@@ -1725,6 +1725,24 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
 
+### PDF bold and italic (v0.47.0, 2026-12-20)
+
+- Done: the read: a .pdf read marks bold and italic runs as
+  `**bold**`, `*italic*` and `***both***`, going by the font's name,
+  its descriptor's ForceBold and Italic flags and italic angle, render
+  mode 2 and a slanted text matrix (`8e2a313`, `8bb67bd`). The write:
+  bold, italic and bold-italic runs in paragraphs and list items are
+  written in Helvetica-Bold, -Oblique and -BoldOblique (`67d1c2d`,
+  `d1fac1c`). Tests and docs (`9367f8a`, `fff0e83`, `c25717e`). Eval
+  task 19, which changes one word in a .pdf with bold and italic, and
+  the opt-in `EVAL_LLAMA_PODMAN_ARGS` knob for the eval server
+  (`7920a7f`, `206389c`, `f298cf0`).
+- Known limit: no PDF from LibreOffice was tested. A whole line of
+  bold text at body size reads as `**text**`, not as a heading. A
+  whole line drawn through a slanted matrix can read as a `###`
+  heading, and then carries no italic mark. A written .pdf uses the
+  built-in Helvetica faces, so the original fonts are not kept.
+
 ### Fixes after v0.46.12 (v0.46.13, 2026-12-19)
 
 - Done: cleanup (A1-A4): an HTML comment line in a written .pdf or

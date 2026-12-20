@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.47.0 - 2026-12-20
 
 - Reading a .pdf now marks bold and italic text as Markdown
   `**bold**`, `*italic*` and `***both***`, as reading a .docx does.
