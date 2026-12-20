@@ -6174,4 +6174,205 @@ mod tests {
         }
         assert!(stops >= 2, "the stop fired {stops} times");
     }
+
+    /// Unstyled Markdown documents the writer must render byte for byte as
+    /// f60ab93 did: headings, lists, code, a long paragraph that wraps, a
+    /// word longer than a line, a wrapping list item, a tab, characters
+    /// outside WinAnsi, an empty document and a multi-page one.
+    fn fmt_unstyled_docs() -> Vec<(&'static str, String)> {
+        let long = "The harbour office keeps a ledger of every crossing, and the clerk on the early shift copies the night watch totals into it before the first ferry leaves the quay at six.";
+        let mut multi = String::from("# Long Document\n\n");
+        for i in 1..=120 {
+            if i % 15 == 1 {
+                multi += &format!("## Section {i}\n\n");
+            }
+            multi += &format!("Paragraph {i} of the long document about the harbour.\n\n");
+        }
+        vec![
+            ("handbook", PDF_F1_MD.to_string()),
+            ("wrap", format!("{long}\n\n{}\n\n- {long}\n1. {long}\n\nTab\there and \u{3b1}\u{3b2} and \u{201c}quotes\u{201d}.\n", "x".repeat(200))),
+            ("empty", String::new()),
+            ("multi", multi),
+        ]
+    }
+
+    /// The sha256 of each fmt_unstyled_docs() document as f60ab93 wrote it
+    /// (printed by this test on the writer as f60ab93 left it; "handbook"
+    /// equals pdf-format-p0's cost-temur-handbook.pdf, written at c7c08c6).
+    const FMT_UNSTYLED_SHA256: [(&str, &str); 4] = [
+        ("handbook", "27a5204277ce124759a8d7deef568aa1f7fa37a222f9f551a9d95971bb40dbd1"),
+        ("wrap", "46b5f2e49f25d3884f131f82dbec2b897a1c912c06bd9cd64100fa111608af81"),
+        ("empty", "42fbf43d815e192bba49bed830655134f21ac4e04732309e8a1a87733568ecf6"),
+        ("multi", "dcd4dbef6aa4bfeccb072780c24382065549b41ad4a209cff6cd63f626661aff"),
+    ];
+
+    /// Step 2: an unstyled Markdown document writes a PDF byte-identical to
+    /// f60ab93's (no F4/F5 in its fonts, one Tf per line, the same wrap).
+    /// No control: equal by design on both.
+    #[test]
+    fn pdf_format_unstyled_markdown_writes_byte_identical() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let mut got = Vec::new();
+        for (name, md) in fmt_unstyled_docs() {
+            let p = dir.path().join(format!("{name}.pdf"));
+            write_markdown_as_pdf(&p, &md).unwrap();
+            let d = sha2::Sha256::digest(std::fs::read(&p).unwrap());
+            got.push((name, d.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+        }
+        println!("FMT_UNSTYLED_SHA256 {got:?}");
+        for ((n, h), (wn, wh)) in got.iter().zip(FMT_UNSTYLED_SHA256.iter()) {
+            assert_eq!((n, h.as_str()), (wn, *wh));
+        }
+    }
+
+    /// pdf-format-p0's two temur source documents (T1, T2), with bold,
+    /// italic and both, mid-line, whole-line and in list items.
+    const FMT_T1_MD: &str = "# headone headtwo\n\nplain01 plain02 **bold01** plain03 *ital01* plain04 ***both01*** plain05\n\n**bold02 bold03 bold04**\n\n*ital02 ital03 ital04*\n\n***both02 both03 both04***\n\nplain06 plain07 plain08 plain09 plain10 plain11 plain12 plain13 plain14 plain15 plain16\n";
+    const FMT_T2_MD: &str = "## headthree\n\n- plain01 **bold01** plain02\n- *ital01* plain03\n\n### headfour headfive\n\nplain04 plain05 plain06 plain07 plain08 plain09 plain10 plain11 plain12 plain13\n";
+
+    /// Step 2: a temur-written PDF keeps its bold, italic and bold-italic
+    /// runs (F2, F4 and F5 inside a line), and reads them back with the
+    /// same marks; headings read as headings with no marks.
+    /// Control: fails on f60ab93, whose writer drops every mark.
+    #[test]
+    fn pdf_format_writer_keeps_runs_and_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("t1.pdf");
+        write_markdown_as_pdf(&p1, FMT_T1_MD).unwrap();
+        assert_eq!(
+            marked_view(&read_pdf(&p1)),
+            [
+                "# headone headtwo",
+                "plain01 plain02 **bold01** plain03 *ital01* plain04 ***both01*** plain05",
+                "**bold02 bold03 bold04**",
+                "*ital02 ital03 ital04*",
+                "***both02 both03 both04***",
+                "plain06 plain07 plain08 plain09 plain10 plain11 plain12 plain13 plain14 plain15 plain16",
+            ]
+        );
+        let p2 = dir.path().join("t2.pdf");
+        write_markdown_as_pdf(&p2, FMT_T2_MD).unwrap();
+        assert_eq!(
+            marked_view(&read_pdf(&p2)),
+            [
+                "## headthree",
+                "- plain01 **bold01** plain02",
+                "- *ital01* plain03",
+                "### headfour headfive",
+                "plain04 plain05 plain06 plain07 plain08 plain09 plain10 plain11 plain12 plain13",
+            ]
+        );
+        let doc = lopdf::Document::load(&p1).unwrap();
+        let fonts: Vec<String> = doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter_map(|d| d.get(b"BaseFont").ok().and_then(|b| b.as_name().ok()).map(|n| String::from_utf8_lossy(n).into_owned()))
+            .collect();
+        for f in ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"] {
+            assert!(fonts.iter().any(|x| x == f), "{f}: {fonts:?}");
+        }
+    }
+
+    /// Step 2 MARK-LEAK: no literal '*' in a written PDF's text layer when
+    /// the source's marks are well formed, for T1, T2 and a styled
+    /// document long enough to wrap. Control: passes on f60ab93 too (its
+    /// writer drops the marks); pinned so the new writer never prints one.
+    #[test]
+    fn pdf_format_writer_prints_no_marks() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "plain01 plain02 **bold01 bold02 bold03** plain03 *ital01 ital02* plain04 ***both01 both02*** plain05 plain06 plain07 plain08 **bold04** plain09 plain10 plain11 *ital03* plain12 plain13\n";
+        for (n, md) in [("t1", FMT_T1_MD), ("t2", FMT_T2_MD), ("long", long)] {
+            let p = dir.path().join(format!("{n}.pdf"));
+            write_markdown_as_pdf(&p, md).unwrap();
+            let raw = pdf_text_before_marks(&p, u64::MAX).0;
+            assert!(!raw.contains('*'), "{n}: {raw}");
+        }
+    }
+
+    /// Step 2: run-aware wrapping keeps the character budget. A styled
+    /// paragraph breaks at the same places as its plain text, each run
+    /// keeps its style across the break, and a bold run that wraps reads
+    /// back bold on both lines. Control: fails on f60ab93 (no marks).
+    #[test]
+    fn pdf_format_styled_paragraph_wraps_as_plain_text_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let words: Vec<String> = (1..=30).map(|i| format!("word{i:02}")).collect();
+        let plain = words.join(" ");
+        let styled = format!("{} **{}** {}", words[..10].join(" "), words[10..16].join(" "), words[16..].join(" "));
+        let pp = dir.path().join("plain.pdf");
+        let ps = dir.path().join("styled.pdf");
+        write_markdown_as_pdf(&pp, &plain).unwrap();
+        write_markdown_as_pdf(&ps, &styled).unwrap();
+        let a = marked_view(&read_pdf(&pp));
+        let b = marked_view(&read_pdf(&ps));
+        assert_eq!(a.len(), 3, "{a:?}");
+        assert_eq!(b.iter().map(|l| without_marks(l)).collect::<Vec<_>>(), a);
+        assert!(b[0].ends_with("**word11 word12 word13**"), "{b:?}");
+        assert!(b[1].starts_with("**word14 word15 word16**"), "{b:?}");
+    }
+
+    /// Step 2 round trip: read -> write -> read keeps every bold, italic
+    /// and bold-italic run on P1-P5 (pdf-format-p0's shapes, built here)
+    /// and on the temur-written T1 and T2. Control: fails on f60ab93.
+    #[test]
+    fn pdf_format_round_trip_keeps_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut srcs: Vec<std::path::PathBuf> = Vec::new();
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        b.base14("F3", "Times-Italic");
+        b.base14("F4", "Courier-BoldOblique");
+        let c = b.standard("F1", "F2", "F3", "F4");
+        srcs.push(b.save(dir.path(), "p1.pdf", &[c]));
+        let mut b = FmtPdf::new();
+        b.truetype("F1", "ABCDEF+ArialMT", 32, 0.0, 80, Some(400));
+        b.truetype("F2", "ABCDEF+Arial-BoldMT", 32 | FMT_FLAG_FORCE_BOLD, 0.0, 136, Some(700));
+        b.truetype("F3", "ABCDEF+Arial-ItalicMT", 32 | FMT_FLAG_ITALIC, -12.0, 80, Some(400));
+        b.truetype("F4", "ABCDEF+Arial-BoldItalicMT", 32 | FMT_FLAG_ITALIC | FMT_FLAG_FORCE_BOLD, -12.0, 136, Some(700));
+        let c = b.standard("F1", "F2", "F3", "F4");
+        srcs.push(b.save(dir.path(), "p2a.pdf", &[c]));
+        let mut b = FmtPdf::new();
+        b.truetype("F1", "BCDEEE+Calibri", 32, 0.0, 80, None);
+        b.truetype("F2", "BCDEFF+Calibri-Bold", 32, 0.0, 80, None);
+        b.truetype("F3", "BCDEGG+Calibri-Italic", 32, -11.0, 80, None);
+        b.truetype("F4", "BCDEHH+Calibri-BoldItalic", 32, -11.0, 80, None);
+        let c = b.standard("F1", "F2", "F3", "F4");
+        srcs.push(b.save(dir.path(), "p2b.pdf", &[c]));
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        let c = "BT 1 0 0 1 72 720 Tm /F1 11 Tf (plain01 plain02 ) Tj 2 Tr (bold01) Tj 0 Tr ( plain03 plain04) Tj ET\n\
+                 BT 1 0 0 1 72 700 Tm /F1 11 Tf 2 Tr (bold02 bold03 bold04) Tj 0 Tr ET\n\
+                 BT 1 0 0 1 72 680 Tm /F1 11 Tf (plain11 plain12 plain13 plain14 plain15 plain16 plain17 plain18) Tj ET\n";
+        srcs.push(b.save(dir.path(), "p3.pdf", &[c.to_string()]));
+        let mut b = FmtPdf::new();
+        b.truetype("F1", "ABCDEF+Garamond", 32, 0.0, 80, Some(400));
+        b.truetype("F2", "ABCDEF+Garamond-Bold", 32, 0.0, 80, Some(400));
+        let c = [b.line(720, &[("F1", "plain01 plain02 plain03 plain04")]), b.line(700, &[("F2", "plain05 plain06 plain07")]), b.line(680, &[("F1", "plain08 plain09 plain10 plain11 plain12")])].concat();
+        srcs.push(b.save(dir.path(), "p4.pdf", &[c]));
+        let mut b = FmtPdf::new();
+        b.base14("F1", "Helvetica");
+        b.base14("F2", "Helvetica-Bold");
+        let c = "BT 1 0 0 1 72 720 Tm /F1 11 Tf (plain01 plain02 ) Tj ET BT 1 0 0.21 1 140 720 Tm /F1 11 Tf (ital01) Tj ET BT 1 0 0 1 180 720 Tm /F1 11 Tf (plain03) Tj ET\n\
+                 BT 1 0 0.21 1 72 700 Tm /F1 11 Tf (ital02 ital03 ital04) Tj ET\n\
+                 BT 1 0 0 1 72 660 Tm /F2 11 Tf (bold01 bold02) Tj ET\n\
+                 BT 1 0 0 1 72 640 Tm /F1 11 Tf (plain04 plain05 plain06 plain07 plain08 plain09) Tj ET\n";
+        srcs.push(b.save(dir.path(), "p5.pdf", &[c.to_string()]));
+        for (n, md) in [("t1", FMT_T1_MD), ("t2", FMT_T2_MD)] {
+            let p = dir.path().join(format!("{n}.pdf"));
+            write_markdown_as_pdf(&p, md).unwrap();
+            srcs.push(p);
+        }
+        for src in &srcs {
+            let first = read_pdf(src);
+            assert!(first.contains('*'), "{}: {first}", src.display());
+            let again = src.with_extension("again.pdf");
+            write_markdown_as_pdf(&again, &first).unwrap();
+            let second = read_pdf(&again);
+            assert_eq!(marked_view(&second), marked_view(&first), "{}", src.display());
+            assert!(!pdf_text_before_marks(&again, u64::MAX).0.contains('*'), "{}", src.display());
+        }
+    }
 }
