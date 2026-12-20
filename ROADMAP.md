@@ -1670,15 +1670,16 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   sent requests to :8080. test-flakes-p1 (2026-12-20) measured them
   with a listener there that never answers, one that answers plain
   HTTP, and a llama.cpp-shaped one: all three pass in every case, and
-  against the answering servers they sent 14 requests between them
-  (GET /v1/models and tools-drop probe POSTs).
+  between them they sent 14 requests to the llama.cpp-shaped server
+  (GET /v1/models and tools-drop probe POSTs) and 13 to the plain-HTTP
+  one (GET /v1/models, GET /props and probe POSTs).
   `model_save_persists_across_restart` now names
   `http://127.0.0.1:0/v1` and no longer reaches :8080 (it took about
   18 s with the silent listener). `existing_config_startup_is_unchanged`
   and `absent_max_tokens_parameter_starts_exactly_as_before` stay on
   the default on purpose, because the old config shape is what they
-  test: about 8 s each with the silent listener, and one GET and two
-  probe POSTs each to a server that answers.
+  test: about 8 s each with the silent listener, and 3 requests each
+  to a server that answers.
 
 ### Queued from the v0.46.1 eval (2026-12-10)
 

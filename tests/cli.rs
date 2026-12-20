@@ -164,8 +164,9 @@ fn existing_config_startup_is_unchanged() {
     // The config deliberately names no base_url: it is the old shape, so
     // startup uses the default 127.0.0.1:8080 and reaches whatever listens
     // there. Measured (test-flakes-p1): about 8 s with a silent listener
-    // on :8080, and against a server that answers, a GET /v1/models and
-    // two tools-drop probe POSTs; it passes either way.
+    // on :8080, and 3 requests to a server that answers: GET /v1/models,
+    // then two tools-drop probe POSTs (llama.cpp-shaped stub) or GET
+    // /props and one probe POST (plain-HTTP stub); it passes either way.
     let sb = sandbox();
     sb.write_config(
         r#"{"provider":"openai-compat","openai_compat":{"model":"qwen3-1.7b"}}"#,
@@ -1154,8 +1155,9 @@ fn absent_max_tokens_parameter_starts_exactly_as_before() {
     // So the config deliberately names no base_url either: startup uses
     // the default 127.0.0.1:8080 and reaches whatever listens there.
     // Measured (test-flakes-p1): about 8 s with a silent listener on
-    // :8080, and against a server that answers, a GET /v1/models and two
-    // tools-drop probe POSTs; it passes either way.
+    // :8080, and 3 requests to a server that answers: GET /v1/models,
+    // then two tools-drop probe POSTs (llama.cpp-shaped stub) or GET
+    // /props and one probe POST (plain-HTTP stub); it passes either way.
     let sb = sandbox();
     sb.write_config(
         r#"{"profiles":{"p":{"provider":"openai-compat","model":"m"}},"profile":"p"}"#,
