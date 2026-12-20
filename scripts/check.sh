@@ -55,7 +55,7 @@ HOST_ISOLATION="XDG_CONFIG_HOME=$HOST_XDG/config XDG_STATE_HOME=$HOST_XDG/state"
 # v057 (G2): "no test binary" means none from THIS build: the binary is
 # the one cargo reports for the suite, not the newest file in deps/, where
 # a suite cargo no longer builds leaves an old one behind.
-CONTAINER_SUITES="sse_parser provider openai_compat request_golden tools agent live_conformance live_conformance_openai weak_model session_store skills tui sigint cli approval x_byte_identity xls"
+CONTAINER_SUITES="sse_parser provider openai_compat request_golden tools agent live_conformance live_conformance_openai weak_model session_store skills tui sigint cli approval x_byte_identity xls full_profile_bytes"
 
 echo "== container suite list matches tests/*.rs =="
 printf '%s\n' $CONTAINER_SUITES | sort > "$HOST_XDG/suites.listed"
