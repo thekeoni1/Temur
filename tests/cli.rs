@@ -161,6 +161,11 @@ fn no_config_with_app_secret_file_is_unchanged() {
 
 #[test]
 fn existing_config_startup_is_unchanged() {
+    // The config deliberately names no base_url: it is the old shape, so
+    // startup uses the default 127.0.0.1:8080 and reaches whatever listens
+    // there. Measured (test-flakes-p1): about 8 s with a silent listener
+    // on :8080, and against a server that answers, a GET /v1/models and
+    // two tools-drop probe POSTs; it passes either way.
     let sb = sandbox();
     sb.write_config(
         r#"{"provider":"openai-compat","openai_compat":{"model":"qwen3-1.7b"}}"#,
@@ -846,13 +851,18 @@ fn init_add_flag_rules() {
 
 #[test]
 fn model_save_persists_across_restart() {
-    // Live keyless run: provider construction is lazy, no turn runs, so
-    // nothing touches the network. First run switches and saves; the
-    // second proves the file now selects the saved model at startup.
+    // Live keyless run, no turn. Startup still asks the server for its
+    // model listing and sends the tools-drop probe, so the config names
+    // a base_url nothing can answer (see `windowed_config`): those
+    // connects are refused at once and nothing reaches a server. Without
+    // it they went to the default 127.0.0.1:8080, and the test took about
+    // 18 s with a silent listener there (test-flakes-p1). First run
+    // switches and saves; the second proves the file now selects the
+    // saved model at startup.
     let sb = sandbox();
-    sb.write_config(
-        r#"{"provider":"openai-compat","openai_compat":{"model":"first-model"}}"#,
-    );
+    sb.write_config(&format!(
+        r#"{{"provider":"openai-compat","openai_compat":{{"base_url":"{UNANSWERED_BASE_URL}","model":"first-model"}}}}"#
+    ));
     let (code, stdout, stderr) = run(sb.cmd(), "/model second-model --save\n");
     assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
     assert!(stdout.contains("switched model to second-model"), "{stdout}");
@@ -1140,6 +1150,12 @@ fn max_tokens_parameter_on_an_anthropic_profile_is_a_startup_error() {
 fn absent_max_tokens_parameter_starts_exactly_as_before() {
     // The default is byte-identical behavior: a config written before the
     // field existed must not change in any way.
+    //
+    // So the config deliberately names no base_url either: startup uses
+    // the default 127.0.0.1:8080 and reaches whatever listens there.
+    // Measured (test-flakes-p1): about 8 s with a silent listener on
+    // :8080, and against a server that answers, a GET /v1/models and two
+    // tools-drop probe POSTs; it passes either way.
     let sb = sandbox();
     sb.write_config(
         r#"{"profiles":{"p":{"provider":"openai-compat","model":"m"}},"profile":"p"}"#,

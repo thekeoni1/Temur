@@ -1667,12 +1667,18 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   supports 262144" to the notice. `windowed_config` now names
   `http://127.0.0.1:0/v1`; nothing can listen on port 0, so the four
   tests that use it no longer reach :8080. Three other cli tests still
-  send requests to :8080 when a server answers there:
-  `absent_max_tokens_parameter_starts_exactly_as_before`,
-  `existing_config_startup_is_unchanged` and
-  `model_save_persists_across_restart`. They pass against a stub that
-  answers chat requests with HTTP 500; against a real server they are
-  not measured.
+  sent requests to :8080. test-flakes-p1 (2026-12-20) measured them
+  with a listener there that never answers, one that answers plain
+  HTTP, and a llama.cpp-shaped one: all three pass in every case, and
+  against the answering servers they sent 14 requests between them
+  (GET /v1/models and tools-drop probe POSTs).
+  `model_save_persists_across_restart` now names
+  `http://127.0.0.1:0/v1` and no longer reaches :8080 (it took about
+  18 s with the silent listener). `existing_config_startup_is_unchanged`
+  and `absent_max_tokens_parameter_starts_exactly_as_before` stay on
+  the default on purpose, because the old config shape is what they
+  test: about 8 s each with the silent listener, and one GET and two
+  probe POSTs each to a server that answers.
 
 ### Queued from the v0.46.1 eval (2026-12-10)
 
