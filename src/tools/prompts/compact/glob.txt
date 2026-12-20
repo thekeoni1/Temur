@@ -1,0 +1,2 @@
+Finds files by name pattern, e.g. "**/*.js" or "src/**/*.ts".
+Returns the matching paths, most recently modified first.

@@ -2933,12 +2933,16 @@ mod tests {
         // The compact template, because a 10000 window auto-selects it.
         assert!(sent.starts_with("You are temur, an agent in a terminal."), "{sent}");
         assert_eq!(v["max_tokens"], 1, "one generated token, like its siblings");
-        let expected = crate::tools::Registry::standard_with_skills(vec![]).definitions();
+        // fold-head-p1: a 10000 window is compact, so the compact set rides.
+        let expected = crate::tools::Registry::standard_with_skills(vec![])
+            .with_profile(crate::tools::PromptProfile::Compact)
+            .definitions();
         assert_eq!(
             v["tools"].as_array().expect("a tools array").len(),
             expected.len(),
-            "the whole registry rides the floor probe"
+            "the whole compact set rides the floor probe"
         );
+        assert!(v["tools"].as_array().unwrap().iter().all(|t| t["function"]["name"] != "todowrite"));
     }
 
     // ------------------------------------------- T69 1e: tool-call probe

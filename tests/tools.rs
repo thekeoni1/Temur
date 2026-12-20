@@ -27,25 +27,37 @@ fn default_definitions_byte_equal_explicit_full_profile() {
     }
 }
 
+/// fold-head-p1 (operator ruling on fold-levers-p0 R1): the compact profile
+/// trims descriptions AND drops todowrite and todoread. This replaced
+/// T54's compact_profile_swaps_descriptions_only on purpose; it still pins
+/// the order of the tools that remain, identical schemas, a size cap for
+/// every compact text served, and the exact compact tool set.
 #[test]
-fn compact_profile_swaps_descriptions_only() {
+fn compact_profile_drops_the_todo_pair_and_trims_descriptions() {
     let full = Registry::standard().definitions();
     let compact = Registry::standard()
         .with_profile(PromptProfile::Compact)
         .definitions();
-    // Tool set and ORDER untouched; schemas identical.
+    // The exact sets, in registration order.
+    let names = |d: &[temur::provider::ToolDef]| d.iter().map(|d| d.name.clone()).collect::<Vec<_>>();
     assert_eq!(
-        full.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
-        compact.iter().map(|d| d.name.as_str()).collect::<Vec<_>>()
+        names(&full),
+        ["read", "write", "edit", "bash", "glob", "grep", "spreadsheet", "todowrite", "todoread"]
     );
-    for (f, c) in full.iter().zip(compact.iter()) {
+    assert_eq!(names(&compact), ["read", "write", "edit", "bash", "glob", "grep", "spreadsheet"]);
+    assert_eq!(temur::tools::COMPACT_PROFILE_DROPS, &["todowrite", "todoread"]);
+    // The tools that remain keep their full-profile order and schemas.
+    let kept: Vec<_> = full.iter().filter(|f| compact.iter().any(|c| c.name == f.name)).collect();
+    assert_eq!(kept.len(), compact.len());
+    for (f, c) in kept.iter().zip(compact.iter()) {
+        assert_eq!(f.name, c.name, "order");
         assert_eq!(f.input_schema, c.input_schema, "schema differs for {}", f.name);
     }
     let get = |defs: &[temur::provider::ToolDef], name: &str| {
         defs.iter().find(|d| d.name == name).unwrap().description.clone()
     };
     // Hand-trimmed prompts differ and honor their size caps.
-    for (name, cap) in [("bash", 1000), ("todowrite", 700), ("edit", 700)] {
+    for (name, cap) in [("bash", 1000), ("edit", 700), ("read", 600), ("glob", 200), ("grep", 300)] {
         let c = get(&compact, name);
         assert_ne!(c, get(&full, name), "{name} compact prompt must differ");
         assert!(
@@ -55,13 +67,41 @@ fn compact_profile_swaps_descriptions_only() {
         );
     }
     // Tools without an override serve the full text unchanged.
-    for name in ["read", "write", "glob", "grep", "todoread"] {
+    for name in ["write", "spreadsheet"] {
         assert_eq!(get(&compact, name), get(&full, name), "{name} must be unchanged");
     }
     // The point of the profile: total tool text within the small-context
     // budget (~24.4KB full today).
     let total: usize = compact.iter().map(|d| d.description.len()).sum();
-    assert!(total <= 8 * 1024, "compact tool text is {total} bytes, budget 8KB");
+    assert!(total <= 5 * 1024, "compact tool text is {total} bytes, budget 5KB");
+}
+
+/// fold-head-p1: a dropped tool is unknown under compact. A call to it gets
+/// the registry's ordinary unknown-tool error and runs nothing; the same
+/// registry switched back to full runs it again.
+#[test]
+fn a_dropped_tool_called_under_compact_is_an_unknown_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = Registry::standard().with_profile(PromptProfile::Compact);
+    let mut ctx = ctx_in(dir.path());
+    let todos = json!({"todos": [{"id": "1", "content": "x", "status": "pending"}]});
+    for (name, input) in [("todowrite", todos.clone()), ("todoread", json!({}))] {
+        assert!(!reg.offers(name), "{name}");
+        match reg.execute(name, input, &mut ctx) {
+            Err(temur::tools::ToolError::InvalidInput(m)) => {
+                assert_eq!(m, format!("unknown tool: {name}"))
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(!reg.acknowledges(name), "{name} acknowledges nothing when not offered");
+        assert!(!reg.writes_file(name), "{name}");
+    }
+    assert!(ctx.todos.is_empty(), "nothing ran");
+    reg.set_profile(PromptProfile::Full);
+    assert!(reg.offers("todowrite") && reg.offers("todoread"));
+    reg.execute("todowrite", todos, &mut ctx).expect("full runs it");
+    assert_eq!(ctx.todos.len(), 1);
+    assert!(reg.acknowledges("todowrite"));
 }
 
 /// T9: the in-place mutator serves byte-identical definitions to the
@@ -6476,8 +6516,12 @@ fn no_skill_installed_means_no_skill_tool() {
                 .with_profile(profile)
                 .definitions();
             assert!(!defs.iter().any(|d| d.name == "skill"), "{dirs:?}");
-            let standard: Vec<String> =
-                Registry::standard().definitions().into_iter().map(|d| d.name).collect();
+            let standard: Vec<String> = Registry::standard()
+                .with_profile(profile)
+                .definitions()
+                .into_iter()
+                .map(|d| d.name)
+                .collect();
             let got: Vec<String> = defs.into_iter().map(|d| d.name).collect();
             assert_eq!(got, standard, "exactly the standard set, in order");
         }
@@ -6493,8 +6537,12 @@ fn one_skill_installed_means_the_skill_tool_rides_last() {
         let defs = session_registry(skills.path()).with_profile(profile).definitions();
         assert_eq!(defs.last().map(|d| d.name.as_str()), Some("skill"));
         assert_eq!(defs.iter().filter(|d| d.name == "skill").count(), 1);
-        let standard: Vec<String> =
-            Registry::standard().definitions().into_iter().map(|d| d.name).collect();
+        let standard: Vec<String> = Registry::standard()
+            .with_profile(profile)
+            .definitions()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
         let head: Vec<String> = defs[..defs.len() - 1].iter().map(|d| d.name.clone()).collect();
         assert_eq!(head, standard, "the standard set first, unchanged");
     }

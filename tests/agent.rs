@@ -10006,3 +10006,177 @@ fn turn_end_save_is_attempted_when_the_final_write_failed() {
         "the turn-end save was attempted and wrote the final state"
     );
 }
+
+// ------------------------------------- fold-head-p1: the compact todo drop
+
+fn request_tool_names(r: &ChatRequest) -> Vec<String> {
+    r.tools.iter().map(|t| t.name.clone()).collect()
+}
+
+/// fold-head-p1: under the compact profile a request carries no todowrite or
+/// todoread, and a model that calls todowrite anyway gets the registry's
+/// ordinary unknown-tool error as an is_error result; the turn goes on.
+#[test]
+fn compact_session_answers_a_todowrite_call_as_an_unknown_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_with(
+        dir.path(),
+        vec![
+            msg(
+                vec![tool_use(
+                    "t1",
+                    "todowrite",
+                    serde_json::json!({"todos": [{"content": "x", "status": "pending"}]}),
+                )],
+                StopReason::ToolUse,
+            ),
+            msg(vec![text("done")], StopReason::EndTurn),
+        ],
+    );
+    session.set_prompt("test system".into(), temur::tools::PromptProfile::Compact);
+    collect_events(&mut session, "plan it");
+    let reqs = requests.borrow();
+    assert_eq!(reqs.len(), 2);
+    for r in reqs.iter() {
+        assert_eq!(
+            request_tool_names(r),
+            ["read", "write", "edit", "bash", "glob", "grep", "spreadsheet"]
+        );
+    }
+    let result = session
+        .history()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            ContentBlock::ToolResult { content, is_error, .. } => Some((content.clone(), *is_error)),
+            _ => None,
+        })
+        .expect("a tool result");
+    assert_eq!(
+        result,
+        (
+            "The tool was called with invalid arguments: unknown tool: todowrite. Please rewrite the input so it satisfies the expected schema.".to_string(),
+            true
+        )
+    );
+    assert!(session.snapshot().todos.is_empty(), "nothing ran");
+}
+
+/// fold-head-p1: a session saved with todos and resumed under compact keeps
+/// them (they are saved again unchanged), offers no todo tool, and a switch
+/// to full offers both again with the same todos readable.
+#[test]
+fn resumed_todos_survive_a_compact_session_and_return_under_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let requests = Rc::new(RefCell::new(vec![]));
+    let provider = MockProvider {
+        responses: RefCell::new(vec![
+            msg(vec![text("a")], StopReason::EndTurn),
+            msg(vec![tool_use("r1", "todoread", serde_json::json!({}))], StopReason::ToolUse),
+            msg(vec![text("b")], StopReason::EndTurn),
+        ]),
+        requests: requests.clone(),
+    };
+    let cfg = SessionConfig {
+        model: "m".into(),
+        max_tokens: 4096,
+        system: Some("s".into()),
+        thinking: false,
+        cwd: dir.path().to_path_buf(),
+        max_iterations: 50,
+        temperature: None,
+        top_p: None,
+        context_window: Some(8192),
+        max_tokens_source: None,
+        prose_tool_calls: true,
+        cost_rates: None,
+        cost_advisory_step_usd: temur::config::DEFAULT_COST_ADVISORY_STEP_USD,
+        auto_compact: false,
+        unattended: false,
+        unattended_nudge: true,
+    };
+    let todo = temur::tools::TodoItem {
+        id: Some("1".into()),
+        content: "saved item".into(),
+        status: "pending".into(),
+    };
+    let seed = temur::session_store::SessionSeed {
+        history: vec![],
+        session_usage: Usage::default(),
+        todos: vec![todo],
+        last_context_used: None,
+        errors: Vec::new(),
+    };
+    let reg = Registry::standard().with_profile(temur::tools::PromptProfile::Compact);
+    let mut session = Session::resume(Box::new(provider), reg, cfg, seed);
+    collect_events(&mut session, "go on");
+    assert!(!request_tool_names(&requests.borrow()[0]).iter().any(|n| n.starts_with("todo")));
+    assert_eq!(session.snapshot().todos.len(), 1, "kept and saved again");
+    assert_eq!(session.snapshot().todos[0].content, "saved item");
+    session.set_prompt("s".into(), temur::tools::PromptProfile::Full);
+    collect_events(&mut session, "show the list");
+    let reqs = requests.borrow();
+    assert!(request_tool_names(&reqs[1]).contains(&"todoread".to_string()));
+    let shown = session
+        .history()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            ContentBlock::ToolResult { content, is_error: false, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .expect("todoread ran under full");
+    assert!(shown.contains("saved item"), "{shown}");
+}
+
+/// fold-head-p1: a profile switch moves the offered set on the very next
+/// request, in both directions (a /model switch across 20480 calls
+/// Session::set_prompt with the new profile).
+#[test]
+fn a_profile_switch_moves_the_todo_pair_on_the_next_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, requests) = session_with(
+        dir.path(),
+        vec![
+            msg(vec![text("1")], StopReason::EndTurn),
+            msg(vec![text("2")], StopReason::EndTurn),
+            msg(vec![text("3")], StopReason::EndTurn),
+        ],
+    );
+    collect_events(&mut session, "full");
+    session.set_prompt("test system".into(), temur::tools::PromptProfile::Compact);
+    collect_events(&mut session, "compact");
+    session.set_prompt("test system".into(), temur::tools::PromptProfile::Full);
+    collect_events(&mut session, "full again");
+    let counts: Vec<usize> = requests.borrow().iter().map(|r| r.tools.len()).collect();
+    assert_eq!(counts, [9, 7, 9]);
+}
+
+/// fold-head-p1: a /model switch onto a profile whose window resolved to
+/// compact (below 20480) withdraws todowrite and todoread from the next
+/// request, and the switch back restores them. CmdHarness's profile "b" is
+/// set to the resolved compact profile, as config resolution gives a window
+/// under 20480 (pinned in src/config.rs's auto_prompt_profile tests).
+#[test]
+fn model_switch_across_20480_moves_the_todo_pair_both_ways() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut session, _) = session_with(dir.path(), vec![]);
+    let mut h = CmdHarness::new();
+    h.profiles.get_mut("b").unwrap().prompt_profile = PromptProfile::Compact;
+    let requests = Rc::new(RefCell::new(vec![]));
+    for (cmd, n, has_todo) in [("/model b", 7, false), ("/model a", 9, true)] {
+        let r = requests.clone();
+        let build = move |_: &ResolvedProfile| -> Result<Box<dyn Provider>, temur::error::Error> {
+            Ok(Box::new(MockProvider {
+                responses: RefCell::new(vec![msg(vec![text("ok")], StopReason::EndTurn)]),
+                requests: r.clone(),
+            }))
+        };
+        commands::run(commands::parse(cmd), &mut h.ctx(&mut session, &build));
+        collect_events(&mut session, "turn");
+        let names = request_tool_names(requests.borrow().last().unwrap());
+        assert_eq!(names.len(), n, "{cmd}: {names:?}");
+        assert_eq!(names.iter().any(|x| x == "todowrite"), has_todo, "{cmd}");
+        assert_eq!(names.iter().any(|x| x == "todoread"), has_todo, "{cmd}");
+    }
+}

@@ -570,11 +570,42 @@ fn the_compact_profile_serves_the_compact_edit_prompt() {
     );
 }
 
+/// fold-head-p1: the compact profile no longer offers todowrite, so its
+/// compact text is never served; the full profile still serves the full
+/// text. (prompts/compact/todowrite.txt stays as the tool's trait text.)
 #[test]
-fn the_compact_profile_serves_the_compact_todowrite_prompt() {
+fn the_compact_profile_does_not_offer_todowrite() {
+    use temur::tools::{PromptProfile, Registry};
+    let compact = Registry::standard().with_profile(PromptProfile::Compact).definitions();
+    assert!(!compact.iter().any(|d| d.name == "todowrite" || d.name == "todoread"));
+    let full = Registry::standard().definitions();
+    let d = full.iter().find(|d| d.name == "todowrite").expect("full offers it");
+    assert_eq!(d.description, include_str!("../src/tools/prompts/todowrite.txt"));
+}
+
+#[test]
+fn the_compact_profile_serves_the_compact_read_prompt() {
     assert_compact_prompt(
-        "todowrite",
-        include_str!("../src/tools/prompts/todowrite.txt"),
-        include_str!("../src/tools/prompts/compact/todowrite.txt"),
+        "read",
+        include_str!("../src/tools/prompts/read.txt"),
+        include_str!("../src/tools/prompts/compact/read.txt"),
+    );
+}
+
+#[test]
+fn the_compact_profile_serves_the_compact_glob_prompt() {
+    assert_compact_prompt(
+        "glob",
+        include_str!("../src/tools/prompts/glob.txt"),
+        include_str!("../src/tools/prompts/compact/glob.txt"),
+    );
+}
+
+#[test]
+fn the_compact_profile_serves_the_compact_grep_prompt() {
+    assert_compact_prompt(
+        "grep",
+        include_str!("../src/tools/prompts/grep.txt"),
+        include_str!("../src/tools/prompts/compact/grep.txt"),
     );
 }

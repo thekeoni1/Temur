@@ -1,0 +1,3 @@
+Searches file contents with a regular expression, e.g. "log.*Error".
+Narrow the files with include, e.g. "*.js", "*.{ts,tsx}" or a comma list
+"*.ts,*.tsx". Returns the matching file paths and line numbers.

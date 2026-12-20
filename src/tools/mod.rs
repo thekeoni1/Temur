@@ -38,6 +38,14 @@ pub mod office_a1 {
 pub use skill::SkillTool;
 pub use todo::TodoItem;
 
+/// fold-head-p1 (operator ruling on fold-levers-p0 R1, 2026-12-20): the
+/// tools the compact profile does not offer. Below a 20480 window the
+/// profile is compact by default, and these two cost about 570 prompt
+/// tokens of an 8192 window while 6 of 95 measured runs called todowrite
+/// and none called todoread. This reverses T54's "the compact profile
+/// trims descriptions, it does not drop tools" for these two only.
+pub const COMPACT_PROFILE_DROPS: &[&str] = &["todowrite", "todoread"];
+
 /// Central output cap applied by the registry (chars), mirroring OpenCode's
 /// centralized truncation. This is the ceiling; with a configured
 /// context_window the cap scales down (T19), see [`Registry::set_context_window`].
@@ -1078,17 +1086,23 @@ impl Registry {
         };
     }
 
-    /// Builder: select which description set `definitions()` serves. Tool
-    /// set and ORDER are untouched — only the description text varies.
+    /// Builder: select the prompt profile. The full profile serves every
+    /// registered tool with its full description. The compact profile
+    /// serves the compact descriptions and, since fold-head-p1, does not
+    /// offer the tools in [`COMPACT_PROFILE_DROPS`]: they are left out of
+    /// `definitions()` and `execute` answers them as unknown. ORDER of the
+    /// tools that remain, and every schema, are untouched.
     pub fn with_profile(mut self, profile: PromptProfile) -> Self {
         self.profile = profile;
         self
     }
 
     /// In-place profile switch (T9 `/model` across profiles with different
-    /// prompt profiles). Same contract as [`Registry::with_profile`]: only
-    /// the description text served by `definitions()` changes — tool set,
-    /// order, and schemas are untouched.
+    /// prompt profiles). Same contract as [`Registry::with_profile`]. The
+    /// dropped tools stay in the registry's list and are only not OFFERED
+    /// under compact, so a switch back to full serves them again with no
+    /// rebuild, and a switch to compact withdraws them from the next
+    /// request on.
     pub fn set_profile(&mut self, profile: PromptProfile) {
         self.profile = profile;
     }
@@ -1121,11 +1135,27 @@ impl Registry {
         }
     }
 
+    /// Does the active profile offer this tool? Every registered tool,
+    /// except [`COMPACT_PROFILE_DROPS`] under the compact profile.
+    pub fn offers(&self, name: &str) -> bool {
+        !(self.profile == PromptProfile::Compact && COMPACT_PROFILE_DROPS.contains(&name))
+    }
+
+    /// The offered tool of this name, if any. Every lookup by name goes
+    /// through here, so a dropped tool is unknown everywhere at once.
+    fn offered(&self, name: &str) -> Option<&dyn Tool> {
+        self.tools
+            .iter()
+            .find(|t| t.name() == name && self.offers(name))
+            .map(|t| t.as_ref())
+    }
+
     /// Tool definitions in deterministic (registration) order — stable order
-    /// keeps the prompt cache prefix stable.
+    /// keeps the prompt cache prefix stable. Only offered tools.
     pub fn definitions(&self) -> Vec<ToolDef> {
         self.tools
             .iter()
+            .filter(|t| self.offers(t.name()))
             .map(|t| ToolDef {
                 name: t.name().to_string(),
                 description: match self.profile {
@@ -1148,9 +1178,7 @@ impl Registry {
     /// summing a file) without parsing the command. An unregistered name
     /// writes nothing, having run nothing.
     pub fn writes_file(&self, name: &str) -> bool {
-        self.tools
-            .iter()
-            .find(|t| t.name() == name)
+        self.offered(name)
             .is_some_and(|t| t.approval_site() == ApprovalSite::Registry)
     }
 
@@ -1167,13 +1195,13 @@ impl Registry {
     /// site to hang on, and its result is an acknowledgement too, so it is
     /// named. bash (`ApprovalSite::Tool`) is deliberately NOT excluded: its
     /// output is exactly the information the F11 evasion re-fetches.
+    /// A tool the profile does not offer acknowledges nothing (fold-head-p1):
+    /// a todowrite call under compact is an unknown-tool error, and repeats
+    /// of that error must count like any other repeat.
     pub fn acknowledges(&self, name: &str) -> bool {
-        name == "todowrite"
-            || self
-                .tools
-                .iter()
-                .find(|t| t.name() == name)
-                .is_some_and(|t| t.approval_site() == ApprovalSite::Registry)
+        self.offered(name).is_some_and(|t| {
+            t.name() == "todowrite" || t.approval_site() == ApprovalSite::Registry
+        })
     }
 
     /// Execute by name with central key redaction and output truncation.
@@ -1186,15 +1214,13 @@ impl Registry {
         ctx: &mut ToolCtx,
     ) -> Result<ToolOutput, ToolError> {
         let tool = self
-            .tools
-            .iter()
-            .find(|t| t.name() == name)
+            .offered(name)
             .ok_or_else(|| ToolError::InvalidInput(format!("unknown tool: {name}")))?;
         // T46: the mutation question, for the tools the REGISTRY asks about
         // (write, edit). bash asks for itself, composing this question with
         // its T21 sandbox question so one command never draws two prompts.
         if tool.approval_site() == ApprovalSite::Registry {
-            if let Some(denied) = approve_or_deny(tool.as_ref(), &input, ctx) {
+            if let Some(denied) = approve_or_deny(tool, &input, ctx) {
                 return Err(denied);
             }
         }
