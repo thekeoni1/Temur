@@ -2591,17 +2591,36 @@ fn tools_probe_server_delayed(
     with_tools: u64,
     delay_ms: u64,
 ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let (base, posts, _) = tools_probe_server_timed(bare, with_tools, delay_ms);
+    (base, posts)
+}
+
+/// When each POST arrived, in the order of the posts list beside it.
+type Arrivals = std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>;
+
+/// [`tools_probe_server_delayed`] that also records when each POST was
+/// read in full, before any delay: entry `i` is the arrival of post `i`.
+/// The times are the server's, so a test can time the requests without
+/// counting the process start-up its own clock would include.
+fn tools_probe_server_timed(
+    bare: u64,
+    with_tools: u64,
+    delay_ms: u64,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>, Arrivals) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}/v1", listener.local_addr().unwrap().port());
     let sse = std::fs::read_to_string(fixture("openai/text_simple.sse")).unwrap();
     let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let arrivals: Arrivals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = std::sync::Arc::clone(&posts);
+    let times = std::sync::Arc::clone(&arrivals);
     std::thread::spawn(move || {
         // One thread per connection: a probe request held back by
         // `delay_ms` must not keep the chat request from being accepted.
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
-            let (sse, seen) = (sse.clone(), std::sync::Arc::clone(&seen));
+            let (sse, seen, times) =
+                (sse.clone(), std::sync::Arc::clone(&seen), std::sync::Arc::clone(&times));
             std::thread::spawn(move || {
             use std::io::Read;
             let mut req = Vec::new();
@@ -2629,7 +2648,12 @@ fn tools_probe_server_delayed(
             }
             let text = String::from_utf8_lossy(&req).into_owned();
             let (ctype, body) = if text.starts_with("POST") {
-                seen.lock().unwrap().push(text.clone());
+                {
+                    // One lock for both lists, so entry i of each is one POST.
+                    let mut seen = seen.lock().unwrap();
+                    times.lock().unwrap().push(std::time::Instant::now());
+                    seen.push(text.clone());
+                }
                 if text.contains("\"stream\":true") {
                     ("text/event-stream", sse.clone())
                 } else {
@@ -2648,7 +2672,7 @@ fn tools_probe_server_delayed(
             });
         }
     });
-    (base, posts)
+    (base, posts, arrivals)
 }
 
 fn keyless_local_config(base: &str) -> String {
@@ -2993,9 +3017,15 @@ fn a_slow_probe_is_collected_before_a_resume_command_compacts() {
 /// server finally answers. Each probe answer takes 3 s here, so the bare
 /// one lands at 3 s and the one with the tools would land at 6 s. With a
 /// bound per request in place of one deadline it would land, and warn.
+///
+/// The chat request is timed by the server, from the bare probe's arrival
+/// to its own, so the process start-up before the probe is not counted
+/// (test-flakes-p1: CI 50661909382 attempt 1 measured 11.77 s around the
+/// whole run, on a runner whose in-process lib suite ran 3 to 5 times
+/// slower than usual in the same job).
 #[test]
 fn a_probe_past_its_deadline_is_dropped_and_the_turn_goes_on() {
-    let (base, posts) = tools_probe_server_delayed(10, 10, 3000);
+    let (base, posts, arrivals) = tools_probe_server_timed(10, 10, 3000);
     let sb = sandbox();
     sb.write_config(&keyless_local_config(&base));
     let mut c = sb.cmd();
@@ -3006,11 +3036,17 @@ fn a_probe_past_its_deadline_is_dropped_and_the_turn_goes_on() {
     assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
     assert!(!stderr.contains("tool definitions"), "{stderr}");
     assert!(stdout.contains("Hello"), "the turn ran: {stdout}");
-    // 5 s of deadline, a quarter second of hand-over, the turn itself.
-    assert!(elapsed >= std::time::Duration::from_millis(4900), "{elapsed:?}");
-    assert!(elapsed < std::time::Duration::from_millis(5900), "{elapsed:?}");
+    // A hang guard only; the timing that matters is the server's, below.
+    assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
     let posts = posts.lock().unwrap();
     assert_eq!(posts.len(), 3, "bare probe, probe with tools, chat: {}", posts.len());
+    // 5 s of deadline from just before the bare probe left, up to a
+    // quarter second of hand-over. A bound per request would send the
+    // chat request at 6 s, when the probe with the tools answers.
+    let arrivals = arrivals.lock().unwrap();
+    let chat_after = arrivals[2].duration_since(arrivals[0]);
+    assert!(chat_after >= std::time::Duration::from_millis(4900), "{chat_after:?}");
+    assert!(chat_after < std::time::Duration::from_millis(5900), "{chat_after:?}");
     assert!(!posts[0].contains("\"stream\":true") && !posts[0].contains("\"tools\""));
     assert!(!posts[1].contains("\"stream\":true") && posts[1].contains("\"tools\""));
     assert!(posts[2].contains("\"stream\":true"), "{}", posts[2]);
