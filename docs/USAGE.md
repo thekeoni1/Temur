@@ -1696,7 +1696,7 @@ cannot read one.
 
 | extension | what comes back |
 |---|---|
-| `.pdf` | the text layer, page by page, a line set larger than the body text starting with Markdown `#`, `##` or `###` |
+| `.pdf` | the text layer, page by page, a line set larger than the body text starting with Markdown `#`, `##` or `###`; on other lines, bold and italic runs as Markdown `**bold**`, `*italic*` and `***both***`, and a line whose marks would not parse back to the same spans comes back plain |
 | `.xlsx` `.xlsm` `.xls` `.ods` | one block per sheet, `== Sheet: <name> ==` then rows as CSV lines |
 | `.docx` | paragraphs as lines, a heading paragraph starting with Markdown `#` marks, one per level up to six (Title and Heading 1 get one), a paragraph in a Word list starting with `- ` or `N. ` and indented under its parent item, with a blank line around each run of list items, tables as tab-separated rows; in a body paragraph or list item, bold and italic runs as Markdown `**bold**`, `*italic*` and `***both***`, and a paragraph whose formatting cannot be written as Markdown that parses back to the same spans comes back plain |
 
@@ -1712,6 +1712,24 @@ never marked. The rule goes by size only, so a bold heading set at the
 body size is not marked, and a large line that is not a heading, a
 subtitle on a cover page or a big number, is marked. A PDF temur wrote
 reads back with its headings at the levels they were written with.
+
+A PDF has no bold or italic setting either, only the font each run is
+drawn in, so a `.pdf` read goes by the font. A run is bold when the
+font's name says bold, black, heavy, semibold or demi, when its
+descriptor sets the ForceBold flag, or when the text is drawn filled
+and stroked (render mode 2, a fake bold). It is italic when the name
+says italic or oblique, when the descriptor sets the Italic flag or a
+non-zero italic angle, or when the text is drawn slanted by the page
+itself. That last signal has been seen only in test files built for
+it, not yet in a PDF from a real program. The marks are the ones a
+`.docx` read prints, and a heading line gets none: it reads `# Title`,
+never `# **Title**`. A bold line at the body size is not a heading; it
+reads `**Results**`. A font named bold but drawn at a regular weight
+reads bold, and a weight the name does not spell out (Medium, a number)
+reads plain. A whole line drawn slanted by the page, not in an italic
+font, can read as a `###` heading, because the slant makes it measure
+larger than the body. Marks never add a line, so `offset` and `limit`
+page a PDF as before.
 
 Spreadsheet cells come back as their CACHED VALUES: a cell holding
 `=SUM(B2:B8)` reads as `47`, what a person looking at the sheet sees.
@@ -1742,8 +1760,11 @@ Courier New; a `.pdf` is Helvetica with Courier for code, US Letter,
 one inch margins, and its text is WinAnsi (Latin-1 plus the Windows
 extras such as curly quotes and dashes). A character outside WinAnsi
 is written as `?` and the tool's result says how many were replaced,
-so the model can tell you; bold and italic are flattened to plain in
-a PDF.
+so the model can tell you. In a `.pdf`, bold, italic and bold-italic
+runs in paragraphs and list items are written in Helvetica-Bold,
+Helvetica-Oblique and Helvetica-BoldOblique, and a `.pdf` read gives
+them back with their marks; headings are bold as a whole, and inline
+code takes the face of the text around it.
 
 A write never changes an existing document that temur did not write
 itself. The rule covers the six extensions `read` extracts. When

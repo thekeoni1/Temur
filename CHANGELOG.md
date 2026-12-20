@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- Reading a .pdf now marks bold and italic text as Markdown
+  `**bold**`, `*italic*` and `***both***`, as reading a .docx does.
+  Headings keep their `#` marks and get no bold marks.
+- Writing a .pdf now keeps bold and italic, so a .pdf that is read,
+  changed and written back keeps its bold and italic text. Before, the
+  written copy was plain.
+
 ## v0.46.13 - 2026-12-19
 
 - A PDF printed from Microsoft Edge in some fonts, such as Calibri,
