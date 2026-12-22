@@ -597,9 +597,8 @@ fn floor_estimate(system: &str, defs: &[crate::provider::ToolDef]) -> u64 {
 /// between T53 and 2026-09-08 is one tool definition, and it is the same
 /// number twice because the compact profile then trimmed DESCRIPTIONS and
 /// did not drop tools. TO BE RE-MEASURED (fold-head-p1): since then the
-/// compact profile drops todowrite and todoread and trims read, glob and
-/// grep, so the compact 3,267 below predates it; the full 7,501 is
-/// unchanged (the full profile's bytes are pinned by
+/// compact profile drops todowrite and todoread, so the compact 3,267
+/// below predates it; the full 7,501 is unchanged (its bytes are pinned by
 /// tests/full_profile_bytes.rs). Against the current full figure this estimator reads
 /// 7,687 with the same binary and cwd, i.e. 2.5% HIGH, not low: the
 /// estimate and the count weigh the same bytes but chars/4 is not

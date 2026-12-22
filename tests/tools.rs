@@ -28,7 +28,8 @@ fn default_definitions_byte_equal_explicit_full_profile() {
 }
 
 /// fold-head-p1 (operator ruling on fold-levers-p0 R1): the compact profile
-/// trims descriptions AND drops todowrite and todoread. This replaced
+/// trims descriptions AND drops todowrite and todoread (Part C, h2: read,
+/// glob and grep serve their full text again). This replaced
 /// T54's compact_profile_swaps_descriptions_only on purpose; it still pins
 /// the order of the tools that remain, identical schemas, a size cap for
 /// every compact text served, and the exact compact tool set.
@@ -57,7 +58,7 @@ fn compact_profile_drops_the_todo_pair_and_trims_descriptions() {
         defs.iter().find(|d| d.name == name).unwrap().description.clone()
     };
     // Hand-trimmed prompts differ and honor their size caps.
-    for (name, cap) in [("bash", 1000), ("edit", 700), ("read", 600), ("glob", 200), ("grep", 300)] {
+    for (name, cap) in [("bash", 1000), ("edit", 700)] {
         let c = get(&compact, name);
         assert_ne!(c, get(&full, name), "{name} compact prompt must differ");
         assert!(
@@ -67,13 +68,50 @@ fn compact_profile_drops_the_todo_pair_and_trims_descriptions() {
         );
     }
     // Tools without an override serve the full text unchanged.
-    for name in ["write", "spreadsheet"] {
+    for name in ["read", "write", "glob", "grep", "spreadsheet"] {
         assert_eq!(get(&compact, name), get(&full, name), "{name} must be unchanged");
     }
     // The point of the profile: total tool text within the small-context
     // budget (~24.4KB full today).
     let total: usize = compact.iter().map(|d| d.description.len()).sum();
-    assert!(total <= 5 * 1024, "compact tool text is {total} bytes, budget 5KB");
+    assert!(total <= 6 * 1024, "compact tool text is {total} bytes, budget 6KB");
+}
+
+/// fold-head-p1 Part C (h2): the compact read, glob and grep definitions are
+/// byte for byte what 37adaa2 served, as the registry gives them and on the
+/// openai-compat wire. The references were recorded by running this test in
+/// an export of 37adaa2 with COMPACT_BYTES_REGEN=1, not derived from this
+/// tree.
+#[test]
+fn compact_read_glob_grep_are_byte_identical_to_37adaa2() {
+    let defs: Vec<_> = Registry::standard()
+        .with_profile(PromptProfile::Compact)
+        .definitions()
+        .into_iter()
+        .filter(|d| ["read", "glob", "grep"].contains(&d.name.as_str()))
+        .collect();
+    assert_eq!(defs.len(), 3);
+    let plain: Vec<_> = defs
+        .iter()
+        .map(|d| json!({"name": d.name, "description": d.description, "input_schema": d.input_schema}))
+        .collect();
+    let dir = format!("{}/tests/fixtures/compact_profile", env!("CARGO_MANIFEST_DIR"));
+    for (file, actual) in [
+        ("read_glob_grep.defs.json", serde_json::to_string_pretty(&plain).unwrap() + "\n"),
+        (
+            "read_glob_grep.wire.json",
+            temur::provider::tools_drop_probe_body("m", Some(&defs), None) + "\n",
+        ),
+    ] {
+        let path = format!("{dir}/{file}");
+        if std::env::var_os("COMPACT_BYTES_REGEN").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, &actual).unwrap();
+            continue;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert!(expected == actual, "{file}: compact read/glob/grep bytes differ from 37adaa2");
+    }
 }
 
 /// fold-head-p1: a dropped tool is unknown under compact. A call to it gets

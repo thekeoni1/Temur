@@ -77,9 +77,6 @@ impl Tool for GrepTool {
     fn description(&self) -> &'static str {
         include_str!("prompts/grep.txt")
     }
-    fn description_compact(&self) -> &'static str {
-        include_str!("prompts/compact/grep.txt")
-    }
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",

@@ -81,9 +81,6 @@ impl Tool for GlobTool {
     fn description(&self) -> &'static str {
         include_str!("prompts/glob.txt")
     }
-    fn description_compact(&self) -> &'static str {
-        include_str!("prompts/compact/glob.txt")
-    }
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",

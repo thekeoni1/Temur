@@ -585,29 +585,20 @@ fn the_compact_profile_does_not_offer_todowrite() {
     assert_eq!(d.description, include_str!("../src/tools/prompts/todowrite.txt"));
 }
 
+/// fold-head-p1 Part C (h2): read, glob and grep have no compact text; both
+/// profiles serve the full one.
 #[test]
-fn the_compact_profile_serves_the_compact_read_prompt() {
-    assert_compact_prompt(
-        "read",
-        include_str!("../src/tools/prompts/read.txt"),
-        include_str!("../src/tools/prompts/compact/read.txt"),
-    );
-}
-
-#[test]
-fn the_compact_profile_serves_the_compact_glob_prompt() {
-    assert_compact_prompt(
-        "glob",
-        include_str!("../src/tools/prompts/glob.txt"),
-        include_str!("../src/tools/prompts/compact/glob.txt"),
-    );
-}
-
-#[test]
-fn the_compact_profile_serves_the_compact_grep_prompt() {
-    assert_compact_prompt(
-        "grep",
-        include_str!("../src/tools/prompts/grep.txt"),
-        include_str!("../src/tools/prompts/compact/grep.txt"),
-    );
+fn the_compact_profile_serves_the_full_read_glob_and_grep_prompts() {
+    use temur::tools::{PromptProfile, Registry};
+    for profile in [PromptProfile::Full, PromptProfile::Compact] {
+        let defs = Registry::standard().with_profile(profile).definitions();
+        for (name, text) in [
+            ("read", include_str!("../src/tools/prompts/read.txt")),
+            ("glob", include_str!("../src/tools/prompts/glob.txt")),
+            ("grep", include_str!("../src/tools/prompts/grep.txt")),
+        ] {
+            let d = defs.iter().find(|d| d.name == name).expect(name);
+            assert_eq!(d.description, text, "{name}");
+        }
+    }
 }
