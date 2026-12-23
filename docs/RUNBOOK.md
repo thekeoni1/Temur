@@ -22292,3 +22292,169 @@ HEAD` was logged at the start of every gate, build and eval run.
   run yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.48.0 ship record
+
+2026-12-23 (tag; cut 2026-12-22). **Fewer folds on the compact profile,
+shipped at tag `v0.48.0`.** A MINOR release, because the tools the
+compact profile offers have changed: it no longer offers `todowrite` and
+`todoread`. The range is `37adaa2..5e7ef07`, 9 commits:
+
+- the change: `5ad52e8`, `d1b8c0a`
+- tests and the container suite list: `056b2cc`, `81d129f`, `63ed2d3`
+- docs: `271cd0d`, `4232133`
+- doctor's reference figures (text only): `405323e`
+- the bump: `5e7ef07`
+
+Main was fast-forwarded to them and they were pushed together with the
+tag. The branch was not pushed. 22 files changed, 1,239 insertions and
+92 deletions; under `src/` and `tests/`, 13 files, 1,159 insertions and
+54 deletions.
+
+- **Product code change:** the compact profile leaves out the todo pair.
+  `read`, `glob` and `grep` keep their full descriptions there: `5ad52e8`
+  shortened them and `d1b8c0a` put them back. A model that calls a todo
+  tool under the compact profile gets the ordinary unknown-tool error.
+  The full profile's tool definitions are unchanged.
+- **Doctor:** the prompt-floor reference figures it prints, and the
+  comments beside them, are re-measured (below).
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **CHANGELOG:** two bullets, the todo pair and doctor's figures.
+
+### The change's measurement
+
+A fresh 160-run A/B on one 4B local model at an 8192 window compared the
+compact profile with and without the todo pair, and the change passed the
+rule fixed before the run.
+
+### The prompt floor
+
+Measured by doctor on a CPU llama.cpp server (`server-b10438`) at a
+12288 window, with no skills installed: 7,264 tokens for the full
+profile and 2,650 for the compact one. The todo pair accounts for 562
+tokens. The earlier figures, 7,501 and 3,267, dated from v0.39.0. The
+v0.39.0 asset gives both of them again on this server, and v0.47.0
+already measured 7,264 on the full profile. The full prefill took 294 s,
+just inside doctor's 300 s bound.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 3052 s. Outside the nine:
+resume-feedback (D22), memo-docx and summary-pdf passed; pdf-section
+(T62, task 13) failed: `TIMEOUT@1200s`, as in v0.47.0's run. It was not
+rerun; it is not a gate. T59 find-needle printed `glob=none none`
+(informational).
+
+- **Todo tools:** no transcript of tasks 1 to 13 calls `todowrite` or
+  `todoread`, or shows an unknown-tool error.
+- Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's
+  own server in a `--network none` pod
+  (`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+  `--reasoning off --cache-ram 0`), on CPU. The eval ran on a copy of
+  the staged asset, same sha256 (`d7232899...`).
+- **Servers:** no llama-server process, no temur-llama container and
+  nothing on :8080 before or after the eval.
+
+### Sizes
+
+| asset | bytes | MB | v0.47.0 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,856,172 | 8.86 | 8,855,724 | +448 | 1,143,828 under |
+| x86_64 | 10,474,024 | 10.47 | 10,473,704 | +320 | 474,024 over |
+| aarch64 | 8,513,696 | 8.51 | 8,513,056 | +640 | 1,486,304 under |
+| armv7 | 8,195,416 | 8.20 | 8,196,184 | -768 | 1,804,584 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 143,828 bytes under the 9,000,000 check.
+
+### Gates
+
+- **release.sh at `5e7ef07`:** in a pty, exited 0. It printed "OK: 18
+  suites" (17 before; `full_profile_bytes` is new), with 57 test-result
+  lines summing to 3,798 passed and 0 failed. No compiler warnings; the
+  only warning lines are podman's expected linux/386 platform line (44).
+  4/4 artifacts were gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Nothing on :8080** before, during or after the gate.
+- **Memory:** lowest samples 12,645 MiB (size build), 12,699 MiB (gate)
+  and 12,018 MiB (eval). The 512 MiB floor never fired.
+- **The tag is the gated commit:** no commit was added between the gate
+  and the tag.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256 `45df75d6...`),
+  so the shipped binaries are the gated and evaluated ones.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.48.0` points at `5e7ef07`, tag object
+  `7dc90200d6ee222f4875668af6ac3c9b8566e9a6`. The message is
+  `temur v0.48.0 - the compact profile leaves more room for the task`.
+- **Push:** `git push origin main v0.48.0` moved main
+  `37adaa2..5e7ef07` and added the tag. The remote carries 79 tags.
+- **CI:** run 51376066511 on `5e7ef07` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.48.0`, release id
+  494858825.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.48.0 section body (506 bytes); the
+    body GitHub returns is byte-identical to the file sent.
+- **Dates:** the CHANGELOG and ROADMAP are dated 2026-12-22, the day of
+  the gate. The tag was made on 2026-12-23 (local) and the release
+  published 2026-12-23T16:10:09Z. Planning accepted the earlier date.
+- **Installer:** the README one-liner's script, run into a fresh HOME,
+  downloaded the x86_64 asset, printed "checksum verified.", and the
+  installed `temur --version` read `temur 0.48.0`.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `d7232899903fd9126e28546035c02eb6c04f7f240d95f04b660cc5700c7ce629` |
+| x86_64-unknown-linux-musl | `31e4c37e8d9ac1172ac052c6bbabbbf822a0afc4e075e4791032293aef3906d9` |
+| aarch64-unknown-linux-musl | `8db247f4319a0a09d7a2f62d6948b7928566b0209ccc96f191bbe66db97bf56d` |
+| armv7-unknown-linux-musleabihf | `8211a8d4f3f10a9374a1f98709105ce8c890b50cc96a4ef82cb33e9ae8003a1f` |
+| SHA256SUMS (428 bytes) | `45df75d62cea6ee82662eb3d5a341deabf3c2484f9fb4089df68c9ecaee958ef` |
+
+### STOP rulings
+
+- **Step 1:** the full floor measured 7,264, not the 7,501 the kickoff
+  required. Planning made 7,264 and 2,650 the new reference figures and
+  allowed one text-only commit in `src/doctor.rs` and `src/config.rs`.
+- **STOP 2:** planning verified the report from primaries, accepted the
+  date and the tag message, and queued one wording fix (below). The
+  operator typed their word for the tag, push and release in the
+  planning session.
+- **Step 5:** the publish script stopped on the draft release (see
+  Corrections). Planning checked the draft and ruled to resume.
+
+### Corrections
+
+- **Planning, kickoff:** the wrong assumption was that the published
+  7,501 was still current at v0.47.0. The skill tool has been offered
+  only when a skill is installed since v0.46.2, which lowered it.
+- **Implementation, step 5:** a digest check added to the publish script
+  read digests from `gh release view`. The wrong assumption: that gh
+  2.46.0 exposes them there; it returns null. All five draft assets were
+  downloaded and were byte-identical to the staged files.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run, 9/9, and it does not exercise the
+  unknown-tool path; `tests/agent.rs` does. Task 13 failed by timeout.
+- **Other models and windows:** the A/B used one 4B local model at an
+  8192 window.
+- **docs/OFFLINE.md:** "20480 is the smallest round window where the full
+  floor stays under that WARN line" now holds by doctor's estimate only.
+  At 18432 the full floor is 39.4% by count, under the 40% line, and
+  40.4% by the estimate. The wording fix is queued.
+- **Assets:** no dogfood or soak of the published v0.48.0 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
