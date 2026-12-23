@@ -335,11 +335,12 @@ temur's own full-profile floor, so a 16384 window (what `temur init`
 writes from a 16k llama.cpp server) got `full` from the rule and a
 `doctor` WARN against it in the same run. 20480 is the smallest round
 window where the full floor stays under that WARN line by both the count
-and doctor's offline estimate: 35% counted, 36% estimated. At 18432 the
-count, 39.4%, is under the line, but the estimate, 40.4%, is not. Windows
-from 16384 to 20479 with no `prompt_profile` move to compact in v0.30.1,
-the better trade there anyway (compact leaves 13.7k tokens of a 16384
-window for the task where full leaves 9.1k).
+and doctor's offline estimate (re-measured 2026-12-22): 35% counted, 36%
+estimated. At 18432 the count, 39.4%, is under the line, but the
+estimate, 40.4%, is not. Windows from 16384 to 20479 with no
+`prompt_profile` move to compact in v0.30.1, the better trade there
+anyway (compact leaves 13.7k tokens of a 16384 window for the task where
+full leaves 9.1k).
 
 Named profiles can each carry their own `prompt_profile` (same three
 values; absent = the global setting above), and `"auto"` resolves

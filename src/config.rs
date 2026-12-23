@@ -42,7 +42,7 @@ pub const DEFAULT_COST_ADVISORY_STEP_USD: f64 = 5.0;
 /// model will ever see; at 16,384 it is 42%; at 20,480 it is 34%; at
 /// 32,768 it is 21%. Desktop experiments 3 and 4 found context exhaustion
 /// to be the dominant Terminal-Bench failure mode at those small windows.
-/// doctor's PROMPT_FLOOR_ESTIMATE_NOTE carries the current figures.
+/// doctor's PROMPT_FLOOR_ESTIMATE_NOTE carries the current counts.
 ///
 /// The threshold is DERIVED from `doctor`'s own warning line, not picked
 /// for roundness: it is the smallest power-of-2-ish window at which the

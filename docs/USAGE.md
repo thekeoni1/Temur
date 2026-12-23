@@ -1144,11 +1144,11 @@ value means is unchanged.
 put it below temur's own full-profile floor: a 16384 window got `full`
 from the rule and then a `doctor` WARN telling you to make it compact.
 20480 is the smallest round window where the full floor stays under
-that WARN line by both the count and doctor's offline estimate: 35%
-counted, 36% estimated. At 18432 the count, 39.4%, is under the line, but
-the estimate, 40.4%, is not. If your window is between 16384 and 20479
-and you have no `prompt_profile`, v0.30.1 moves you from the full
-descriptions to the compact ones.
+that WARN line by both the count and doctor's offline estimate
+(re-measured 2026-12-22): 35% counted, 36% estimated. At 18432 the count,
+39.4%, is under the line, but the estimate, 40.4%, is not. If your window
+is between 16384 and 20479 and you have no `prompt_profile`, v0.30.1
+moves you from the full descriptions to the compact ones.
 
 ### Today's date in the prompt
 
