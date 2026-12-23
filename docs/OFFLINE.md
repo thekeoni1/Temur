@@ -276,19 +276,19 @@ range.
 The stock tool descriptions are the OpenCode-ported prompts, sized for
 Claude-class context windows (~24 KB of tool text). On a small local
 window that is a tax before the conversation starts: measured against a
-live llama.cpp server, the full profile spends 7,501 prompt tokens
-before the task is read, 61% of a 12288-token window. The compact
-profile spent 3,267 before it stopped offering `todowrite` and
-`todoread`; its new figure is to be re-measured.
+live llama.cpp server, the full profile spends 7,264 prompt tokens
+before the task is read, 59% of a 12288-token window. The compact
+profile spends 2,650, 21% of it.
 
 ```json
 { "prompt_profile": "compact" }
 ```
 
 (top-level, next to `provider`) swaps in hand-trimmed descriptions for
-bash, edit, read, glob and grep, leaves out the todowrite and todoread
-tools, and uses a shorter default system prompt, bringing total tool
-text under 5 KB. The input schemas are identical in both profiles, and
+bash and edit (and for skill, when a skill is installed), leaves out
+the todowrite and todoread tools, and uses a shorter default system
+prompt, bringing total tool text under 6 KB. The other tools keep their
+full descriptions. The input schemas are identical in both profiles, and
 the tools both offer keep their order. An explicit `system_prompt` in
 config wins over either default.
 
@@ -334,11 +334,11 @@ The threshold moved in v0.30.1, from 16384 to 20480. 16384 sat below
 temur's own full-profile floor, so a 16384 window (what `temur init`
 writes from a 16k llama.cpp server) got `full` from the rule and a
 `doctor` WARN against it in the same run. 20480 is the smallest round
-window where the full floor stays under that WARN line: 36% of it
-measured, 37% estimated. Windows from 16384 to 20479 with no
+window where the full floor stays under that WARN line: 35% of it
+measured, 36% estimated. Windows from 16384 to 20479 with no
 `prompt_profile` move to compact in v0.30.1, the better trade there
-anyway (compact leaves 13.2k tokens of a 16384 window for the task where
-full leaves 9.0k).
+anyway (compact leaves 13.7k tokens of a 16384 window for the task where
+full leaves 9.1k).
 
 Named profiles can each carry their own `prompt_profile` (same three
 values; absent = the global setting above), and `"auto"` resolves

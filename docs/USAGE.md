@@ -1092,8 +1092,8 @@ are identical in both, and an explicit `system_prompt` in config wins
 over either default.
 
 The compact profile also offers fewer tools: it leaves out `todowrite`
-and `todoread`, which cost about 570 prompt tokens of an 8192 window and
-which small models seldom call. The other tools keep their order. This
+and `todoread`, which cost 562 prompt tokens and which small models
+seldom call. The other tools keep their order. This
 follows the profile, not the window: `"auto"` below 20480 and an
 explicit `"compact"` at any window both drop them; `"full"` never does.
 A model that calls one of them anyway gets the ordinary unknown-tool
@@ -1168,20 +1168,20 @@ date line unless you write one. The line costs 18 tokens in each profile.
 ### The prompt floor
 
 The floor is what a turn costs before the conversation starts. Measured
-live on 2026-10-27 (Qwen3-4B-Instruct-2507 Q4_K_M, `context_window`
-12288, cwd `/home/dev/temur-desktop`, one request per profile, the
-reported input-token count). Both figures came from llama.cpp
-`server-cuda-b10438` with `-ngl 99`, because a CPU server did not finish
-the full prefill inside doctor's 300-second bound; the token count does
-not depend on the device.
+live on 2026-12-22 (Qwen3-4B-Instruct-2507 Q4_K_M, `context_window`
+12288, cwd `/home/dev/temur-desktop`, no skills installed, one request
+per profile, the reported input-token count). Both figures came from
+llama.cpp `server-b10438` on a CPU, where the full prefill finished just
+inside doctor's 300-second bound; the token count does not depend on the
+device.
 
 | Prompt profile | Floor | Left of a 12288 window |
 | --- | --- | --- |
-| `full` | 7,501 tokens | ~4,787 |
-| `compact` | to be re-measured (3,267 before the compact profile dropped `todowrite` and `todoread`) | to be re-measured |
+| `full` | 7,264 tokens | ~5,024 |
+| `compact` | 2,650 tokens | ~9,638 |
 
 That is the reason auto-selection exists: on the full profile a 12288
-window is 61% spent before the model reads the task, and at a
+window is 59% spent before the model reads the task, and at a
 `context_window` of 4096 the floor exceeds the whole window.
 
 Your own number will differ. The floor moves with the length of your
@@ -1190,8 +1190,8 @@ system prompt, so `temur doctor` reports it for the ACTIVE selection
 rather than quoting the table above:
 
 ```
-PASS: prompt floor (estimate): ~2459 tokens; window 12288; 20% of the window
-NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-10-27, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,501 tokens for the full profile, 3,267 for the compact one.
+PASS: prompt floor (estimate): ~2365 tokens; window 12288; 19% of the window
+NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-22, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,264 tokens for the full profile, 2,650 for the compact one.
 NOTE: the prompt floor moves with the length of the cwd path and the number of installed skills, both of which ride in the system prompt
 ```
 
@@ -1223,7 +1223,7 @@ The verdict is on whichever number is in hand: PASS below 40% of the
 window, WARN at or above it, never a FAIL.
 
 ```
-WARN: prompt floor (estimate): ~7240 tokens; window 12288; 58% of the window is spent before the task starts; set prompt_profile to "compact" or raise context_window
+WARN: prompt floor (estimate): ~7441 tokens; window 12288; 60% of the window is spent before the task starts; set prompt_profile to "compact" or raise context_window
 ```
 
 If the active profile is already compact and the floor is still over

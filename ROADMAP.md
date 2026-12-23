@@ -1657,17 +1657,8 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
 - Queued: fewer folds, by trimming large tool results harder before a
   fold. fold-trim-p0 (2026-12-20) measured it: 10-15% of folds; its Rules
   B and C are HELD.
-- In progress (fold-head-p1, 2026-12-20, operator ruling on
-  fold-levers-p0 R1): fewer folds by a smaller head. The compact profile
-  drops todowrite and todoread and gets compact texts for read, glob and
-  grep (est -908 tokens of the 3,413-token head at 8192 from the built
-  source; fold-levers-p0 estimated -897 and simulated 36 of 121 folds
-  avoided). This reverses T54's "the compact profile trims
-  descriptions, it does not drop tools" for those two tools only. GPU
-  measurement against v0.47.0 pending (pass rule in the kickoff); the
-  prompt-floor reference figures are to be re-measured. The T19 cap's
-  chars/token assumption stays a deliberate non-change (fold-levers-p0
-  R2: not a fold lever at 8192).
+- Done in v0.48.0: fewer folds by a smaller prompt head (see Fewer folds
+  on the compact profile).
 - Queued: measure one slot with a shared cache (`--kv-unified`) against
   one slot without it.
 - Queued (planning to rule): whether scripts/weak_model_eval.sh
@@ -1743,6 +1734,21 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   plan: under v0.46.3 a retry of `write` or `spreadsheet` over an
   existing workbook no longer replaces anything.
   Done in v0.46.4 (see Fixes after v0.46.3).
+
+### Fewer folds on the compact profile (v0.48.0, 2026-12-22)
+
+- Done: the change: the compact profile no longer offers `todowrite` and
+  `todoread`, and keeps the full descriptions of `read`, `glob` and
+  `grep` (`5ad52e8`, `d1b8c0a`). This reverses T54's "the compact
+  profile trims descriptions, it does not drop tools" for those two
+  tools only. Tests: the full profile's definitions are pinned byte for
+  byte, in the container suites too, and a resumed todo list survives a
+  compact session (`056b2cc`, `81d129f`, `63ed2d3`). Docs, and doctor's
+  re-measured prompt-floor figures (`271cd0d`, `405323e`).
+- Known limit: measured on one 4B local model at an 8192 window. A model
+  that calls a todo tool under the compact profile gets an unknown-tool
+  error. Shorter descriptions for `read`, `glob` and `grep` were
+  measured too and not taken.
 
 ### PDF bold and italic (v0.47.0, 2026-12-20)
 

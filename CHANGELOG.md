@@ -2,14 +2,16 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.48.0 - 2026-12-22
 
 - The compact prompt profile (the default below a 20480 window) no
-  longer offers the todowrite and todoread tools, and sends shorter
-  descriptions for read, glob and grep. At a window of 8192 that leaves
-  about 900 more tokens for the task (an estimate; the measured figure
-  comes with the release). A model that calls a todo tool anyway gets
-  an unknown-tool error. The full profile is unchanged.
+  longer offers the todowrite and todoread tools. That leaves 562 more
+  tokens for the task: the compact prompt now measures 2,650 tokens
+  before the task starts. A model that calls a todo tool anyway gets an
+  unknown-tool error. The full profile is unchanged.
+- `temur doctor` quotes re-measured reference figures for the prompt:
+  7,264 tokens for the full profile and 2,650 for the compact one. The
+  old figures dated from v0.39.0.
 
 ## v0.47.0 - 2026-12-20
 
