@@ -40,10 +40,11 @@ pub use todo::TodoItem;
 
 /// fold-head-p1 (operator ruling on fold-levers-p0 R1, 2026-12-20): the
 /// tools the compact profile does not offer. Below a 20480 window the
-/// profile is compact by default, and these two cost about 570 prompt
-/// tokens of an 8192 window while 6 of 95 measured runs called todowrite
-/// and none called todoread. This reverses T54's "the compact profile
-/// trims descriptions, it does not drop tools" for these two only.
+/// profile is compact by default, and these two cost 562 prompt tokens
+/// (counted at the 2026-12-22 re-measure) of an 8192 window while 6 of 95
+/// measured runs called todowrite and none called todoread. This reverses
+/// T54's "the compact profile trims descriptions, it does not drop tools"
+/// for these two only.
 pub const COMPACT_PROFILE_DROPS: &[&str] = &["todowrite", "todoread"];
 
 /// Central output cap applied by the registry (chars), mirroring OpenCode's

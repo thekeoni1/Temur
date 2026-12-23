@@ -42,20 +42,24 @@ pub const DEFAULT_COST_ADVISORY_STEP_USD: f64 = 5.0;
 /// model will ever see; at 16,384 it is 42%; at 20,480 it is 34%; at
 /// 32,768 it is 21%. Desktop experiments 3 and 4 found context exhaustion
 /// to be the dominant Terminal-Bench failure mode at those small windows.
+/// doctor's PROMPT_FLOOR_ESTIMATE_NOTE carries the current figures.
 ///
 /// The threshold is DERIVED from `doctor`'s own warning line, not picked
 /// for roundness: it is the smallest power-of-2-ish window at which the
-/// FULL floor sits under `PROMPT_FLOOR_WARN_PERCENT` (40%) with margin,
-/// measured 34% and estimated 35% at 20480. v0.30.0 shipped 16384, where
-/// the two disagreed by construction (16384 * 40% = 6,554, below the 6,991
-/// the full profile actually costs): auto chose full and `doctor` then
-/// WARNed that the same selection should be compact, on the very window
-/// `temur init` writes from a 16k llama.cpp server. The tie is pinned by a
-/// test in `doctor`, so changing either constant, or the prompts, fails
-/// loudly instead of shipping the contradiction again. Compact is the
-/// better choice at 16384 anyway: it leaves 13.7k tokens for the task
-/// where full leaves 9.1k (re-measured 2026-12-22, after the compact
-/// profile dropped todowrite and todoread).
+/// FULL floor sits under `PROMPT_FLOOR_WARN_PERCENT` (40%) by both the
+/// count and the estimate: 34% and 35% at 20480 when this was derived
+/// (2026-08, 6,991 tokens), 35% and 36% at the 2026-12-22 re-measure
+/// (7,264 counted, 7,441 estimated). At 18432 the re-measure is 39.4%
+/// counted, under the line, and 40.4% estimated, over it. v0.30.0 shipped
+/// 16384, where the two disagreed by construction (16384 * 40% = 6,554,
+/// below the 6,991 the full profile actually costs): auto chose full and
+/// `doctor` then WARNed that the same selection should be compact, on the
+/// very window `temur init` writes from a 16k llama.cpp server. The tie is
+/// pinned by a test in `doctor`, so changing either constant, or the
+/// prompts, fails loudly instead of shipping the contradiction again.
+/// Compact is the better choice at 16384 anyway: it leaves 13.7k tokens for
+/// the task where full leaves 9.1k (re-measured 2026-12-22, after the
+/// compact profile dropped todowrite and todoread).
 ///
 /// It stays a threshold rather than a ratio because a threshold is
 /// something a user can read off their own config and predict.
