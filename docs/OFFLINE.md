@@ -888,12 +888,13 @@ a single small tool definition, not the session's list. It uses
 llama.cpp's `/apply-template`, which runs no completion and takes no
 server slot, so a one-slot server keeps the prompt it holds. Identical
 prompts print one warning before the first chat request
-([USAGE.md](USAGE.md) has the line). A server without that endpoint
-gets two short requests instead, the same pair as completions of one
-token, and identical counts print the warning. The session reports only
-the drop; doctor still sends the full list as completions. On 0.40.0,
-whose session probe sent the full list, the three models gave the same
-counts (10, 4 and 31), and the warning appeared in all 24 runs of each.
+([USAGE.md](USAGE.md) has the line). A server that answers 404 or 405
+there, or gives no rendered prompt, gets two short requests instead,
+the same pair as completions of one token, and identical counts print
+the warning. The session reports only the drop; doctor still sends the
+full list as completions. On 0.40.0, whose session probe sent the full
+list, the three models gave the same counts (10, 4 and 31), and the
+warning appeared in all 24 runs of each.
 
 Doctor's probe carries the real definitions because a synthetic one
 misled it: on 2026-08-17 a one-tool toy schema reported PASS against a

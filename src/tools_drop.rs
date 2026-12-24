@@ -14,8 +14,8 @@
 //! openai-compat endpoint, off the main thread, with one warning line
 //! when the tools are dropped and nothing otherwise. The session first
 //! asks the server to render the prompt with and without a tool, which
-//! runs no completion; only a server without that endpoint gets the two
-//! completions doctor sends (probe-slot-p1).
+//! runs no completion; only a server without that endpoint gets a pair of
+//! completions like doctor's, with the one tool (probe-slot-p1).
 
 use crate::config::ResolvedProfile;
 use crate::provider::{ProbeOutcome, RenderOutcome, ToolDef};
@@ -62,7 +62,7 @@ pub fn wanted(p: &ResolvedProfile) -> bool {
     p.provider == "openai-compat" && p.api_key_file.is_none()
 }
 
-/// The session probe's deadline: both requests, connects and body reads
+/// The session probe's deadline: all its requests, connects and body reads
 /// included, share this much time from the probe's start. A probe that
 /// has not finished by then is dropped and nothing is said. Doctor allows
 /// its own pair [`crate::provider::TOOLS_DROP_PROBE_TIMEOUT_SECS`] each;
@@ -87,9 +87,9 @@ pub const SESSION_PROBE_START_GRACE_MS: u64 = 2000;
 /// template renders a tools array at all, and the full list made that
 /// request about 3,200 prompt tokens, which a CPU-only llama.cpp server
 /// decodes in one uncancellable batch: the first chat request then waited
-/// behind it past the 60 s head bound (v0.40.0 to v0.41.0). The probe is
-/// sent with `max_tokens` 1 and only its usage is read, so this tool is
-/// never offered to a model that could call it.
+/// behind it past the 60 s head bound (v0.40.0 to v0.41.0). A render runs
+/// no model, and the fallback completion has `max_tokens` 1 and only its
+/// usage is read, so no model that could call this tool is offered it.
 pub const SESSION_PROBE_TOOL_NAME: &str = "echo_text";
 /// [`SESSION_PROBE_TOOL_NAME`]'s one-line description.
 pub const SESSION_PROBE_TOOL_DESCRIPTION: &str = "Return the given text unchanged.";
@@ -327,6 +327,8 @@ mod tests {
         Pair((u16, &'static str), (u16, &'static str)),
         /// Holds the connection open and never answers.
         Stalls,
+        /// Closes the connection without an answer.
+        Closes,
     }
 
     /// A server without `/apply-template` that counts connections and
@@ -388,6 +390,7 @@ mod tests {
                             held.push(stream);
                             continue;
                         }
+                        Apply::Closes => continue,
                     }
                 } else if has_tools && stall_tools {
                     held.push(stream);
@@ -536,6 +539,16 @@ mod tests {
             assert_eq!(w.take(None), None, "{status}");
             assert_eq!(hits.load(Ordering::SeqCst), 1, "{status}");
         }
+    }
+
+    /// A connection that fails on the render is silent, with no fallback,
+    /// though this server's completions would warn.
+    #[test]
+    fn a_render_whose_connection_fails_is_silent_with_no_fallback() {
+        let (base, hits) = server_with(Apply::Closes, 10, 10, false);
+        let mut w = Watch::start(&profile("openai-compat", &base, false));
+        assert_eq!(w.take(None), None);
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "no retry, no fallback");
     }
 
     /// A render that never answers ends at the deadline: nothing is said
