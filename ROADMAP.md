@@ -1659,7 +1659,7 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   B and C are HELD.
 - Done in v0.48.0: fewer folds by a smaller prompt head (see Fewer folds
   on the compact profile).
-- Done (2026-12-23): the session-start check for dropped tools asks
+- Done (v0.48.1, 2026-12-23): the session-start check for dropped tools asks
   llama.cpp's `/apply-template` to render the prompt, so a restart on a
   one-slot server keeps the prompt head. A server that
   answers that with an error, or with no rendered prompt, still gets the

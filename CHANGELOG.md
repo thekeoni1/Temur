@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.48.1 - 2026-12-23
 
 - Starting temur again on a llama.cpp server with one slot, the default
   of `scripts/serve.sh`, no longer makes the server read the whole prompt
