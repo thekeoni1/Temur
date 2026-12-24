@@ -1662,8 +1662,8 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
 - Done (v0.48.1, 2026-12-23): the session-start check for dropped tools asks
   llama.cpp's `/apply-template` to render the prompt, so a restart on a
   one-slot server keeps the prompt head. A server that
-  answers that with an error, or with no rendered prompt, still gets the
-  two short completions.
+  answers the request without the tool with an error, or with no rendered
+  prompt, still gets the two short completions.
 - Queued: measure one slot with a shared cache (`--kv-unified`) against
   one slot without it.
 - Queued (planning to rule): whether scripts/weak_model_eval.sh

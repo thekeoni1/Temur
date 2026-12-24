@@ -8,8 +8,9 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   of `scripts/serve.sh`, no longer makes the server read the whole prompt
   again. The check a session makes at its start, for a chat template that
   drops the tools, now asks the server to render the prompt instead of
-  running two short completions. A server that answers that with an error,
-  or with no rendered prompt, still gets the two completions.
+  running two short completions. A server that answers the request without
+  the tool with an error, or with no rendered prompt, still gets the two
+  completions.
 
 ## v0.48.0 - 2026-12-22
 
