@@ -22458,3 +22458,185 @@ i686 asset is 143,828 bytes under the 9,000,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.48.1 ship record
+
+2026-12-24 (tag; cut 2026-12-23). **Restarting temur keeps the prompt a
+one-slot llama.cpp server holds, shipped at tag `v0.48.1`.** A PATCH
+release: one check at session start works differently, and no tool, flag
+or prompt changes. The range is `e163556..039a0dd`, 6 commits:
+
+- the change, with its tests and docs: `b228cbb`, `5e75d51`, `f748a92`
+- release docs: `3a1692c`
+- the bump: `daf2452`
+- a wording fix in CHANGELOG and ROADMAP: `039a0dd`
+
+The tag also carries three commits already on main after v0.48.0: its
+ship record (`6f0cc96`) and the prompt-floor wording in the docs and
+source comments (`eaf0595`, `e163556`).
+
+Main was fast-forwarded to the six commits, and they were pushed together
+with the tag. The branch was not pushed. 12 files changed, 609 insertions and 141
+deletions; under `src/` and `tests/`, 4 files, 541 insertions and 102
+deletions.
+
+- **Product code change:** the session-start check for a chat template
+  that drops the tools asks llama.cpp's `/apply-template` to render the
+  prompt without and with one tool, and compares the two. Before, it ran
+  two short completions, which took the only slot of a one-slot server
+  and evicted the prompt it held.
+- **Fallback:** if the request without the tool gets an error status or
+  no rendered prompt, the check falls back to the two completions. If
+  only the request with the tool fails, or the connection fails, or the 5 s
+  deadline passes, the check stays silent.
+- **Prompts:** `src/prompt.rs` and `src/tools/` are unchanged in the
+  range, so the prompt floor was not measured again.
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **CHANGELOG:** one bullet.
+
+### The change's measurement
+
+`scripts/serve.sh` at its default of one slot, Qwen3.5-4B Q4_K_M on CPU,
+llama.cpp `server-b10438`, the staged i686 asset, the same first message
+in both runs:
+
+| run | wall | prompt tokens evaluated |
+| --- | --- | --- |
+| 1, cold | 90.4 s | 2,790 |
+| 2, restarted | 0.6 s | 4 |
+
+The rule was under 100 tokens on the restart. In an earlier measurement
+v0.48.0 evaluated 2,790 tokens on such a restart, taking 98 to 102 s. With a different first
+message, a development build evaluated 22 and 26 tokens.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 1634 s; the nine took 949 s (918 s in
+v0.48.0's run). Outside the nine: resume-feedback (D22), memo-docx and
+summary-pdf passed, and so did pdf-section (T62, task 13), in 216 s. It
+timed out at 1200 s in v0.48.0's run; one run does not show that this
+change is the reason. T59 find-needle printed `glob=none none`
+(informational).
+
+- Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's
+  own server in a `--network none` pod
+  (`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+  `--reasoning off --cache-ram 0`), on CPU, with 4 slots. The eval ran on
+  a copy of the staged asset, same sha256 (`a40fe194...`).
+- **Servers:** no llama-server process, no temur-llama container and
+  nothing on :8080 before or after the eval.
+
+### Sizes
+
+| asset | bytes | MB | v0.48.0 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,871,084 | 8.87 | 8,856,172 | +14,912 | 1,128,916 under |
+| x86_64 | 10,488,488 | 10.49 | 10,474,024 | +14,464 | 488,488 over |
+| aarch64 | 8,526,816 | 8.53 | 8,513,696 | +13,120 | 1,473,184 under |
+| armv7 | 8,209,496 | 8.21 | 8,195,416 | +14,080 | 1,790,504 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 128,916 bytes under the 9,000,000 check.
+
+### Gates
+
+- **release.sh at `daf2452`:** in a pty, exited 0. It printed "OK: 18
+  suites", with 57 test-result lines summing to 3,814 passed and 0
+  failed (3,798 in v0.48.0). No compiler warnings; the only warning lines
+  are podman's expected linux/386 platform line (44). 4/4 artifacts were
+  gated.
+- **release.sh again at `039a0dd`,** after the wording fix: exited 0 with
+  the same counts. Its `SHA256SUMS` is byte-identical to the first
+  gate's, so the eval and the restart measurement, made at `daf2452`,
+  were not repeated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6, both at `daf2452`.
+- **Nothing on :8080** in any sample taken during the gates.
+- **Memory:** lowest samples 12,480 MiB (size build), 12,676 MiB (gates)
+  and 12,155 MiB (eval). The 512 MiB floor never fired.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256 `73e3e991...`),
+  so the shipped binaries are the gated and evaluated ones.
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.48.1` points at `039a0dd`, tag object
+  `9bd63a1cbce1f3d3df9576f977e10da8e37dc81e`. The message is `temur
+  v0.48.1 - restarting temur keeps the prompt a one-slot llama.cpp server
+  holds`.
+- **Push:** main moved `e163556..039a0dd` and the tag was added in the
+  same push. The remote carries 80 tags.
+- **CI:** run 51624954191 on `039a0dd` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.48.1`, release id
+  496362803.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.48.1 section body (454 bytes); the
+    body GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG and ROADMAP are dated 2026-12-23, the day of
+  the gate. The tag was made on 2026-12-24 (local) and the release
+  published 2026-12-24T16:37:48Z. Planning accepted the earlier date.
+- **Installer:** the install script, run into a fresh HOME, downloaded
+  the x86_64 asset, printed "checksum verified.", and the installed
+  `temur --version` read `temur 0.48.1`. The script run was the
+  repository's copy, byte-identical to the one at the tag that the README
+  one-liner fetches.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `a40fe194f11fe4390dacd7b31539f2673d8268e462849fd11e26c37526dc40fc` |
+| x86_64-unknown-linux-musl | `6cb243a5e97f44b819397ad506c3eb395ce0fc971dcec730a56df7313ab824d1` |
+| aarch64-unknown-linux-musl | `cf0fed49d46552311e98e1eb7235db455bb5a0b32bf913f34f7010e6fd9df1c7` |
+| armv7-unknown-linux-musleabihf | `03a5d3a7ece9e113ae889c22afae24eab20efab4710a830cfc77546091d19c40` |
+| SHA256SUMS (428 bytes) | `73e3e991faa37f260e1219db53e241cf15aaff80ff5c29202e3386c9d32f975e` |
+
+### STOP rulings
+
+- **Before the restart measurement:** the eval script named a read-back
+  test binary from before the bump. Planning ruled to point it at the
+  current one, without repeating the gate.
+- **STOP 2:** the independent check found a CHANGELOG and ROADMAP
+  sentence the code does not support (see Corrections). Planning ruled
+  one docs commit after the bump and a second gate, and accepted the date
+  and the tag message. The operator typed their word for the tag, push
+  and release in the planning session.
+- **Publishing:** the publish script stopped before creating anything
+  (see Corrections). Planning ruled to resume.
+
+### Corrections
+
+- **The wording:** both files said a server that answers "that" with an
+  error still gets the two completions. The wrong assumption was that
+  this would be read as the request without the tool; it is false when
+  only the request with the tool fails. `039a0dd` names the request.
+- **The read-back binary:** the wrong assumption was that its file name
+  stays the same across a version bump.
+- **The publish script:** it called `jq`, which is not installed, and
+  read an `attempt` field that gh 2.46.0 does not have in
+  `gh run view --json`. The wrong assumption was that both were there.
+  The REST API gave the attempt number.
+- **Order of publication:** between the push and the release, the README
+  one-liner on main named a version with no assets to download.
+
+### What this release does NOT establish
+
+- **Restarts:** measured with one model, one CPU and one llama.cpp build,
+  seconds apart. A new UTC date, another directory or a long session held
+  in the slot was not measured.
+- **Eval:** the figure is one CPU run, 9/9, on 4 slots, so it does not
+  exercise the one-slot case.
+- **The fallback:** tested against mock servers only, not a real server
+  without `/apply-template`.
+- **Assets:** no dogfood or soak of the published v0.48.1 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
