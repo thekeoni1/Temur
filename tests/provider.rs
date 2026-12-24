@@ -1114,10 +1114,10 @@ fn render_prompt_posts_to_apply_template_and_sends_no_auth_header() {
     assert!(request.ends_with(&tools_drop_probe_body("m", Some(&defs), None)), "{request}");
 
     for (status, body, want) in [
-        ("HTTP/1.1 404 Not Found", "{}", RenderOutcome::NoEndpoint),
-        ("HTTP/1.1 405 Method Not Allowed", "{}", RenderOutcome::NoEndpoint),
-        ("HTTP/1.1 200 OK", r#"{"error":"Unexpected endpoint"}"#, RenderOutcome::NoEndpoint),
-        ("HTTP/1.1 500 Internal Server Error", "{}", RenderOutcome::Refused(500)),
+        ("HTTP/1.1 404 Not Found", "{}", RenderOutcome::NoPrompt),
+        ("HTTP/1.1 405 Method Not Allowed", "{}", RenderOutcome::NoPrompt),
+        ("HTTP/1.1 200 OK", r#"{"error":"Unexpected endpoint"}"#, RenderOutcome::NoPrompt),
+        ("HTTP/1.1 500 Internal Server Error", "{}", RenderOutcome::NoPrompt),
     ] {
         let (base, server) = one_shot_post_server(status, body);
         assert_eq!(render_prompt_keyless(&base, "m", None, KEYLESS_TIMEOUT), want, "{status}");

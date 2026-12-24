@@ -583,11 +583,10 @@ pub fn probe_prompt_tokens(
 pub enum RenderOutcome {
     /// The server rendered the prompt.
     Prompt(String),
-    /// The server has no such endpoint: HTTP 404 or 405, or a 2xx whose
-    /// body has no string `prompt`.
-    NoEndpoint,
-    /// Any other HTTP status: the template threw, or the server said no.
-    Refused(u16),
+    /// The server answered, with no prompt: any non-2xx (no such endpoint,
+    /// the template threw, the server said no), or a 2xx whose body has no
+    /// string `prompt`.
+    NoPrompt,
     /// Never got a whole answer: connect, TLS, or timeout.
     Unreachable,
 }
@@ -620,10 +619,8 @@ pub fn render_prompt_keyless(
         Ok(res) => res,
         Err(_) => return RenderOutcome::Unreachable,
     };
-    match res.status().as_u16() {
-        200..=299 => {}
-        404 | 405 => return RenderOutcome::NoEndpoint,
-        status => return RenderOutcome::Refused(status),
+    if !(200..300).contains(&res.status().as_u16()) {
+        return RenderOutcome::NoPrompt;
     }
     let mut body = Vec::new();
     if res
@@ -638,7 +635,7 @@ pub fn render_prompt_keyless(
     serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|v| v.get("prompt")?.as_str().map(str::to_string))
-        .map_or(RenderOutcome::NoEndpoint, RenderOutcome::Prompt)
+        .map_or(RenderOutcome::NoPrompt, RenderOutcome::Prompt)
 }
 
 /// One row of a model listing (T22): the id both wires share, plus the

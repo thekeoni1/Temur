@@ -14,8 +14,9 @@
 //! openai-compat endpoint, off the main thread, with one warning line
 //! when the tools are dropped and nothing otherwise. The session first
 //! asks the server to render the prompt with and without a tool, which
-//! runs no completion; only a server without that endpoint gets a pair of
-//! completions like doctor's, with the one tool (probe-slot-p1).
+//! runs no completion; only a server that does not render the bare prompt
+//! gets a pair of completions like doctor's, with the one tool
+//! (probe-slot-p1).
 
 use crate::config::ResolvedProfile;
 use crate::provider::{ProbeOutcome, RenderOutcome, ToolDef};
@@ -132,14 +133,15 @@ pub fn session_warning(base_url: &str, model: &str, tokens: u64) -> String {
 /// one-slot server that throws away the prompt the slot holds, so the next
 /// turn evaluates all of it again.
 ///
-/// The completion pair is the fallback, and only for a server without the
-/// endpoint, judged by the BARE render: HTTP 404 or 405, or a 2xx with no
-/// string `prompt`. When the bare render works and the one with the tool
-/// does not (the template throws), the probe stops there and says nothing
-/// (planning ruling, 2026-12-23): llama.cpp renders a completion from the
-/// same template, so the pair would fail too and cost the slot. Doctor
-/// still reports that server's error. No answer, or any other status, is
-/// silent as well.
+/// The completion pair is the fallback, and the BARE render alone decides
+/// it: any non-2xx, or a 2xx with no string `prompt`. That request carries
+/// no tools, so its failure says nothing about the template. When the bare
+/// render works and the one with the tool does not (the template throws),
+/// the probe stops there and says nothing: llama.cpp renders a completion
+/// from the same template, so the pair would fail too and cost the slot.
+/// Doctor still reports that server's error. No answer to a render (a
+/// failed connection, the deadline) is silent as well. (Planning rulings,
+/// 2026-12-23.)
 ///
 /// The fallback sends the bare request and, only when that answered with a
 /// count, the one carrying the tools: without the first count there is
@@ -212,8 +214,8 @@ impl Watch {
                             _ => None,
                         };
                     }
-                    RenderOutcome::NoEndpoint => {}
-                    RenderOutcome::Refused(_) | RenderOutcome::Unreachable => return None,
+                    RenderOutcome::NoPrompt => {}
+                    RenderOutcome::Unreachable => return None,
                 }
                 let bare =
                     crate::provider::probe_prompt_tokens(&base_url, &model, None, None, left()?);
@@ -530,14 +532,15 @@ mod tests {
         }
     }
 
-    /// Any other status on the bare render is silent, with no fallback.
+    /// So does any other error on the bare render: it carried no tools, so
+    /// its failure says nothing about the template.
     #[test]
-    fn a_refused_bare_render_is_silent_with_no_fallback() {
+    fn a_refused_bare_render_falls_back_to_the_completion_pair() {
         for status in [400, 401, 500, 503] {
             let (base, hits) = server_with(Apply::Always(status, "{}"), 10, 10, false);
             let mut w = Watch::start(&profile("openai-compat", &base, false));
-            assert_eq!(w.take(None), None, "{status}");
-            assert_eq!(hits.load(Ordering::SeqCst), 1, "{status}");
+            assert_eq!(w.take(None), Some(session_warning(&base, "m", 10)), "{status}");
+            assert_eq!(hits.load(Ordering::SeqCst), 3, "{status}");
         }
     }
 
