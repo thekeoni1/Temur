@@ -1563,8 +1563,10 @@ fn startup_probes_props_for_a_missing_context_window() {
     let (base, rx) = sequential_server(vec![
         ("application/json", r#"{"object":"list","data":[{"id":"local-gguf"}]}"#.into()),
         ("application/json", r#"{"default_generation_settings":{"n_ctx":12288}}"#.into()),
-        // T69 1d: the session-start tools-drop probe's bare request. An
-        // answer with no usage block ends the probe there, silently.
+        // T69 1d: the session-start tools-drop probe. A render request
+        // answered with no prompt means no such endpoint, and a bare
+        // completion with no usage block ends the probe there, silently.
+        ("application/json", "{}".into()),
         ("application/json", "{}".into()),
         ("text/event-stream", sse),
     ]);
@@ -1582,16 +1584,17 @@ fn startup_probes_props_for_a_missing_context_window() {
     // No trained size on this path, so T41's own words are unchanged.
     assert!(stderr.contains("prompt profile: compact (context_window 12288 is below"), "{stderr}");
 
-    let heads = heads_seen(&rx, 4);
-    assert_eq!(heads.len(), 4, "listing, /props fallback, tools-drop probe, completion: {heads:?}");
-    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
+    let heads = heads_seen(&rx, 5);
+    assert_eq!(heads.len(), 5, "listing, /props fallback, tools-drop probe (render, bare), completion: {heads:?}");
+    assert!(heads[2].starts_with("post /apply-template "), "{}", heads[2]);
     assert_no_credential_header(&heads[2]);
     assert!(heads[3].starts_with("post /v1/chat/completions "), "{}", heads[3]);
+    assert_no_credential_header(&heads[3]);
+    assert!(heads[4].starts_with("post /v1/chat/completions "), "{}", heads[4]);
     assert!(heads[0].starts_with("get /v1/models "), "{}", heads[0]);
     assert!(heads[1].starts_with("get /props "), "{}", heads[1]);
     assert_no_credential_header(&heads[0]);
     assert_no_credential_header(&heads[1]);
-    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
 }
 
 /// No window configured, and a llama.cpp listing whose `meta` carries both
@@ -1605,8 +1608,10 @@ fn startup_reads_served_and_trained_from_the_listing_meta() {
             "application/json",
             r#"{"object":"list","data":[{"id":"local-gguf","meta":{"n_ctx":12288,"n_ctx_train":262144}}]}"#.into(),
         ),
-        // T69 1d: the session-start tools-drop probe's bare request. An
-        // answer with no usage block ends the probe there, silently.
+        // T69 1d: the session-start tools-drop probe. A render request
+        // answered with no prompt means no such endpoint, and a bare
+        // completion with no usage block ends the probe there, silently.
+        ("application/json", "{}".into()),
         ("application/json", "{}".into()),
         ("text/event-stream", sse),
     ]);
@@ -1625,12 +1630,13 @@ fn startup_reads_served_and_trained_from_the_listing_meta() {
         ),
         "{stderr}"
     );
-    let heads = heads_seen(&rx, 3);
-    assert_eq!(heads.len(), 3, "one context probe, the tools-drop probe, one completion: {heads:?}");
-    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
+    let heads = heads_seen(&rx, 4);
+    assert_eq!(heads.len(), 4, "one context probe, the tools-drop probe (render, bare), one completion: {heads:?}");
+    assert!(heads[3].starts_with("post /v1/chat/completions "), "{}", heads[3]);
     assert!(heads[0].starts_with("get /v1/models "), "{}", heads[0]);
     assert_no_credential_header(&heads[0]);
-    assert!(heads[1].starts_with("post /v1/chat/completions "), "{}", heads[1]);
+    assert!(heads[1].starts_with("post /apply-template "), "{}", heads[1]);
+    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
 }
 
 /// A configured window below the auto threshold on the default (auto)
@@ -1646,8 +1652,10 @@ fn a_configured_compact_window_is_never_replaced_but_learns_the_trained_size() {
             "application/json",
             r#"{"object":"list","data":[{"id":"local-gguf","meta":{"n_ctx":12288,"n_ctx_train":262144}}]}"#.into(),
         ),
-        // T69 1d: the session-start tools-drop probe's bare request. An
-        // answer with no usage block ends the probe there, silently.
+        // T69 1d: the session-start tools-drop probe. A render request
+        // answered with no prompt means no such endpoint, and a bare
+        // completion with no usage block ends the probe there, silently.
+        ("application/json", "{}".into()),
         ("application/json", "{}".into()),
         ("text/event-stream", sse),
     ]);
@@ -1666,12 +1674,13 @@ fn a_configured_compact_window_is_never_replaced_but_learns_the_trained_size() {
         ),
         "{stderr}"
     );
-    let heads = heads_seen(&rx, 3);
-    assert_eq!(heads.len(), 3, "one context probe, the tools-drop probe, one completion: {heads:?}");
-    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
+    let heads = heads_seen(&rx, 4);
+    assert_eq!(heads.len(), 4, "one context probe, the tools-drop probe (render, bare), one completion: {heads:?}");
+    assert!(heads[3].starts_with("post /v1/chat/completions "), "{}", heads[3]);
     assert!(heads[0].starts_with("get /v1/models "), "{}", heads[0]);
     assert_no_credential_header(&heads[0]);
-    assert!(heads[1].starts_with("post /v1/chat/completions "), "{}", heads[1]);
+    assert!(heads[1].starts_with("post /apply-template "), "{}", heads[1]);
+    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
 }
 
 /// T65 P3 (review finding 8): case 2 already has its window and wants only
@@ -1683,8 +1692,10 @@ fn a_configured_window_asks_the_listing_once_and_never_props() {
     let sse = std::fs::read_to_string(fixture("text_simple.sse")).unwrap();
     let (base, rx) = sequential_server(vec![
         ("application/json", r#"{"object":"list","data":[{"id":"local-gguf"}]}"#.into()),
-        // T69 1d: the session-start tools-drop probe's bare request. An
-        // answer with no usage block ends the probe there, silently.
+        // T69 1d: the session-start tools-drop probe. A render request
+        // answered with no prompt means no such endpoint, and a bare
+        // completion with no usage block ends the probe there, silently.
+        ("application/json", "{}".into()),
         ("application/json", "{}".into()),
         ("text/event-stream", sse),
     ]);
@@ -1700,12 +1711,13 @@ fn a_configured_window_asks_the_listing_once_and_never_props() {
     // No trained size was learned, so the notice takes its trained-less words.
     assert!(stderr.contains("context_window 8192 is below"), "{stderr}");
 
-    let heads = heads_seen(&rx, 3);
-    assert_eq!(heads.len(), 3, "one listing, the tools-drop probe, one completion, no /props: {heads:?}");
-    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
+    let heads = heads_seen(&rx, 4);
+    assert_eq!(heads.len(), 4, "one listing, the tools-drop probe (render, bare), one completion, no /props: {heads:?}");
+    assert!(heads[3].starts_with("post /v1/chat/completions "), "{}", heads[3]);
     assert!(heads[0].starts_with("get /v1/models "), "{}", heads[0]);
     assert_no_credential_header(&heads[0]);
-    assert!(heads[1].starts_with("post /v1/chat/completions "), "{}", heads[1]);
+    assert!(heads[1].starts_with("post /apply-template "), "{}", heads[1]);
+    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
 }
 
 /// An explicit prompt_profile with a configured window is never probed:
@@ -1717,8 +1729,10 @@ fn a_configured_window_asks_the_listing_once_and_never_props() {
 fn a_configured_context_window_with_an_explicit_profile_is_never_probed() {
     let sse = std::fs::read_to_string(fixture("text_simple.sse")).unwrap();
     let (base, rx) = sequential_server(vec![
-        // T69 1d: the tools-drop probe's bare request, answered with no
-        // usage block, which ends that probe silently.
+        // T69 1d: the tools-drop probe's render request, answered with no
+        // prompt (so no such endpoint), and its bare completion, answered
+        // with no usage block, which ends that probe silently.
+        ("application/json", "{}".into()),
         ("application/json", "{}".into()),
         ("text/event-stream", sse),
     ]);
@@ -1731,10 +1745,11 @@ fn a_configured_context_window_with_an_explicit_profile_is_never_probed() {
     let (code, stdout, stderr) = run(c, "");
     assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
     assert!(!stderr.contains("detected from the server"), "no probe was made: {stderr}");
-    let heads = heads_seen(&rx, 2);
-    assert_eq!(heads.len(), 2, "the tools-drop probe and the completion: {heads:?}");
-    assert!(heads[0].starts_with("post /v1/chat/completions "), "{}", heads[0]);
+    let heads = heads_seen(&rx, 3);
+    assert_eq!(heads.len(), 3, "the tools-drop probe (render, bare) and the completion: {heads:?}");
+    assert!(heads[0].starts_with("post /apply-template "), "{}", heads[0]);
     assert!(heads[1].starts_with("post /v1/chat/completions "), "{}", heads[1]);
+    assert!(heads[2].starts_with("post /v1/chat/completions "), "{}", heads[2]);
 }
 
 // ------------------------------- T46 P2: one-shot -p refuses mutations
@@ -2590,10 +2605,12 @@ fn continue_after_a_turnless_start_is_empty() {
 
 /// A canned llama.cpp for the session-start probe, alive for the test
 /// process. Every GET is a one-model listing. A POST with `"stream":true`
-/// is the chat request and gets the `text_simple` SSE; any other POST is a
-/// probe and gets a usage block, `bare` prompt tokens without a tools
-/// array and `with_tools` with one. Each POST is recorded whole, head and
-/// body, in arrival order.
+/// is the chat request and gets the `text_simple` SSE. A POST to
+/// `/apply-template` gets a 404, at once: this is a server without that
+/// endpoint, so the probe falls back to its completion pair. Any other
+/// POST is that pair and gets a usage block, `bare` prompt tokens without
+/// a tools array and `with_tools` with one. Each POST is recorded whole,
+/// head and body, in arrival order.
 fn tools_probe_server(
     bare: u64,
     with_tools: u64,
@@ -2601,7 +2618,7 @@ fn tools_probe_server(
     tools_probe_server_delayed(bare, with_tools, 0)
 }
 
-/// [`tools_probe_server`] answering each PROBE request `delay_ms` late, so
+/// [`tools_probe_server`] answering each probe COMPLETION `delay_ms` late, so
 /// a test can have the probe outlast the 2 s an interactive start waits,
 /// or the 5 s deadline of the probe as a whole.
 fn tools_probe_server_delayed(
@@ -2621,6 +2638,18 @@ type Arrivals = std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>;
 /// The times are the server's, so a test can time the requests without
 /// counting the process start-up its own clock would include.
 fn tools_probe_server_timed(
+    bare: u64,
+    with_tools: u64,
+    delay_ms: u64,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>, Arrivals) {
+    tools_probe_server_rendering(None, bare, with_tools, delay_ms)
+}
+
+/// [`tools_probe_server_timed`] that can have the `/apply-template`
+/// endpoint: `render` is the prompt it answers without a tools array and
+/// the one with, and `None` is the 404.
+fn tools_probe_server_rendering(
+    render: Option<(&'static str, &'static str)>,
     bare: u64,
     with_tools: u64,
     delay_ms: u64,
@@ -2665,6 +2694,7 @@ fn tools_probe_server_timed(
                 }
             }
             let text = String::from_utf8_lossy(&req).into_owned();
+            let mut status = "200 OK";
             let (ctype, body) = if text.starts_with("POST") {
                 {
                     // One lock for both lists, so entry i of each is one POST.
@@ -2674,6 +2704,17 @@ fn tools_probe_server_timed(
                 }
                 if text.contains("\"stream\":true") {
                     ("text/event-stream", sse.clone())
+                } else if text.starts_with("POST /apply-template ") {
+                    match render {
+                        Some((bare, with_tools)) => {
+                            let p = if text.contains("\"tools\"") { with_tools } else { bare };
+                            ("application/json", serde_json::json!({ "prompt": p }).to_string())
+                        }
+                        None => {
+                            status = "404 Not Found";
+                            ("application/json", r#"{"error":{"code":404}}"#.to_string())
+                        }
+                    }
                 } else {
                     std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                     let n = if text.contains("\"tools\"") { with_tools } else { bare };
@@ -2683,7 +2724,7 @@ fn tools_probe_server_timed(
                 ("application/json", r#"{"object":"list","data":[{"id":"local-gguf"}]}"#.to_string())
             };
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = stream.write_all(response.as_bytes());
@@ -2705,14 +2746,81 @@ fn tools_drop_line(base: &str) -> String {
     )
 }
 
+/// The line for a server that renders the same prompt either way.
+fn tools_drop_render_line(base: &str) -> String {
+    format!(
+        "  [!] the server at {base} appears to drop tool definitions for \"local-gguf\" (it renders the same prompt with and without a tool definition): the chat template has no tool support, so the model cannot call tools in this session; `temur doctor` has the full report"
+    )
+}
+
+/// Whether a recorded POST is the probe's render request.
+fn is_render(post: &str) -> bool {
+    post.starts_with("POST /apply-template ")
+}
+
 /// The body of a recorded POST.
 fn post_body(post: &str) -> &str {
     post.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")
 }
 
-/// One-shot: the warning is on stderr before the answer, the two probe
-/// requests go out first and carry no credential, and the line is in the
-/// session file's errors list.
+/// A server that can render the prompt is asked for nothing else before
+/// the chat request: no probe completion, so no server slot. Identical
+/// prompts draw the line, once, though the completion counts would not.
+/// The two requests carry the one fixed tool and no credential.
+#[test]
+fn one_shot_warns_when_the_rendered_prompts_match() {
+    let (base, posts, _) =
+        tools_probe_server_rendering(Some(("user: hi", "user: hi")), 10, 31, 0);
+    let sb = sandbox();
+    sb.write_config(&keyless_local_config(&base));
+    let mut c = sb.cmd();
+    c.args(["-p", "hi"]);
+    let (code, stdout, stderr) = run(c, "");
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    let line = tools_drop_render_line(&base);
+    assert_eq!(stderr.matches(&line).count(), 1, "said once on stderr: {stderr}");
+    assert!(!stdout.contains("drop tool definitions"), "stdout is the answer only: {stdout}");
+
+    let posts = posts.lock().unwrap();
+    assert_eq!(posts.len(), 3, "bare render, render with the tool, the chat request");
+    assert!(is_render(&posts[0]) && !posts[0].contains("\"tools\""), "{}", posts[0]);
+    assert!(is_render(&posts[1]), "{}", posts[1]);
+    let sent: serde_json::Value = serde_json::from_str(post_body(&posts[1])).unwrap();
+    let sent = sent["tools"].as_array().expect("a tools array");
+    assert_eq!(sent.len(), 1, "{}", posts[1]);
+    assert_eq!(sent[0]["function"]["name"], "echo_text", "{}", posts[1]);
+    assert!(posts[2].contains("\"stream\":true"), "the chat request comes last: {}", posts[2]);
+    for p in posts.iter() {
+        assert_no_credential_header(&p.to_ascii_lowercase());
+    }
+
+    let files = sb.sessions();
+    assert_eq!(files.len(), 1);
+    let errors = &files[0].1.errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(format!("  [!] {}", errors[0].message), line);
+}
+
+/// Different rendered prompts: nothing is said and no completion is sent,
+/// though the completion counts would warn.
+#[test]
+fn session_start_is_silent_when_the_rendered_prompts_differ() {
+    let (base, posts, _) =
+        tools_probe_server_rendering(Some(("user: hi", "tools: echo_text user: hi")), 10, 10, 0);
+    let sb = sandbox();
+    sb.write_config(&keyless_local_config(&base));
+    let (code, out, err) = sb.plain_turn(&[], "hi");
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    assert!(!out.contains("tool definitions") && !err.contains("tool definitions"), "{out}{err}");
+    let posts = posts.lock().unwrap();
+    assert_eq!(posts.len(), 3, "the two renders, then the chat request");
+    assert!(is_render(&posts[0]) && is_render(&posts[1]));
+    assert!(posts[2].contains("\"stream\":true"), "{}", posts[2]);
+}
+
+/// One-shot on a server without `/apply-template`: the warning is on
+/// stderr before the answer, the probe's requests go out first and carry
+/// no credential, and the line is in the session file's errors list.
 #[test]
 fn one_shot_warns_on_stderr_when_the_server_drops_the_tools() {
     let (base, posts) = tools_probe_server(10, 10);
@@ -2727,18 +2835,19 @@ fn one_shot_warns_on_stderr_when_the_server_drops_the_tools() {
     assert!(!stdout.contains("drop tool definitions"), "stdout is the answer only: {stdout}");
 
     let posts = posts.lock().unwrap();
-    assert_eq!(posts.len(), 3, "bare probe, probe with tools, the chat request");
-    assert!(!posts[0].contains("\"stream\":true") && !posts[0].contains("\"tools\""), "{}", posts[0]);
-    assert!(!posts[1].contains("\"stream\":true") && posts[1].contains("\"tools\""), "{}", posts[1]);
-    assert!(posts[2].contains("\"stream\":true"), "the chat request comes last: {}", posts[2]);
+    assert_eq!(posts.len(), 4, "render (404), bare probe, probe with tools, the chat request");
+    assert!(is_render(&posts[0]), "{}", posts[0]);
+    assert!(!posts[1].contains("\"stream\":true") && !posts[1].contains("\"tools\""), "{}", posts[1]);
+    assert!(!posts[2].contains("\"stream\":true") && posts[2].contains("\"tools\""), "{}", posts[2]);
+    assert!(posts[3].contains("\"stream\":true"), "the chat request comes last: {}", posts[3]);
     // v0.41.0: the probe's tools are ONE fixed definition, not the
     // session's list; the chat request still carries the whole list.
-    let probe_tools: serde_json::Value = serde_json::from_str(post_body(&posts[1])).unwrap();
+    let probe_tools: serde_json::Value = serde_json::from_str(post_body(&posts[2])).unwrap();
     let probe_tools = probe_tools["tools"].as_array().expect("a tools array");
-    assert_eq!(probe_tools.len(), 1, "{}", posts[1]);
-    assert_eq!(probe_tools[0]["function"]["name"], "echo_text", "{}", posts[1]);
-    assert_eq!(post_body(&posts[1]).matches("\"name\":").count(), 1, "{}", posts[1]);
-    assert!(posts[2].contains("\"name\":\"bash\""), "the turn sends temur's tools: {}", posts[2]);
+    assert_eq!(probe_tools.len(), 1, "{}", posts[2]);
+    assert_eq!(probe_tools[0]["function"]["name"], "echo_text", "{}", posts[2]);
+    assert_eq!(post_body(&posts[2]).matches("\"name\":").count(), 1, "{}", posts[2]);
+    assert!(posts[3].contains("\"name\":\"bash\""), "the turn sends temur's tools: {}", posts[3]);
     for p in posts.iter() {
         assert_no_credential_header(&p.to_ascii_lowercase());
     }
@@ -2762,8 +2871,8 @@ fn plain_repl_warns_when_the_server_drops_the_tools() {
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
     assert_eq!(out.matches(&tools_drop_line(&base)).count(), 1, "{out}");
     let posts = posts.lock().unwrap();
-    assert_eq!(posts.len(), 3, "the probe pair, then the chat request");
-    assert!(posts[2].contains("\"stream\":true"), "{}", posts[2]);
+    assert_eq!(posts.len(), 4, "render (404), the probe pair, then the chat request");
+    assert!(posts[3].contains("\"stream\":true"), "{}", posts[3]);
 }
 
 /// Differing counts: the probe ran and the session says nothing about it.
@@ -2782,7 +2891,7 @@ fn session_start_is_silent_when_the_server_renders_the_tools() {
         assert!(!text.contains("tool definitions"), "{text}");
         assert!(!text.contains("temur doctor"), "{text}");
     }
-    assert_eq!(posts.lock().unwrap().len(), 6, "two runs, each the probe pair and one chat request");
+    assert_eq!(posts.lock().unwrap().len(), 8, "two runs, each a render (404), the probe pair and one chat request");
     for (_, f) in sb.sessions() {
         assert!(f.errors.is_empty(), "{:?}", f.errors);
     }
@@ -2854,7 +2963,7 @@ fn chat_request_body_is_identical_with_and_without_the_probe() {
 
     let posts = posts.lock().unwrap();
     let chats: Vec<&String> = posts.iter().filter(|p| p.contains("\"stream\":true")).collect();
-    assert_eq!(posts.len(), 4, "probe pair + chat, then chat alone");
+    assert_eq!(posts.len(), 5, "render (404) + probe pair + chat, then chat alone");
     assert_eq!(chats.len(), 2);
     assert!(!post_body(chats[0]).is_empty());
     assert_eq!(post_body(chats[0]), post_body(chats[1]));
@@ -2882,10 +2991,10 @@ fn a_model_switch_probes_the_new_selection() {
     let switched = out.find("switched to bad").expect("the switch line");
     let warned = out.find(&tools_drop_line(&bad)).unwrap();
     assert!(switched < warned, "the warning follows the switch: {out}");
-    assert_eq!(good_posts.lock().unwrap().len(), 2, "the start's probe pair, no chat");
+    assert_eq!(good_posts.lock().unwrap().len(), 3, "the start's render (404) and probe pair, no chat");
     let bad_posts = bad_posts.lock().unwrap();
-    assert_eq!(bad_posts.len(), 3, "the switch's probe pair, then the chat request");
-    assert!(bad_posts[2].contains("\"stream\":true"), "{}", bad_posts[2]);
+    assert_eq!(bad_posts.len(), 4, "the switch's render (404) and probe pair, then the chat request");
+    assert!(bad_posts[3].contains("\"stream\":true"), "{}", bad_posts[3]);
 }
 
 /// A `--mock` run replays fixtures and must send nothing, the probe
@@ -2917,9 +3026,9 @@ fn a_slow_probe_is_collected_before_the_first_turn() {
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
     assert_eq!(out.matches(&tools_drop_line(&base)).count(), 1, "{out}");
     let posts = posts.lock().unwrap();
-    assert_eq!(posts.len(), 3, "{posts:?}");
-    assert!(posts[1].contains("\"tools\""), "{}", posts[1]);
-    assert!(posts[2].contains("\"stream\":true"), "the chat request waited: {}", posts[2]);
+    assert_eq!(posts.len(), 4, "{posts:?}");
+    assert!(posts[2].contains("\"tools\""), "{}", posts[2]);
+    assert!(posts[3].contains("\"stream\":true"), "the chat request waited: {}", posts[3]);
 }
 
 /// `/compact` sends a chat request of its own (the summary), so a probe
@@ -2945,9 +3054,9 @@ fn a_slow_probe_is_collected_before_a_compact_command() {
     assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
     let posts = posts.lock().unwrap();
     let new = &posts[..];
-    assert_eq!(new.len(), 3, "the probe pair, then the summary request: {out}");
-    assert!(!new[0].contains("\"stream\":true") && !new[1].contains("\"stream\":true"));
-    assert!(new[2].contains("\"stream\":true"), "{}", new[2]);
+    assert_eq!(new.len(), 4, "render (404), the probe pair, then the summary request: {out}");
+    assert!(!new[..3].iter().any(|p| p.contains("\"stream\":true")));
+    assert!(new[3].contains("\"stream\":true"), "{}", new[3]);
     let warned = out.find(&tools_drop_line(&base)).expect("the warning");
     let compacting = out.find(temur::commands::COMPACTING).expect("the compacting line");
     assert!(warned < compacting, "the warning comes first: {out}");
@@ -2992,9 +3101,9 @@ fn a_slow_probe_is_collected_before_the_resume_seam_compacts() {
     let compacting = stderr.find("compacting automatically").expect("the seam compacted");
     assert!(warned < compacting, "the warning comes first: {stderr}");
     let posts = posts.lock().unwrap();
-    assert!(posts.len() >= 4, "probe pair, summary, turn: {}", posts.len());
-    assert!(!posts[0].contains("\"stream\":true") && !posts[1].contains("\"stream\":true"));
-    assert!(posts[2].contains("\"stream\":true"), "{}", posts[2]);
+    assert!(posts.len() >= 5, "render (404), probe pair, summary, turn: {}", posts.len());
+    assert!(!posts[..3].iter().any(|p| p.contains("\"stream\":true")));
+    assert!(posts[3].contains("\"stream\":true"), "{}", posts[3]);
 }
 
 /// The same seam runs inside a session on `/resume`. With auto-compaction
@@ -3026,8 +3135,8 @@ fn a_slow_probe_is_collected_before_a_resume_command_compacts() {
     let compacting = out.find("compacting automatically").expect("the seam compacted");
     assert!(warned < compacting, "the warning comes first: {out}");
     let posts = posts.lock().unwrap();
-    assert_eq!(posts.len(), 3, "the probe pair, then the summary request: {out}");
-    assert!(posts[2].contains("\"stream\":true"), "{}", posts[2]);
+    assert_eq!(posts.len(), 4, "render (404), the probe pair, then the summary request: {out}");
+    assert!(posts[3].contains("\"stream\":true"), "{}", posts[3]);
 }
 
 /// A probe that would answer after its 5 s deadline is dropped: nothing
@@ -3036,8 +3145,9 @@ fn a_slow_probe_is_collected_before_a_resume_command_compacts() {
 /// one lands at 3 s and the one with the tools would land at 6 s. With a
 /// bound per request in place of one deadline it would land, and warn.
 ///
-/// The chat request is timed by the server, from the bare probe's arrival
-/// to its own, so the process start-up before the probe is not counted
+/// The chat request is timed by the server, from the arrival of the
+/// probe's first request, the render the server answers with a 404 at
+/// once, to its own, so the process start-up before the probe is not counted
 /// (test-flakes-p1: CI 50661909382 attempt 1 measured 11.77 s around the
 /// whole run, on a runner whose in-process lib suite ran 3 to 5 times
 /// slower than usual in the same job).
@@ -3057,17 +3167,18 @@ fn a_probe_past_its_deadline_is_dropped_and_the_turn_goes_on() {
     // A hang guard only; the timing that matters is the server's, below.
     assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
     let posts = posts.lock().unwrap();
-    assert_eq!(posts.len(), 3, "bare probe, probe with tools, chat: {}", posts.len());
-    // 5 s of deadline from just before the bare probe left, up to a
+    assert_eq!(posts.len(), 4, "render, bare probe, probe with tools, chat: {}", posts.len());
+    // 5 s of deadline from just before the render request left, up to a
     // quarter second of hand-over. A bound per request would send the
     // chat request at 6 s, when the probe with the tools answers.
     let arrivals = arrivals.lock().unwrap();
-    let chat_after = arrivals[2].duration_since(arrivals[0]);
+    let chat_after = arrivals[3].duration_since(arrivals[0]);
     assert!(chat_after >= std::time::Duration::from_millis(4900), "{chat_after:?}");
     assert!(chat_after < std::time::Duration::from_millis(5900), "{chat_after:?}");
-    assert!(!posts[0].contains("\"stream\":true") && !posts[0].contains("\"tools\""));
-    assert!(!posts[1].contains("\"stream\":true") && posts[1].contains("\"tools\""));
-    assert!(posts[2].contains("\"stream\":true"), "{}", posts[2]);
+    assert!(is_render(&posts[0]), "{}", posts[0]);
+    assert!(!posts[1].contains("\"stream\":true") && !posts[1].contains("\"tools\""));
+    assert!(!posts[2].contains("\"stream\":true") && posts[2].contains("\"tools\""));
+    assert!(posts[3].contains("\"stream\":true"), "{}", posts[3]);
     for (_, f) in sb.sessions() {
         assert!(f.errors.is_empty(), "nothing recorded: {:?}", f.errors);
     }
@@ -3250,7 +3361,9 @@ fn replay_configured(
     }
 
     let (base, rx) = scripted_server(vec![
-        // T69 1d: the tools-drop probe, answered with no usage block.
+        // T69 1d: the tools-drop probe: its render request, answered with no
+        // prompt, then its bare completion, answered with no usage block.
+        ("application/json", "{}".into()),
         ("application/json", "{}".into()),
         ("text/event-stream", sse_tool_call("call_read", "read", &serde_json::json!({"filePath": path.to_str().unwrap()}))),
         ("text/event-stream", sse_tool_call("call_bash", "bash", &serde_json::json!({"command": command, "workdir": work.to_str().unwrap()}))),

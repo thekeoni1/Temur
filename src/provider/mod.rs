@@ -354,6 +354,14 @@ pub fn props_url(base_url: &str) -> String {
     format!("{root}/props")
 }
 
+/// Derive the llama.cpp `/apply-template` URL from an openai-compat base
+/// URL. Like [`props_url`], the endpoint lives at the server root.
+pub fn apply_template_url(base_url: &str) -> String {
+    let root = base_url.trim_end_matches('/');
+    let root = root.strip_suffix("/v1").unwrap_or(root);
+    format!("{root}/apply-template")
+}
+
 /// Extract `default_generation_settings.n_ctx` from a llama.cpp `/props`
 /// body: the server's ACTUAL context allocation (its `-c` flag), which is
 /// the true local limit whatever the model's trained context is. `None`
@@ -568,6 +576,69 @@ pub fn probe_prompt_tokens(
         Some(n) => ProbeOutcome::Ok(n),
         None => ProbeOutcome::NoUsage,
     }
+}
+
+/// What one [`render_prompt_keyless`] request found out.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RenderOutcome {
+    /// The server rendered the prompt.
+    Prompt(String),
+    /// The server has no such endpoint: HTTP 404 or 405, or a 2xx whose
+    /// body has no string `prompt`.
+    NoEndpoint,
+    /// Any other HTTP status: the template threw, or the server said no.
+    Refused(u16),
+    /// Never got a whole answer: connect, TLS, or timeout.
+    Unreachable,
+}
+
+/// Ask llama.cpp to render a prompt without running it (probe-slot-p1): a
+/// POST of [`tools_drop_probe_body`] to `/apply-template`. The server
+/// applies the chat template and answers `{"prompt": "..."}`; no
+/// completion runs, so no server slot is used and the prompt a one-slot
+/// server holds stays there. Only the session-start probe sends it. The
+/// same amendment contract as [`probe_prompt_tokens`]: there is no
+/// credential-shaped parameter, so it cannot attach one.
+pub fn render_prompt_keyless(
+    base_url: &str,
+    model: &str,
+    tools: Option<&[ToolDef]>,
+    timeout: std::time::Duration,
+) -> RenderOutcome {
+    use std::io::Read;
+    rustls::crypto::ring::default_provider().install_default().ok();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .new_agent();
+    let res = match agent
+        .post(&apply_template_url(base_url))
+        .header("content-type", "application/json")
+        .send(tools_drop_probe_body(model, tools, None))
+    {
+        Ok(res) => res,
+        Err(_) => return RenderOutcome::Unreachable,
+    };
+    match res.status().as_u16() {
+        200..=299 => {}
+        404 | 405 => return RenderOutcome::NoEndpoint,
+        status => return RenderOutcome::Refused(status),
+    }
+    let mut body = Vec::new();
+    if res
+        .into_body()
+        .into_reader()
+        .take(64 * 1024)
+        .read_to_end(&mut body)
+        .is_err()
+    {
+        return RenderOutcome::Unreachable;
+    }
+    serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("prompt")?.as_str().map(str::to_string))
+        .map_or(RenderOutcome::NoEndpoint, RenderOutcome::Prompt)
 }
 
 /// One row of a model listing (T22): the id both wires share, plus the

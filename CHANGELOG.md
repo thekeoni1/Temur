@@ -2,6 +2,15 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- Starting temur again on a llama.cpp server with one slot, the default
+  of `scripts/serve.sh`, no longer makes the server read the whole prompt
+  again. The check a session makes at its start, for a chat template that
+  drops the tools, now asks the server to render the prompt instead of
+  running two short completions. A server without that endpoint is checked
+  as before.
+
 ## v0.48.0 - 2026-12-22
 
 - The compact prompt profile (the default below a 20480 window) no

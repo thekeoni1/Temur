@@ -1659,6 +1659,10 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   B and C are HELD.
 - Done in v0.48.0: fewer folds by a smaller prompt head (see Fewer folds
   on the compact profile).
+- Done (2026-12-23): the session-start check for dropped tools asks
+  llama.cpp's `/apply-template` to render the prompt, so a restart on a
+  one-slot server keeps the prompt head. Servers without the endpoint
+  still get the two short completions.
 - Queued: measure one slot with a shared cache (`--kv-unified`) against
   one slot without it.
 - Queued (planning to rule): whether scripts/weak_model_eval.sh

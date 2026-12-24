@@ -1091,6 +1091,48 @@ fn tools_drop_probe_posts_to_chat_completions_and_sends_no_auth_header() {
     assert!(request.contains("\"skill\""), "{request}");
 }
 
+/// The render request: its URL, its body, no credential, and what each
+/// answer means.
+#[test]
+fn render_prompt_posts_to_apply_template_and_sends_no_auth_header() {
+    assert_eq!(apply_template_url("http://127.0.0.1:8080/v1"), "http://127.0.0.1:8080/apply-template");
+    assert_eq!(apply_template_url("http://127.0.0.1:8080/v1/"), "http://127.0.0.1:8080/apply-template");
+    assert_eq!(apply_template_url("http://host:9/custom"), "http://host:9/custom/apply-template");
+
+    let (base, server) = one_shot_post_server("HTTP/1.1 200 OK", r#"{"prompt":"user: hi"}"#);
+    let defs = session_defs();
+    assert_eq!(
+        render_prompt_keyless(&base, "m", Some(&defs), KEYLESS_TIMEOUT),
+        RenderOutcome::Prompt("user: hi".into())
+    );
+    let request = server.join().unwrap();
+    let head = request.to_ascii_lowercase();
+    assert!(head.starts_with("post /apply-template "), "path: {request}");
+    assert!(!head.contains("authorization"), "{request}");
+    assert!(!head.contains("x-api-key"), "{request}");
+    assert!(!head.contains("bearer"), "{request}");
+    assert!(request.ends_with(&tools_drop_probe_body("m", Some(&defs), None)), "{request}");
+
+    for (status, body, want) in [
+        ("HTTP/1.1 404 Not Found", "{}", RenderOutcome::NoEndpoint),
+        ("HTTP/1.1 405 Method Not Allowed", "{}", RenderOutcome::NoEndpoint),
+        ("HTTP/1.1 200 OK", r#"{"error":"Unexpected endpoint"}"#, RenderOutcome::NoEndpoint),
+        ("HTTP/1.1 500 Internal Server Error", "{}", RenderOutcome::Refused(500)),
+    ] {
+        let (base, server) = one_shot_post_server(status, body);
+        assert_eq!(render_prompt_keyless(&base, "m", None, KEYLESS_TIMEOUT), want, "{status}");
+        server.join().unwrap();
+    }
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    assert_eq!(
+        render_prompt_keyless(&format!("http://127.0.0.1:{port}/v1"), "m", None, KEYLESS_TIMEOUT),
+        RenderOutcome::Unreachable
+    );
+}
+
 #[test]
 fn tools_drop_probe_http_error_carries_the_status_and_the_servers_words() {
     // The Hermes shape: the server answers, and says exactly why.

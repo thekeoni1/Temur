@@ -10,12 +10,15 @@
 //!
 //! This module holds the one classification of the two answers
 //! ([`verdict`]), which doctor words into its report, and the session's
-//! use of it ([`Watch`]): the same two requests, sent once at session
-//! start on a keyless openai-compat endpoint, off the main thread, with
-//! one warning line when the tools are dropped and nothing otherwise.
+//! own check ([`Watch`]), run once at session start on a keyless
+//! openai-compat endpoint, off the main thread, with one warning line
+//! when the tools are dropped and nothing otherwise. The session first
+//! asks the server to render the prompt with and without a tool, which
+//! runs no completion; only a server without that endpoint gets the two
+//! completions doctor sends (probe-slot-p1).
 
 use crate::config::ResolvedProfile;
-use crate::provider::{ProbeOutcome, ToolDef};
+use crate::provider::{ProbeOutcome, RenderOutcome, ToolDef};
 
 /// What the two tools-drop probe answers mean together.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +108,16 @@ pub fn session_probe_tools() -> Vec<ToolDef> {
     }]
 }
 
-/// The session's one line, from doctor's WARN for the same finding.
+/// The session's one line when the server rendered the same prompt with
+/// and without a tool definition.
+pub fn session_render_warning(base_url: &str, model: &str) -> String {
+    format!(
+        "the server at {base_url} appears to drop tool definitions for \"{model}\" (it renders the same prompt with and without a tool definition): the chat template has no tool support, so the model cannot call tools in this session; `temur doctor` has the full report"
+    )
+}
+
+/// The session's one line when the completion pair found the drop, from
+/// doctor's WARN for the same finding.
 pub fn session_warning(base_url: &str, model: &str, tokens: u64) -> String {
     format!(
         "the server at {base_url} appears to drop tool definitions for \"{model}\" (prompt_tokens {tokens} with and without a tool definition): the chat template has no tool support, so the model cannot call tools in this session; `temur doctor` has the full report"
@@ -114,7 +126,22 @@ pub fn session_warning(base_url: &str, model: &str, tokens: u64) -> String {
 
 /// One session-start probe, running on its own thread.
 ///
-/// The thread sends the bare request and, only when that answered with a
+/// The thread first asks the server to RENDER the prompt, bare and then
+/// with the tool ([`crate::provider::render_prompt_keyless`]). Identical
+/// prompts are the drop. A completion would take a server slot, and on a
+/// one-slot server that throws away the prompt the slot holds, so the next
+/// turn evaluates all of it again.
+///
+/// The completion pair is the fallback, and only for a server without the
+/// endpoint, judged by the BARE render: HTTP 404 or 405, or a 2xx with no
+/// string `prompt`. When the bare render works and the one with the tool
+/// does not (the template throws), the probe stops there and says nothing
+/// (planning ruling, 2026-12-23): llama.cpp renders a completion from the
+/// same template, so the pair would fail too and cost the slot. Doctor
+/// still reports that server's error. No answer, or any other status, is
+/// silent as well.
+///
+/// The fallback sends the bare request and, only when that answered with a
 /// count, the one carrying the tools: without the first count there is
 /// nothing to compare the second against. No retry, no stored state. A
 /// probe that cannot connect, runs past its deadline, or gets an answer
@@ -168,6 +195,26 @@ impl Watch {
                 (!d.is_zero()).then_some(d)
             };
             let line = (|| {
+                let render = |tools: Option<&[ToolDef]>| {
+                    Some(crate::provider::render_prompt_keyless(
+                        &base_url,
+                        &model,
+                        tools,
+                        left()?,
+                    ))
+                };
+                match render(None)? {
+                    RenderOutcome::Prompt(bare) => {
+                        return match render(Some(&defs))? {
+                            RenderOutcome::Prompt(with_tools) if with_tools == bare => {
+                                Some(session_render_warning(&base_url, &model))
+                            }
+                            _ => None,
+                        };
+                    }
+                    RenderOutcome::NoEndpoint => {}
+                    RenderOutcome::Refused(_) | RenderOutcome::Unreachable => return None,
+                }
                 let bare =
                     crate::provider::probe_prompt_tokens(&base_url, &model, None, None, left()?);
                 if !matches!(bare, ProbeOutcome::Ok(_)) {
@@ -271,11 +318,32 @@ mod tests {
         assert!(!SESSION_PROBE_TOOL_DESCRIPTION.contains('\n'));
     }
 
-    /// A server that counts connections and answers every POST with a
-    /// usage block: `bare` tokens without a tools array, `with_tools`
-    /// with one. `stall_tools` holds the with-tools connection open and
-    /// never answers it.
+    /// How a test server answers `/apply-template`.
+    #[derive(Clone, Copy)]
+    enum Apply {
+        /// This status and body, whatever was asked.
+        Always(u16, &'static str),
+        /// These statuses and bodies: without tools, then with.
+        Pair((u16, &'static str), (u16, &'static str)),
+        /// Holds the connection open and never answers.
+        Stalls,
+    }
+
+    /// A server without `/apply-template` that counts connections and
+    /// answers every other POST with a usage block: `bare` tokens without
+    /// a tools array, `with_tools` with one. `stall_tools` holds the
+    /// with-tools connection open and never answers it.
     fn server(bare: u64, with_tools: u64, stall_tools: bool) -> (String, Arc<AtomicU64>) {
+        server_with(Apply::Always(404, "{}"), bare, with_tools, stall_tools)
+    }
+
+    /// [`server`] with its `/apply-template` answer chosen.
+    fn server_with(
+        apply: Apply,
+        bare: u64,
+        with_tools: u64,
+        stall_tools: bool,
+    ) -> (String, Arc<AtomicU64>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let hits = Arc::new(AtomicU64::new(0));
@@ -311,15 +379,26 @@ mod tests {
                 }
                 let text = String::from_utf8_lossy(&req);
                 let has_tools = text.contains("\"tools\"");
-                if has_tools && stall_tools {
+                let (status, body) = if text.starts_with("POST /apply-template ") {
+                    match apply {
+                        Apply::Always(status, body) => (status, body.to_string()),
+                        Apply::Pair(_, (status, body)) if has_tools => (status, body.to_string()),
+                        Apply::Pair((status, body), _) => (status, body.to_string()),
+                        Apply::Stalls => {
+                            held.push(stream);
+                            continue;
+                        }
+                    }
+                } else if has_tools && stall_tools {
                     held.push(stream);
                     continue;
-                }
-                let n = if has_tools { with_tools } else { bare };
-                let body = format!(r#"{{"usage":{{"prompt_tokens":{n}}}}}"#);
+                } else {
+                    let n = if has_tools { with_tools } else { bare };
+                    (200, format!(r#"{{"usage":{{"prompt_tokens":{n}}}}}"#))
+                };
                 let _ = stream.write_all(
                     format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     )
                     .as_bytes(),
@@ -364,7 +443,118 @@ mod tests {
             ))
         );
         assert_eq!(w.take(None), None, "said once");
-        assert_eq!(hits.load(Ordering::SeqCst), 2, "the bare request and the one with tools");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            3,
+            "the render request (404), the bare request and the one with tools"
+        );
+    }
+
+    /// Identical rendered prompts are the drop, found with no completion.
+    /// The completion counts would say "rendered", so the line can only
+    /// come from the prompts.
+    #[test]
+    fn warns_once_when_the_rendered_prompts_match() {
+        let same = (200, r#"{"prompt":"user: hi"}"#);
+        let (base, hits) = server_with(Apply::Pair(same, same), 10, 31, false);
+        let mut w = Watch::start(&profile("openai-compat", &base, false));
+        assert_eq!(
+            w.take(None),
+            Some(format!(
+                "the server at {base} appears to drop tool definitions for \"m\" (it renders the same prompt with and without a tool definition): the chat template has no tool support, so the model cannot call tools in this session; `temur doctor` has the full report"
+            ))
+        );
+        assert_eq!(w.take(None), None, "said once");
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "the two renders and no completion");
+    }
+
+    /// Different rendered prompts: silent, and no completion is sent. The
+    /// completion counts would warn, so a fallback would show.
+    #[test]
+    fn silent_when_the_rendered_prompts_differ() {
+        let (base, hits) = server_with(
+            Apply::Pair(
+                (200, r#"{"prompt":"user: hi"}"#),
+                (200, r#"{"prompt":"tools: echo_text user: hi"}"#),
+            ),
+            10,
+            10,
+            false,
+        );
+        let mut w = Watch::start(&profile("openai-compat", &base, false));
+        assert_eq!(w.take(None), None);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "the two renders and no completion");
+    }
+
+    /// Planning ruling, 2026-12-23: the bare render works and the one with
+    /// the tool does not (the template throws, or the answer has no
+    /// prompt). Silent at once, with no completion pair.
+    #[test]
+    fn a_render_that_fails_only_with_the_tool_is_silent_with_no_fallback() {
+        for with_tool in [
+            (400, r#"{"error":{"message":"template threw"}}"#),
+            (500, r#"{"error":{"message":"template threw"}}"#),
+            (404, "{}"),
+            (200, "{}"),
+        ] {
+            let (base, hits) = server_with(
+                Apply::Pair((200, r#"{"prompt":"user: hi"}"#), with_tool),
+                10,
+                10,
+                false,
+            );
+            let mut w = Watch::start(&profile("openai-compat", &base, false));
+            assert_eq!(w.take(None), None, "{with_tool:?}");
+            assert_eq!(hits.load(Ordering::SeqCst), 2, "no fallback: {with_tool:?}");
+        }
+    }
+
+    /// A missing endpoint, in each of its shapes, falls back to the
+    /// completion pair and its own line.
+    #[test]
+    fn a_missing_render_endpoint_falls_back_to_the_completion_pair() {
+        for (status, body) in [
+            (404, "not found"),
+            (405, "{}"),
+            (200, r#"{"error":"Unexpected endpoint or method"}"#),
+            (200, r#"{"prompt":7}"#),
+            (200, "<html>gateway</html>"),
+        ] {
+            let (base, hits) = server_with(Apply::Always(status, body), 10, 10, false);
+            let mut w = Watch::start(&profile("openai-compat", &base, false));
+            assert_eq!(w.take(None), Some(session_warning(&base, "m", 10)), "{status} {body}");
+            assert_eq!(hits.load(Ordering::SeqCst), 3, "{status} {body}");
+        }
+    }
+
+    /// Any other status on the bare render is silent, with no fallback.
+    #[test]
+    fn a_refused_bare_render_is_silent_with_no_fallback() {
+        for status in [400, 401, 500, 503] {
+            let (base, hits) = server_with(Apply::Always(status, "{}"), 10, 10, false);
+            let mut w = Watch::start(&profile("openai-compat", &base, false));
+            assert_eq!(w.take(None), None, "{status}");
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "{status}");
+        }
+    }
+
+    /// A render that never answers ends at the deadline: nothing is said
+    /// and no completion follows.
+    #[test]
+    fn a_stalled_render_is_silent_at_the_deadline_with_no_fallback() {
+        let (base, hits) = server_with(Apply::Stalls, 10, 10, false);
+        let started = Instant::now();
+        let mut w = Watch::start_with(
+            &profile("openai-compat", &base, false),
+            Duration::from_secs(1),
+        );
+        assert_eq!(w.take(None), None);
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(900), "{waited:?}");
+        assert!(waited < Duration::from_secs(3), "{waited:?}");
+        // Give a request that should not exist time to arrive.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "no retry, no fallback");
     }
 
     #[test]
@@ -372,7 +562,7 @@ mod tests {
         let (base, hits) = server(10, 31, false);
         let mut w = Watch::start(&profile("openai-compat", &base, false));
         assert_eq!(w.take(None), None);
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "the render request (404) and the pair");
     }
 
     #[test]
@@ -407,12 +597,13 @@ mod tests {
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(900), "{waited:?}");
         assert!(waited < Duration::from_secs(10), "{waited:?}");
-        assert_eq!(hits.load(Ordering::SeqCst), 2, "no retry");
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "the render request (404), the pair, no retry");
     }
 
     #[test]
     fn a_bare_request_that_fails_skips_the_one_with_tools() {
-        // HTTP 200 with no usage block: nothing to compare against.
+        // HTTP 200 with no prompt and no usage block: the render request
+        // falls back, and the bare completion has nothing to compare.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}/v1", listener.local_addr().unwrap().port());
         let hits = Arc::new(AtomicU64::new(0));
@@ -431,7 +622,7 @@ mod tests {
         });
         let mut w = Watch::start(&profile("openai-compat", &base, false));
         assert_eq!(w.take(None), None);
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "the render request and the bare one");
     }
 
     #[test]
@@ -452,7 +643,8 @@ mod tests {
         assert!(wanted(&profile("openai-compat", &base, false)));
     }
 
-    /// A server that sends the response head and then stalls the body.
+    /// A server that sends the response head and then stalls the body,
+    /// here of the first request, the bare render.
     /// The client's whole-call timeout covers the body read, so the
     /// request ends at the deadline and the watch has nothing to say.
     /// `closed` records that the server saw its connection end.
@@ -505,7 +697,8 @@ mod tests {
         assert_eq!(closed.load(Ordering::SeqCst), 1, "the server saw the connection close");
     }
 
-    /// The two requests share ONE deadline. The bare answer takes 0.6 s
+    /// The requests share ONE deadline. This server has no render
+    /// endpoint and says so at once. The bare answer takes 0.6 s
     /// of a 1 s deadline, so the request with the tools has 0.4 s left
     /// and its connection must close about 1 s after the start. With a
     /// bound per request it would stay open until 1.6 s.
@@ -518,7 +711,14 @@ mod tests {
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             let mut buf = [0u8; 65536];
-            // First connection: the bare request, answered 0.6 s late.
+            // First connection: the render request, a 404 at once.
+            let (mut render, _) = listener.accept().unwrap();
+            let _ = render.read(&mut buf);
+            let _ = render.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            drop(render);
+            // Second connection: the bare request, answered 0.6 s late.
             let (mut bare, _) = listener.accept().unwrap();
             let _ = bare.read(&mut buf);
             std::thread::sleep(Duration::from_millis(600));
@@ -531,7 +731,7 @@ mod tests {
                 .as_bytes(),
             );
             drop(bare);
-            // Second connection: the request with the tools, never
+            // Third connection: the request with the tools, never
             // answered. Note when the client lets go of it.
             let (mut tools, _) = listener.accept().unwrap();
             let _ = tools.set_read_timeout(Some(Duration::from_secs(20)));
