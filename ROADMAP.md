@@ -1664,8 +1664,10 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   one-slot server keeps the prompt head. A server that
   answers the request without the tool with an error, or with no rendered
   prompt, still gets the two short completions.
-- Queued: measure one slot with a shared cache (`--kv-unified`) against
-  one slot without it.
+- Done (2026-12-24, kv-unified-p0): one slot with a shared cache
+  (`--kv-unified`) measured against one slot without it. Prompt reuse
+  was the same and speed was within run-to-run noise, so serve.sh is
+  unchanged.
 - Done (2026-12-24, commit "eval: the server starts with one slot by
   default"): scripts/weak_model_eval.sh now defaults to one slot to match
   serve.sh. It scored 9/9 on one slot after the v0.48.1 change to the
