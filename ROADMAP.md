@@ -1654,9 +1654,10 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   the tool list also leaves too little room for the summary at the
   default window of 8192, and tool_choice "none" did not change the
   rendered prompt on the pinned server.
-- Queued: fewer folds, by trimming large tool results harder before a
-  fold. fold-trim-p0 (2026-12-20) measured it: 10-15% of folds; its Rules
-  B and C are HELD.
+- Done (2026-12-25): fewer folds by trimming large tool results harder
+  before a fold was measured and dropped. On the smaller prompt head
+  neither rule cleared its bar: one failed in simulation (fold-trim-p1),
+  and the other failed a live A/B on task passes (fold-trim-p2).
 - Done in v0.48.0: fewer folds by a smaller prompt head (see Fewer folds
   on the compact profile).
 - Done (v0.48.1, 2026-12-23): the session-start check for dropped tools asks
