@@ -1067,6 +1067,9 @@ own identifies the exact template bytes it was measured under (a path
 alone would not: template files get fetched at a tag and hand-edited
 while a recipe is being found).
 
+The eval starts its server with one slot, as `scripts/serve.sh` does;
+`EVAL_SLOTS=server` restores llama.cpp's own count.
+
 Reading the transcripts: a notice temur prints on stderr appears in the
 plain transcript as an `[!]` line, but a nudge temur returns inside a
 tool result does not. The spreadsheet tool's xlsx-only reply and the

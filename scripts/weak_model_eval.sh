@@ -79,6 +79,12 @@
 #                            '{"enable_thinking": false}'. Unset: not passed.
 #         EVAL_SERVER_FLAGS  extra llama.cpp server flags, word-split, e.g.
 #                            '-ngl 99' for GPU offload. Unset: not passed.
+#         EVAL_SLOTS         1 (default): pass "-np 1", one server slot, as
+#                            scripts/serve.sh does. "server": pass no -np and
+#                            let llama.cpp pick its own count. No other value
+#                            is accepted: llama.cpp would split CTX evenly
+#                            between that many slots. To give a count in
+#                            EVAL_SERVER_FLAGS, set EVAL_SLOTS=server.
 #         EVAL_LLAMA_PODMAN_ARGS  extra podman run arguments for the server
 #                            container only, word-split, e.g. the WSL GPU
 #                            pass-through '--device /dev/dxg -v
@@ -129,9 +135,8 @@ MUSL_BIN="${MUSL_BIN:-/home/dev/rustcode-target/i686-unknown-linux-musl/release/
 # deliberately, never track latest.
 LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b10438}"
 # T61 queue, "the weak-model eval is a 4B-only instrument": three optional
-# knobs for driving it past that. Each is a NO-OP when unset, and with all
-# three unset the composed server argv and every header line are
-# byte-identical to before they existed.
+# knobs for driving it past that. Each is a NO-OP when unset: it adds
+# nothing to the composed server argv or to any header line.
 #   THINKING_KWARGS    passed as --chat-template-kwargs <value>, one argument,
 #                      so a JSON value containing spaces survives
 #   EVAL_SERVER_FLAGS  extra server flags, word-split on purpose (-ngl 99)
@@ -139,6 +144,9 @@ LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b10438}"
 #                      tools-* found beside MUSL_BIN
 THINKING_KWARGS="${THINKING_KWARGS:-}"
 EVAL_SERVER_FLAGS="${EVAL_SERVER_FLAGS:-}"
+# Server slots: one by default, the same shape as serve.sh's SLOTS (see the
+# header).
+EVAL_SLOTS="${EVAL_SLOTS:-1}"
 EVAL_LLAMA_PODMAN_ARGS="${EVAL_LLAMA_PODMAN_ARGS:-}"
 APP_IMG=docker.io/i386/debian:stable
 BARE_IMG=docker.io/library/busybox:stable
@@ -413,6 +421,21 @@ trap teardown EXIT INT TERM
 
 echo "==== weak-model eval: preflight ===="
 
+case "$EVAL_SLOTS" in
+    1) SLOTS_ARG="-np 1" ;;
+    server) SLOTS_ARG="" ;;
+    *) echo "FAIL: EVAL_SLOTS must be 1 or server, not: $EVAL_SLOTS (a number is refused because llama.cpp would split CTX evenly between that many slots)"; exit 1 ;;
+esac
+# Never pass two slot counts: a count in EVAL_SERVER_FLAGS needs
+# EVAL_SLOTS=server.
+if [ -n "$SLOTS_ARG" ]; then
+    for flag in $EVAL_SERVER_FLAGS; do
+        case "$flag" in
+            -np|--parallel) echo "FAIL: EVAL_SERVER_FLAGS already sets a slot count ($flag) and EVAL_SLOTS=$EVAL_SLOTS would pass a second one; set EVAL_SLOTS=server to use the one in EVAL_SERVER_FLAGS"; exit 1 ;;
+        esac
+    done
+fi
+
 [ -x "$MUSL_BIN" ] || { echo "FAIL: musl binary not found at $MUSL_BIN (build with: cargo build --release --target i686-unknown-linux-musl)"; exit 1; }
 # Every task runs /app/temur from MUSL_BIN's directory mounted at /app, so a
 # binary staged under any other name would leave each task running whatever
@@ -560,10 +583,11 @@ fi
 # inside a function so it cannot disturb the script's own positionals, and
 # because a JSON --chat-template-kwargs value contains spaces and must arrive
 # as ONE argument, which the word-splitting idiom used for $TMPL_ARG cannot
-# do. With all three knobs unset the argv is byte-identical to the line this
-# replaced: -m, -c, --jinja, the optional template, --host, --port.
+# do. With every knob unset the argv is -m, -c, -np 1, --jinja, --host,
+# --port.
 start_server() {
-    set -- -m /model.gguf -c "$CTX" --jinja
+    # shellcheck disable=SC2086  # $SLOTS_ARG is deliberately word-split
+    set -- -m /model.gguf -c "$CTX" $SLOTS_ARG --jinja
     [ -z "$CHAT_TEMPLATE_FILE" ] || set -- "$@" --chat-template-file "$TMPL_DEST"
     [ -z "$THINKING_KWARGS" ] || set -- "$@" --chat-template-kwargs "$THINKING_KWARGS"
     # shellcheck disable=SC2086  # deliberate word split: several flags
@@ -574,7 +598,7 @@ start_server() {
         -v "$MODEL_GGUF":/model.gguf:ro $TMPL_MOUNT "$LLAMA_IMAGE" "$@" >/dev/null
 }
 start_server
-echo "server starting (ctx $CTX, --jinja${CHAT_TEMPLATE_FILE:+, template $CHAT_TEMPLATE_FILE}${THINKING_KWARGS:+, chat template kwargs $THINKING_KWARGS}${EVAL_SERVER_FLAGS:+, server flags $EVAL_SERVER_FLAGS}${EVAL_LLAMA_PODMAN_ARGS:+, podman args $EVAL_LLAMA_PODMAN_ARGS})"
+echo "server starting (ctx $CTX, slots $EVAL_SLOTS, --jinja${CHAT_TEMPLATE_FILE:+, template $CHAT_TEMPLATE_FILE}${THINKING_KWARGS:+, chat template kwargs $THINKING_KWARGS}${EVAL_SERVER_FLAGS:+, server flags $EVAL_SERVER_FLAGS}${EVAL_LLAMA_PODMAN_ARGS:+, podman args $EVAL_LLAMA_PODMAN_ARGS})"
 template_banner
 
 i=0
@@ -2877,7 +2901,7 @@ done
 
 echo "==== summary ===="
 echo "  model     : $MODEL_GGUF"
-echo "  server    : $LLAMA_IMAGE, ctx $CTX, --jinja${THINKING_KWARGS:+, chat template kwargs $THINKING_KWARGS}${EVAL_SERVER_FLAGS:+, server flags $EVAL_SERVER_FLAGS}"
+echo "  server    : $LLAMA_IMAGE, ctx $CTX, slots $EVAL_SLOTS, --jinja${THINKING_KWARGS:+, chat template kwargs $THINKING_KWARGS}${EVAL_SERVER_FLAGS:+, server flags $EVAL_SERVER_FLAGS}"
 echo "  template  : $(template_desc)"
 echo "  profile   : $PROMPT_PROFILE, max_tokens $EVAL_MAX_TOKENS"
 echo "  transcripts: $EVAL_TRANSCRIPT_DIR/task<n>.run<r>.txt"

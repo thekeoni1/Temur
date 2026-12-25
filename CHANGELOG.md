@@ -2,6 +2,12 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- `scripts/weak_model_eval.sh` starts its llama.cpp server with one slot
+  by default, as `scripts/serve.sh` does. `EVAL_SLOTS=server` restores
+  llama.cpp's own count.
+
 ## v0.48.1 - 2026-12-23
 
 - Starting temur again on a llama.cpp server with one slot, the default

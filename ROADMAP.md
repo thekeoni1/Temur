@@ -1666,8 +1666,10 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   prompt, still gets the two short completions.
 - Queued: measure one slot with a shared cache (`--kv-unified`) against
   one slot without it.
-- Queued (planning to rule): whether scripts/weak_model_eval.sh
-  should default to one slot to match serve.sh.
+- Done (2026-12-24, commit "eval: the server starts with one slot by
+  default"): scripts/weak_model_eval.sh now defaults to one slot to match
+  serve.sh. It scored 9/9 on one slot after the v0.48.1 change to the
+  session-start check.
 - Done (v0.46.1, test bug found in the v0.45.8 dogfood fixes,
   2026-12-08): `cli::a_small_window_prints_the_auto_compact_notice_at_startup`
   failed whenever a server answered on 127.0.0.1:8080, because its
