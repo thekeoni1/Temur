@@ -1658,6 +1658,11 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   before a fold was measured and dropped. On the smaller prompt head
   neither rule cleared its bar: one failed in simulation (fold-trim-p1),
   and the other failed a live A/B on task passes (fold-trim-p2).
+- Done (2026-12-26, estimate-p0): the token estimate that decides when
+  to fold was checked against the server's own counts. It runs low on
+  tool results, mostly file reads, so some folds come one request later
+  than they could, but no request reached the window and none was
+  rejected. The estimate is unchanged.
 - Done in v0.48.0: fewer folds by a smaller prompt head (see Fewer folds
   on the compact profile).
 - Done (v0.48.1, 2026-12-23): the session-start check for dropped tools asks
