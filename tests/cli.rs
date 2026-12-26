@@ -1330,10 +1330,22 @@ fn approval_allow_config_restores_pre_t46_silence() {
     );
 }
 
+/// True (after saying so) when this host cannot run the key sandbox, so a
+/// test of the keyed, sandboxed route has nothing to exercise.
+fn skip_without_sandbox() -> bool {
+    if temur::tools::sandbox_available() {
+        return false;
+    }
+    eprintln!("skip: no unprivileged user namespaces in this environment");
+    true
+}
+
 #[test]
-fn approval_working_sandbox_pty_never_prompts() {
-    if !temur::tools::sandbox_available() {
-        eprintln!("skip: no unprivileged user namespaces in this environment");
+fn approval_working_sandbox_pty_asks_the_mutation_question_only() {
+    // A working sandbox answers T21's key-isolation question, not T46's
+    // mutation one: the prompt appears, in its mutation form, and the
+    // approved command runs sandboxed.
+    if skip_without_sandbox() {
         return;
     }
     let sb = sandbox();
@@ -1341,19 +1353,167 @@ fn approval_working_sandbox_pty_never_prompts() {
     let (code, out) = run_pty(
         &sb,
         &format!("--plain --mock {}", approval_fixtures()),
-        "do it\nexit\n",
+        "do it\ny\nexit\n",
         false,
     );
     assert_eq!(code, 0, "{out}");
     assert!(
-        !out.contains("[y/N]"),
-        "a working sandbox is never preempted by approval: {out}"
+        out.contains("bash approval needed:") && out.contains("[y/a/N]"),
+        "the mutation question, with its session answer offered: {out}"
+    );
+    assert!(
+        !out.contains("NO key isolation") && !out.contains("[y/N]"),
+        "a working sandbox never asks the sandbox question: {out}"
     );
     assert!(out.contains("✓ bash"), "{out}");
     assert_eq!(
         std::fs::read_to_string(sb.home.join("approval-marker.txt")).unwrap(),
         "approval-ran\n",
         "sandboxed bash still writes ordinary files"
+    );
+}
+
+#[test]
+fn approval_working_sandbox_pty_no_denies() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let sb = sandbox();
+    guarded_mock_config(&sb);
+    let (code, out) = run_pty(
+        &sb,
+        &format!("--plain --mock {}", approval_fixtures()),
+        "do it\nn\nexit\n",
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("[y/a/N]"), "{out}");
+    assert!(out.contains("✗ bash"), "denied bash is an error result: {out}");
+    assert!(out.contains("Hello, world!"), "the session continues: {out}");
+    assert!(
+        !sb.home.join("approval-marker.txt").exists(),
+        "a denied command must not run: {out}"
+    );
+}
+
+#[test]
+fn approval_working_sandbox_pty_session_allow_asks_once() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let sb = sandbox();
+    guarded_mock_config(&sb);
+    let (code, out) = run_pty(
+        &sb,
+        &format!("--plain --mock {},{}", fixture("bash_approval.sse"), approval_fixtures()),
+        "do it\na\nexit\n",
+        false,
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.matches("✓ bash").count(), 2, "both calls ran: {out}");
+    assert_eq!(
+        out.matches("bash approval needed").count(),
+        1,
+        "the session allow covers the second call: {out}"
+    );
+    assert!(out.contains("Hello, world!"), "{out}");
+}
+
+#[test]
+fn oneshot_keyed_sandboxed_bash_without_the_flag_is_refused() {
+    // A local server instead of --mock: the refusal's text goes to the
+    // model, so the request that carries it is where it can be read.
+    if skip_without_sandbox() {
+        return;
+    }
+    let sb = sandbox();
+    let key = sb.home.join("api.key");
+    std::fs::write(&key, "placeholder-not-a-real-key\n").unwrap();
+    let (base, rx) = scripted_server(vec![
+        (
+            "text/event-stream",
+            sse_tool_call(
+                "call_bash",
+                "bash",
+                &serde_json::json!({"command": "echo approval-ran > approval-marker.txt"}),
+            ),
+        ),
+        ("text/event-stream", sse_text("Done.")),
+    ]);
+    sb.write_config(&format!(
+        r#"{{"profiles":{{"k":{{"provider":"openai-compat","base_url":"{base}","model":"local-gguf","context_window":32768,"api_key_file":"{}"}}}},"profile":"k","unattended_nudge":false}}"#,
+        key.display()
+    ));
+    let mut c = sb.cmd();
+    c.env_remove("TEMUR_TEST_SANDBOX_UNAVAILABLE")
+        .args(["-p", "run the command"]);
+    let (code, stdout, stderr) = run(c, "");
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(!stdout.contains("approval needed"), "-p never prompts: {stdout}");
+    assert!(stderr.contains("✗ bash"), "the call failed: {stderr}");
+    assert!(
+        !sb.home.join("approval-marker.txt").exists(),
+        "a refused command must not run: {stderr}"
+    );
+    let results: Vec<String> = rx
+        .try_iter()
+        .filter_map(|req| {
+            let at = req.find("\r\n\r\n")?;
+            serde_json::from_str::<serde_json::Value>(&req[at + 4..]).ok()
+        })
+        .flat_map(|body| body["messages"].as_array().cloned().unwrap_or_default())
+        .filter(|m| m["role"] == "tool" && m["tool_call_id"] == "call_bash")
+        .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        results,
+        [temur::tools::mutation_refusal_text("bash")],
+        "the T46 refusal, not the sandbox one"
+    );
+}
+
+#[test]
+fn oneshot_keyed_sandboxed_bash_with_the_flag_runs_the_command() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let sb = sandbox();
+    guarded_mock_config(&sb);
+    let mut c = sb.cmd();
+    let fixtures = nudged_mock(&approval_fixtures(), "text_verified.sse");
+    c.env_remove("TEMUR_TEST_SANDBOX_UNAVAILABLE")
+        .args(["--mock", &fixtures, "--allow-mutations", "-p", "run the command"]);
+    let (code, stdout, stderr) = run(c, "");
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(stderr.contains("✓ bash"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(sb.home.join("approval-marker.txt")).unwrap(),
+        "approval-ran\n"
+    );
+}
+
+#[test]
+fn piped_plain_repl_keyed_sandboxed_bash_without_the_flag_is_refused() {
+    if skip_without_sandbox() {
+        return;
+    }
+    let sb = sandbox();
+    guarded_mock_config(&sb);
+    let mut c = sb.cmd();
+    let fixtures = nudged_mock(&approval_fixtures(), "text_verified.sse");
+    c.env_remove("TEMUR_TEST_SANDBOX_UNAVAILABLE")
+        .args(["--plain", "--mock", &fixtures]);
+    let (code, stdout, stderr) = run(c, "run the command\nexit\n");
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        !stdout.contains("approval needed"),
+        "a piped REPL must never prompt: {stdout}"
+    );
+    assert!(stdout.contains("✗ bash"), "the call failed: {stdout}");
+    assert!(stdout.contains("Hello, world!"), "the session continues: {stdout}");
+    assert!(
+        !sb.home.join("approval-marker.txt").exists(),
+        "a refused command must not run: {stdout}"
     );
 }
 

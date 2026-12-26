@@ -7,6 +7,9 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 - `scripts/weak_model_eval.sh` starts its llama.cpp server with one slot
   by default, as `scripts/serve.sh` does. `EVAL_SLOTS=server` restores
   llama.cpp's own count.
+- With a key file configured and the key sandbox working, bash now asks
+  before it runs, as the docs said, and `-p` and piped runs refuse it
+  without `--allow-mutations`.
 
 ## v0.48.1 - 2026-12-23
 

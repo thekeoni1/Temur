@@ -867,6 +867,11 @@ impl BashTool {
                 }
             }
             SandboxDecision::Sandboxed => {
+                // A working sandbox answers T21's question, not T46's:
+                // bash still mutates, so it asks here as the Plain arm does.
+                if let Some(denied) = ask_bash(&p.command, false, ctx) {
+                    return Err(denied);
+                }
                 // Mask what exists; a configured-but-missing key file has
                 // nothing to mask (and layer 1 still guards its path).
                 let masks: Vec<std::path::PathBuf> = ctx
