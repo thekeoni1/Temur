@@ -1644,9 +1644,10 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
 - Done (env-snapshot-p0): putting a short snapshot of the working
   directory and the installed tools in the first prompt was measured
   on the suite runs and not built. No run spent more than one round
-  trip looking around before it started work, so a snapshot would
-  have cost more tokens than it saved. The suite's tasks all name
-  their files; vague requests in large directories were not measured.
+  trip listing files or checking tools before it started work, so a
+  snapshot would have cost more tokens than it saved. Every task
+  prompt names at least one file; vague requests in large
+  directories were not measured.
 
 ### Faster context folds on local models (v0.45.8, 2026-12-05)
 
