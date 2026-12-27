@@ -69,7 +69,8 @@ pub const MIN_REDACTABLE_KEY_CHARS: usize = 8;
 /// of one command, which is exactly what the composition rule forbids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalSite {
-    /// Never asks (read, glob, grep, skill, the todo pair).
+    /// Changes nothing, so it never asks this question (read, glob, grep,
+    /// skill, the todo pair). An `ask` permission rule can still ask.
     None,
     /// The registry asks before dispatch (write, edit).
     Registry,

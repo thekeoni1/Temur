@@ -108,6 +108,16 @@ pub struct ApprovalPrompt {
     /// modal carries both facts and offers y/N only.
     pub no_key_sandbox: bool,
     pub danger: Option<&'static str>,
+    /// The `ask` permission rules behind the prompt, in words: named in the
+    /// modal, which then offers y/N only.
+    pub rule: Option<String>,
+}
+
+impl ApprovalPrompt {
+    /// Whether the prompt offers `a`, the answer for the whole session.
+    pub fn offers_session(&self) -> bool {
+        !self.no_key_sandbox && self.rule.is_none()
+    }
 }
 
 pub struct App {
@@ -505,8 +515,9 @@ impl App {
         // answer (or the runtime's channel teardown, which also denies).
         if let Some(prompt) = &self.approval {
             // T46 adds `a` to the answer set, and ONLY on a prompt that
-            // offers it: a composed prompt is y/N exactly as T21 was.
-            let session_offered = !prompt.no_key_sandbox;
+            // offers it: a composed prompt is y/N exactly as T21 was, and
+            // so is one an `ask` permission rule put.
+            let session_offered = prompt.offers_session();
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.approval = None;

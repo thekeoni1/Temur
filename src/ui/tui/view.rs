@@ -229,17 +229,24 @@ fn draw_transcript(app: &mut App, frame: &mut Frame, area: Rect) {
 /// wrapped command while an approval prompt is open, capped so a giant
 /// command cannot squeeze the transcript out.
 fn approval_height(app: &App, width: u16) -> u16 {
-    match &app.approval.as_ref().map(|p| p.summary.clone()) {
+    match &app.approval {
         None => 1,
-        Some(cmd) => {
+        Some(prompt) => {
             let budget = (width as usize).saturating_sub(2 + 4);
             let mut rows: usize = 1;
-            for raw in cmd.lines() {
+            for raw in prompt.summary.lines() {
                 rows += wrap(raw, budget.max(1)).len();
+            }
+            if let Some(rule) = &prompt.rule {
+                rows += wrap(&asked_by(rule), budget.max(1)).len();
             }
             (rows as u16).clamp(2, 8)
         }
     }
+}
+
+fn asked_by(rule: &str) -> String {
+    format!("asked by {rule}")
 }
 
 /// The modal approval prompt (T21, generalized by T46): question line, then
@@ -257,6 +264,8 @@ fn draw_approval(prompt: &ApprovalPrompt, frame: &mut Frame, area: Rect) {
     let yellow = Style::default().fg(Color::Yellow);
     let question = if prompt.no_key_sandbox {
         "? no key sandbox on this host: run this bash command WITHOUT it? [y/N]".to_string()
+    } else if prompt.rule.is_some() {
+        format!("? {} needs your approval: allow this once? [y/N]", prompt.tool)
     } else {
         format!("? {} wants to change your system: allow? [y/a/N]", prompt.tool)
     };
@@ -271,6 +280,12 @@ fn draw_approval(prompt: &ApprovalPrompt, frame: &mut Frame, area: Rect) {
         )));
     }
     let budget = (area.width as usize).saturating_sub(2 + 4);
+    // Before the summary, so a long command cannot push it off the modal.
+    if let Some(rule) = &prompt.rule {
+        for l in wrap(&asked_by(rule), budget.max(1)) {
+            lines.push(Line::from(Span::styled(format!("  {l}"), yellow)));
+        }
+    }
     'outer: for raw in prompt.summary.lines() {
         for l in wrap(raw, budget.max(1)) {
             if lines.len() >= area.height as usize {
@@ -376,6 +391,8 @@ fn draw_status(app: &App, frame: &mut Frame, area: Rect) {
         // the session answer it actually offers.
         let hint = if prompt.no_key_sandbox {
             "  y approve this one command · n or esc deny".to_string()
+        } else if !prompt.offers_session() {
+            "  y allow once · n or esc deny".to_string()
         } else {
             format!(
                 "  y allow once · a allow every {} this session · n or esc deny",

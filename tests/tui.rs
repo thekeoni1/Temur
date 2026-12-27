@@ -2098,6 +2098,7 @@ fn t21_prompt(command: &str) -> temur::ui::tui::app::ApprovalPrompt {
         summary: command.to_string(),
         no_key_sandbox: true,
         danger: None,
+        rule: None,
     }
 }
 
@@ -2141,6 +2142,41 @@ fn approval_prompt_renders_question_command_and_hint() {
         body.contains("y approve this one command · n or esc deny"),
         "status hint:\n{body}"
     );
+}
+
+/// A prompt an `ask` permission rule put: y/N only, and it says which rule.
+#[test]
+fn approval_prompt_for_an_ask_rule_offers_no_session_answer() {
+    let prompt = || temur::ui::tui::app::ApprovalPrompt {
+        tool: "read".to_string(),
+        summary: "read .env".to_string(),
+        no_key_sandbox: false,
+        danger: None,
+        rule: Some("a built-in permission rule (read \".env\")".to_string()),
+    };
+    let mut a = app();
+    a.busy = true;
+    a.approval = Some(prompt());
+    let body = render(&mut a, 100, 14).join("\n");
+    for line in [
+        "? read needs your approval: allow this once? [y/N]",
+        "asked by a built-in permission rule (read \".env\")",
+        "    read .env",
+        "y allow once \u{b7} n or esc deny",
+    ] {
+        assert!(body.contains(line), "{line}:\n{body}");
+    }
+    assert!(!body.contains("this session"), "{body}");
+    // `a` is not an answer here; y and n are.
+    assert_eq!(a.handle_key(key(KeyCode::Char('a'))), Action::None);
+    assert!(a.approval.is_some(), "prompt still open");
+    assert_eq!(a.handle_key(key(KeyCode::Char('y'))), Action::Approval(true));
+    a.approval = Some(prompt());
+    assert_eq!(a.handle_key(key(KeyCode::Esc)), Action::Approval(false));
+    // A long command leaves the question and the rule on screen.
+    a.approval = Some(temur::ui::tui::app::ApprovalPrompt { summary: "x ".repeat(900), ..prompt() });
+    let body = render(&mut a, 60, 14).join("\n");
+    assert!(body.contains("[y/N]") && body.contains("asked by a built-in"), "{body}");
 }
 
 /// Build a guarded session over the approval fixture plus a second text

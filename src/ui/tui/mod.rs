@@ -483,6 +483,7 @@ impl TuiUi {
                         summary: req.summary.clone(),
                         no_key_sandbox: req.no_key_sandbox,
                         danger: req.danger,
+                        rule: req.rule.clone(),
                     },
                     reply: reply_tx,
                 })

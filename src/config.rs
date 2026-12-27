@@ -320,7 +320,8 @@ pub struct Config {
     pub prompt_profile: Option<String>,
     /// T46 (D13): the interactive approval mode. `"ask"` (the DEFAULT, and
     /// `None` means ask) prompts before every mutating tool call: bash,
-    /// write, edit. `"allow"` restores pre-T46 behavior and never prompts.
+    /// write, edit. `"allow"` restores pre-T46 behavior: nothing prompts
+    /// but an `ask` permission rule ([`Config::permission`]).
     /// Any other value is a startup config error.
     ///
     /// INTERACTIVE SESSIONS ONLY. One-shot `-p` cannot prompt, so it has

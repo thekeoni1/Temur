@@ -8683,6 +8683,39 @@ fn a_denied_call_resent_unchanged_is_stopped_by_the_doom_loop_guard() {
     assert!(!target.exists(), "nothing was ever written");
 }
 
+/// The same backstop for a call a permission rule denies: no exemption, and
+/// nobody is asked.
+#[test]
+fn a_call_a_rule_denies_resent_unchanged_is_stopped_by_the_doom_loop_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("denied.lock");
+    let (mut session, requests, asked) = session_with_approvals(
+        dir.path(),
+        (0..4).map(|_| write_call(&target, "one")).collect(),
+        vec![],
+    );
+    let rule = temur::permission::Rule {
+        tool: "write".into(),
+        pattern: "*.lock".into(),
+        action: temur::permission::Action::Deny,
+        builtin: false,
+    };
+    let rules = temur::permission::PermissionSet::new(vec![rule.clone()], dir.path(), None).unwrap();
+    session.set_permissions(rules, false);
+    let events = collect_events(&mut session, "write it");
+
+    assert_eq!(requests.borrow().len(), 3, "the third identical call is stopped before it is executed");
+    assert!(asked.borrow().is_empty());
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("repeated 3 times"))),
+        "{events:?}"
+    );
+    let sent = format!("{:?}", requests.borrow()[1].messages);
+    let text = format!("{:?}", temur::tools::rule_denied_text("write", &rule));
+    assert!(sent.contains(text.trim_matches('"')), "the model is told which rule: {sent}");
+    assert!(!target.exists());
+}
+
 #[test]
 fn the_denial_wording_reaches_the_model_and_an_adjusted_call_proceeds() {
     let dir = tempfile::tempdir().unwrap();

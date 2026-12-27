@@ -44,6 +44,43 @@ impl Report<'_> {
     }
 }
 
+/// The permission rules, through the validator startup runs, and the two
+/// mistakes it cannot refuse: a rule that allows any command, and a
+/// misspelled key, which temur ignores like any unknown one.
+fn permission_check(r: &mut Report<'_>, cfg: &Config, cfg_path: &Path) -> std::io::Result<()> {
+    let keys = std::fs::read_to_string(cfg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).ok());
+    for key in keys.iter().flat_map(|m| m.keys()) {
+        if key.starts_with("perm") && key != "permission" && key != "permissions" {
+            r.warn(&format!("unknown key {key:?} in config.json is ignored; permission rules go under \"permission\""))?;
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let set = match cfg.permissions(&cwd, home.as_deref()) {
+        Ok(set) => set,
+        Err(e) => return r.fail(&format!("{e}")),
+    };
+    let (builtin, user): (Vec<_>, Vec<_>) = set.rules().partition(|r| r.builtin);
+    if user.is_empty() {
+        writeln!(r.out, "NOTE: permission rules: none in config.json")?;
+    } else {
+        r.pass(&format!("permission rules: {} from config.json", user.len()))?;
+    }
+    for rule in &user {
+        writeln!(r.out, "NOTE: permission rule: {} {}", rule.action.word(), rule.label())?;
+        if rule.allows_any_command() {
+            r.warn(&format!(
+                "permission rule allow {} lets the model run any command without asking; allow narrower commands instead",
+                rule.label()
+            ))?;
+        }
+    }
+    let builtin: Vec<String> = builtin.iter().map(|r| format!("{} {}", r.action.word(), r.label())).collect();
+    writeln!(r.out, "NOTE: built-in permission rules: {}", builtin.join(", "))
+}
+
 /// Run every check against the config at `cfg_path`. Returns `Ok(true)`
 /// iff no check FAILed (WARNs are healthy). `no_network` skips the
 /// reachability probes.
@@ -121,6 +158,7 @@ fn run_with_sandbox_probe(
     if let Err(e) = cfg.session_max_bytes() {
         r.fail(&format!("{e}"))?;
     }
+    permission_check(&mut r, &cfg, cfg_path)?;
     let profiles = match cfg.resolved_profiles() {
         Ok(p) => p,
         Err(e) => {

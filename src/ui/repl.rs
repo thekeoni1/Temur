@@ -85,6 +85,9 @@ pub fn plain_repl_mutation_policy(
 ///   this product has.
 /// - mutation only: the tool, its summary, and y / a / n, where `a` allows
 ///   that ONE tool for the rest of the session.
+///
+/// An `ask` permission rule adds a line naming itself to either form, and
+/// makes the second y/N only: the rule asks every time.
 pub fn stdin_approver(
 ) -> Box<dyn FnMut(&temur_approval::ApprovalRequest) -> temur_approval::ApprovalAnswer> {
     use temur_approval::ApprovalAnswer;
@@ -96,6 +99,9 @@ pub fn stdin_approver(
                 println!("        {line}");
             }
             println!("      it also changes your system, so it needs approval either way.");
+            if let Some(rule) = &req.rule {
+                println!("      asked by {rule}");
+            }
             if let Some(d) = req.danger {
                 println!("      !! {d}");
             }
@@ -108,10 +114,15 @@ pub fn stdin_approver(
             if let Some(d) = req.danger {
                 println!("      !! {d}");
             }
-            print!(
-                "      allow? [y/a/N] (y once, a every {} this session) ",
-                req.tool
-            );
+            if let Some(rule) = &req.rule {
+                println!("      asked by {rule}");
+                print!("      allow this once? [y/N] ");
+            } else {
+                print!(
+                    "      allow? [y/a/N] (y once, a every {} this session) ",
+                    req.tool
+                );
+            }
         }
         let _ = std::io::stdout().flush();
         let mut answer = String::new();
@@ -122,6 +133,7 @@ pub fn stdin_approver(
                 if a.eq_ignore_ascii_case("y") || a.eq_ignore_ascii_case("yes") {
                     ApprovalAnswer::AllowOnce
                 } else if !req.no_key_sandbox
+                    && req.rule.is_none()
                     && (a.eq_ignore_ascii_case("a") || a.eq_ignore_ascii_case("all"))
                 {
                     ApprovalAnswer::AllowSession

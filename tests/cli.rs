@@ -3676,3 +3676,174 @@ fn replay_colon_redirect_empties_a_read_pdf_copies_on_and_off() {
         "{result:?}"
     );
 }
+
+// -------------------------------------------------- pattern permissions
+
+/// The bash approval fixture turned into a `read` of `.env`, then a text
+/// answer. Also puts a `.env` in the working directory.
+fn env_read_fixtures(sb: &Sandbox) -> String {
+    std::fs::write(sb.home.join(".env"), "TOKEN=placeholder\n").unwrap();
+    let sse = std::fs::read_to_string(fixture("bash_approval.sse")).unwrap();
+    let mut turned = sse;
+    for (from, to) in [
+        (r#""name":"bash""#, r#""name":"read""#),
+        (r#"{\"command\": \"echo approval-ran"#, r#"{\"filePath\": \""#),
+        (r#" > approval-marker.txt\"}"#, r#".env\"}"#),
+    ] {
+        assert!(turned.contains(from), "the fixture changed: {from}");
+        turned = turned.replace(from, to);
+    }
+    let path = sb.home.join("env_read.sse");
+    std::fs::write(&path, turned).unwrap();
+    format!("{},{}", path.display(), fixture("text_simple.sse"))
+}
+
+#[test]
+fn a_bad_permission_rule_fails_startup_and_doctor_alike() {
+    let ok = r#"{"tool":"bash","pattern":"ls *","action":"allow"}"#;
+    let long = "x".repeat(1025);
+    for (rules, want) in [
+        (format!(r#"[{ok},{{"tool":"skill","pattern":"a","action":"deny"}}]"#), "permission rule 2: unknown tool \"skill\""),
+        (format!(r#"[{{"tool":"bash","pattern":"a","action":"no"}},{ok}]"#), "permission rule 1: unknown action \"no\""),
+        (format!(r#"[{ok},{{"tool":"bash","pattern":"a"}}]"#), "permission rule 2: action is missing"),
+        (format!(r#"[{ok},{{"tool":"bash","pattern":"a","action":"deny","x":1}}]"#), "permission rule 2: unknown field \"x\""),
+        (format!(r#"[{ok},{{"tool":"bash","pattern":"","action":"deny"}}]"#), "permission rule 2: pattern is empty"),
+        (format!(r#"[{ok},{{"tool":"bash","pattern":"{long}","action":"deny"}}]"#), "permission rule 2: pattern is over 1024 characters"),
+        (format!("[{}]", vec![ok; 257].join(",")), "permission: 257 rules, over the limit of 256"),
+        (r#"{"bash":"allow"}"#.to_string(), "permission: expected a list of rules"),
+    ] {
+        let sb = sandbox();
+        sb.write_config(&format!(
+            r#"{{"provider":"openai-compat","openai_compat":{{"model":"m"}},"permission":{rules}}}"#
+        ));
+        let (code, stdout, stderr) = run(sb.cmd(), "/status\n");
+        assert_ne!(code, 0, "{want}: {stdout}");
+        assert!(stderr.contains(want), "{want}: {stderr}");
+        let (code, stdout, _) = doctor(&sb);
+        assert_eq!(code, 1, "{want}: {stdout}");
+        assert!(stdout.contains(&format!("FAIL: config: {want}")), "{want}: {stdout}");
+    }
+}
+
+#[test]
+fn status_and_doctor_show_the_rules() {
+    let config = |rules: &str| {
+        format!(r#"{{"provider":"openai-compat","openai_compat":{{"model":"m"}}{rules}}}"#)
+    };
+    let sb = sandbox();
+    sb.write_config(&config(
+        r#","permission":[{"tool":"bash","pattern":"git *","action":"allow"},
+            {"tool":"bash","pattern":"git push *","action":"ask"},
+            {"tool":"read","pattern":"secrets/**","action":"deny"},
+            {"tool":"bash","pattern":"ls *","action":"allow"}],"permision":[]"#,
+    ));
+    let (code, stdout, stderr) = run(sb.cmd(), "/status\n");
+    assert_eq!(code, 0, "stdout: {stdout}\nstderr: {stderr}");
+    let at = |line: &str| stdout.find(line).unwrap_or_else(|| panic!("no {line:?} in {stdout}"));
+    let order = [
+        at("permission rules: 4 (2 allow, 1 ask, 1 deny)"),
+        at("ask read \".env\" (built-in)"),
+        at("allow read \".env.example\" (built-in)"),
+        at("allow bash \"git *\"\n"),
+        at("ask bash \"git push *\"\n"),
+        at("deny read \"secrets/**\"\n"),
+        at("allow bash \"ls *\"\n"),
+    ];
+    assert!(order.is_sorted(), "{stdout}");
+    let (code, stdout, _) = doctor(&sb);
+    assert_eq!(code, 0, "{stdout}");
+    for line in [
+        "PASS: permission rules: 4 from config.json\n",
+        "NOTE: permission rule: ask bash \"git push *\"\n",
+        "NOTE: permission rule: deny read \"secrets/**\"\n",
+        "WARN: permission rule allow bash \"git *\" lets the model run any command",
+        "WARN: unknown key \"permision\" in config.json is ignored",
+        "NOTE: built-in permission rules: ask read \".env\", ask read \".env.*\", allow read \".env.example\"",
+    ] {
+        assert!(stdout.contains(line), "{line}: {stdout}");
+    }
+    assert!(!stdout.contains("WARN: permission rule allow bash \"ls *\""), "{stdout}");
+
+    let sb = sandbox();
+    sb.write_config(&config(""));
+    let (_, stdout, _) = run(sb.cmd(), "/status\n");
+    assert!(stdout.contains("permission rules: none in config.json"), "{stdout}");
+    assert_eq!(stdout.matches("(built-in)").count(), 5, "{stdout}");
+    let (code, stdout, _) = doctor(&sb);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("NOTE: permission rules: none in config.json\n"), "{stdout}");
+    assert!(!stdout.contains("WARN: permission") && !stdout.contains("WARN: unknown key"), "{stdout}");
+}
+
+#[test]
+fn an_ask_rule_prompts_once_when_mutations_are_allowed() {
+    for (answer, ran) in [("y", true), ("a", false), ("n", false)] {
+        let sb = sandbox();
+        sb.write_config(
+            r#"{"approve_mutations":"allow","permission":[{"tool":"bash","pattern":"echo *","action":"ask"}]}"#,
+        );
+        let (code, out) = run_pty(
+            &sb,
+            &format!("--plain --mock {}", approval_fixtures()),
+            &format!("do it\n{answer}\nexit\n"),
+            true,
+        );
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.matches("bash approval needed").count(), 1, "{out}");
+        assert!(out.contains("asked by a permission rule (bash \"echo *\")"), "{out}");
+        assert!(out.contains("[y/N]") && !out.contains("[y/a/N]"), "{out}");
+        assert_eq!(sb.home.join("approval-marker.txt").exists(), ran, "{answer}: {out}");
+    }
+}
+
+#[test]
+fn reading_an_env_file_asks_by_default() {
+    for (config, answer, mark) in [
+        ("{}", "y", "✓ read"),
+        ("{}", "n", "✗ read"),
+        (r#"{"approve_mutations":"allow"}"#, "n", "✗ read"),
+    ] {
+        let sb = sandbox();
+        sb.write_config(config);
+        let fixtures = env_read_fixtures(&sb);
+        let (code, out) = run_pty(&sb, &format!("--plain --mock {fixtures}"), &format!("do it\n{answer}\nexit\n"), true);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("asked by a built-in permission rule (read \".env\")"), "{out}");
+        assert!(out.contains(mark), "{config} {answer}: {out}");
+    }
+    // The documented way to turn it off.
+    let sb = sandbox();
+    sb.write_config(
+        r#"{"permission":[{"tool":"read","pattern":".env","action":"allow"},{"tool":"read","pattern":".env.*","action":"allow"}]}"#,
+    );
+    let fixtures = env_read_fixtures(&sb);
+    let (code, out) = run_pty(&sb, &format!("--plain --mock {fixtures}"), "do it\nexit\n", true);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("✓ read") && !out.contains("approval needed"), "{out}");
+}
+
+#[test]
+fn a_run_with_nobody_to_ask_refuses_an_env_read_flag_or_not() {
+    for flag in [None, Some("--allow-mutations")] {
+        // One-shot, then a piped plain REPL.
+        for piped in [false, true] {
+            let sb = sandbox();
+            sb.write_config("{}");
+            let fixtures = env_read_fixtures(&sb);
+            let mut c = sb.cmd();
+            c.current_dir(&sb.home).args(flag).args(["--mock", &fixtures]);
+            let input = if piped {
+                c.arg("--plain");
+                "do it\nexit\n"
+            } else {
+                c.args(["-p", "do it"]);
+                ""
+            };
+            let (code, stdout, stderr) = run(c, input);
+            let out = format!("{stdout}{stderr}");
+            assert_eq!(code, 0, "{out}");
+            assert!(out.contains("✗ read"), "{flag:?} piped {piped}: {out}");
+            assert!(!out.contains("approval needed") && !out.contains("TOKEN"), "{out}");
+        }
+    }
+}

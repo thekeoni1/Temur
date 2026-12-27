@@ -405,6 +405,7 @@ fn status(ctx: &mut CommandCtx) -> Vec<AgentEvent> {
     if let Some(line) = ctx.project_instructions {
         out.push(notice(line.to_string()));
     }
+    out.extend(ctx.session.permissions().status_lines().into_iter().map(notice));
     out.push(notice(match ctx.persist_path.as_deref() {
         Some(p) => format!(
             "session file: {} · session: {}",

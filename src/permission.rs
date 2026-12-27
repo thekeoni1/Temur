@@ -594,12 +594,23 @@ impl PermissionSet {
         self.rules().any(|r| r.action == Action::Ask)
     }
 
-    /// `4 (1 allow, 2 ask, 1 deny)`, for the user's own rules.
-    pub fn user_counts(&self) -> Option<String> {
+    /// The `/status` lines: a count of the user's own rules, then every rule
+    /// in order. Empty for a set with no rules at all.
+    pub fn status_lines(&self) -> Vec<String> {
+        if self.rules.is_empty() {
+            return Vec::new();
+        }
         let n = |a: Action| self.rules().filter(|r| !r.builtin && r.action == a).count();
         let (allow, ask, deny) = (n(Action::Allow), n(Action::Ask), n(Action::Deny));
-        let total = allow + ask + deny;
-        (total > 0).then(|| format!("{total} ({allow} allow, {ask} ask, {deny} deny)"))
+        let first = match allow + ask + deny {
+            0 => "permission rules: none in config.json".to_string(),
+            total => format!("permission rules: {total} ({allow} allow, {ask} ask, {deny} deny)"),
+        };
+        let each = self.rules().map(|r| {
+            let mark = if r.builtin { " (built-in)" } else { "" };
+            format!("  {} {}{mark}", r.action.word(), r.label())
+        });
+        std::iter::once(first).chain(each).collect()
     }
 
     /// The verdict for one call, from its raw arguments. An argument that
