@@ -2186,16 +2186,16 @@ Output up to 8 MiB per stream is shown as before. read holds at most
 8,004 bytes of one line; a longer line is shown as its first 2000
 characters and `... (line truncated to 2000 chars)`, as before.
 
+The file tools refuse a path in which `..` follows a directory that does
+not exist, such as `missing/../report.xlsx`, and create nothing. After a
+directory that exists, `..` works as usual.
+
 **write is read-first.** Overwriting an existing file the session has
 not seen fails with:
 
 ```
 <path> exists but has not been read in this session. Read it first, or use edit for targeted changes.
 ```
-
-The file tools refuse a path in which `..` follows a directory that does
-not exist, such as `missing/../report.xlsx`, and create nothing. After a
-directory that exists, `..` works as usual.
 
 Reading the file, an edit that applied, or having successfully written it
 earlier in the session all count as "seen". New files are unaffected.
