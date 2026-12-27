@@ -73,7 +73,7 @@ impl Tool for EditTool {
                 "newString equals oldString: there is nothing to change. If the file already reads the way you want, do not edit it again; continue with the task.".into(),
             ));
         }
-        let path = resolve_path(ctx, &p.file_path);
+        let path = resolve_path(ctx, &p.file_path)?;
         // T18: before the read (an edit both reads and rewrites the file).
         ctx.guard.check(&path)?;
         // T64 P0a (F9): say why the file cannot be edited. "File not found"

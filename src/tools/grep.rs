@@ -94,7 +94,7 @@ impl Tool for GrepTool {
         let re = regex::Regex::new(&p.pattern)
             .map_err(|e| ToolError::InvalidInput(format!("invalid regex: {e}")))?;
         let root = match &p.path {
-            Some(path) => resolve_path(ctx, path),
+            Some(path) => resolve_path(ctx, path)?,
             None => ctx.cwd.clone(),
         };
         let include = match &p.include {

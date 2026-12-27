@@ -25,39 +25,41 @@ fn before_guard(file_path: &str, ctx: &ToolCtx) -> Result<(std::path::PathBuf, b
 /// The checks in [`before_guard`] up to read-first: resolve the path, the
 /// T18 key guard, the symlink checks, whether the path exists.
 fn before_read_first(file_path: &str, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
-    let path = resolve_path(ctx, file_path);
+    let path = resolve_path(ctx, file_path)?;
     // T18: writes deny too (overwriting a key is destruction and a
     // poisoning vector), and the check runs before create_dir_all so
     // nothing is ever created under a secrets dir.
     ctx.guard.check(&path)?;
-    // v050 (ROADMAP T64 P0a note): a dangling symlink is refused for
-    // every extension. Following it would create the link's target,
-    // which the guard above checked only as the link's own path.
-    // A link that cannot be followed for another reason (a loop) is
-    // refused too, with the reason, rather than reported later as a
-    // file created by something else.
-    if let Ok(m) = std::fs::symlink_metadata(&path) {
-        if m.file_type().is_symlink() {
-            match std::fs::metadata(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let to = std::fs::read_link(&path).map(|t| t.display().to_string()).unwrap_or_default();
-                    return Err(ToolError::failed(format!(
-                        "{} is a symbolic link to {to}, which does not exist; write does not create files through a dangling link. Write to the target path itself if that is the file you mean.",
-                        path.display()
-                    )));
-                }
-                Err(e) => {
-                    return Err(ToolError::failed(format!(
-                        "{} is a symbolic link write cannot follow ({e}); nothing was written.",
-                        path.display()
-                    )));
-                }
-                Ok(_) => {}
-            }
-        }
-    }
+    refuse_broken_link(&path, "write")?;
     let existed = path.exists();
     Ok((path, existed))
+}
+
+/// v050 (ROADMAP T64 P0a note): a dangling symlink is refused for every
+/// extension. Following it would create the link's target, which the key
+/// guard checked only as the link's own path. A link that cannot be
+/// followed for another reason (a loop) is refused too, with the reason,
+/// rather than reported later as a file created by something else. `tool`
+/// is the name the refusal gives; spreadsheet shares this since
+/// path-guard-p1.
+pub(crate) fn refuse_broken_link(path: &std::path::Path, tool: &str) -> Result<(), ToolError> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Ok(());
+    }
+    match std::fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let to = std::fs::read_link(path).map(|t| t.display().to_string()).unwrap_or_default();
+            Err(ToolError::failed(format!(
+                "{} is a symbolic link to {to}, which does not exist; {tool} does not create files through a dangling link. Write to the target path itself if that is the file you mean.",
+                path.display()
+            )))
+        }
+        Err(e) => Err(ToolError::failed(format!(
+            "{} is a symbolic link {tool} cannot follow ({e}); nothing was written.",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+    }
 }
 
 /// T19 read-first enforcement: the write prompt has always promised this
@@ -178,10 +180,13 @@ impl Tool for WriteTool {
         // and wrote as `?`. Reported only when nonzero, so the model can
         // tell the user; every other path leaves it at zero.
         let mut outside_winansi: u64 = 0;
+        // path-guard-p1: the guard once more, now that the directories exist
+        // and the path resolves in full, right before the file is opened.
+        ctx.guard.check(&target)?;
         let written = match ext.as_str() {
-            "xlsx" => super::office::write_csv_as_xlsx(&target, &p.content),
-            "docx" => super::office::write_markdown_as_docx(&target, &p.content),
-            "pdf" => super::office::write_markdown_as_pdf(&target, &p.content).map(|n| outside_winansi = n),
+            "xlsx" => super::office::csv_to_xlsx(&target, !target_existed, &p.content),
+            "docx" => super::office::markdown_to_docx(&target, !target_existed, &p.content),
+            "pdf" => super::office::markdown_to_pdf(&target, !target_existed, &p.content).map(|n| outside_winansi = n),
             _ => write_text(&target, target_existed, p.content.as_bytes()),
         };
         if let Err(e) = written {
@@ -194,14 +199,10 @@ impl Tool for WriteTool {
                 ctx.record_document_write(&target);
             }
             return Err(match &redirect {
-                Some(_) => {
-                    // A new copy that failed half-way is removed, so no
-                    // broken document is left beside the original.
-                    if !target_existed && as_document {
-                        let _ = std::fs::remove_file(&target);
-                    }
-                    ToolError::failed(format!("{e}; {} was NOT changed", path.display()))
-                }
+                // A new copy that failed half-way is already removed, so no
+                // broken document is left beside the original; one that
+                // something else created is not this call's to remove.
+                Some(_) => ToolError::failed(format!("{e}; {} was NOT changed", path.display())),
                 None => e,
             });
         }
@@ -269,7 +270,7 @@ pub(crate) fn saved_beside(original: &std::path::Path, new: &std::path::Path, co
 /// safe write (a symlink resolved first, so the link stays a link); a new
 /// file is created exclusively and removed again if its write fails.
 fn write_text(path: &std::path::Path, existed: bool, bytes: &[u8]) -> Result<(), ToolError> {
-    use super::safe_write::{self, NewFileError, WriteError};
+    use super::safe_write::{self, WriteError};
     let shown = path.display();
     let mut fill = |w: &mut dyn std::io::Write| w.write_all(bytes);
     if existed {
@@ -285,15 +286,20 @@ fn write_text(path: &std::path::Path, existed: bool, bytes: &[u8]) -> Result<(),
             })
         });
     }
-    safe_write::create_new(path, &mut fill).map_err(|e| {
-        ToolError::failed(match e {
-            NewFileError::Exists => format!("{shown} was created by something else while this write ran; read it, then write again."),
-            NewFileError::Failed { error, removed: true } => {
-                format!("{shown}: writing the new file failed ({error}); no file was left there.")
-            }
-            NewFileError::Failed { error, removed: false } => {
-                format!("{shown}: writing the new file failed ({error}); a partial file may be left there.")
-            }
-        })
+    safe_write::create_new(path, &mut fill).map_err(|e| new_file_error(path, e))
+}
+
+/// Why a new file was not written, for write and spreadsheet.
+pub(crate) fn new_file_error(path: &std::path::Path, e: super::safe_write::NewFileError) -> ToolError {
+    use super::safe_write::NewFileError;
+    let shown = path.display();
+    ToolError::failed(match e {
+        NewFileError::Exists => format!("{shown} was created by something else while this write ran; read it, then write again."),
+        NewFileError::Failed { error, removed: true } => {
+            format!("{shown}: writing the new file failed ({error}); no file was left there.")
+        }
+        NewFileError::Failed { error, removed: false } => {
+            format!("{shown}: writing the new file failed ({error}); a partial file may be left there.")
+        }
     })
 }

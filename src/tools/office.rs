@@ -2853,9 +2853,18 @@ fn parse_csv(content: &str) -> Vec<Vec<String>> {
     rows
 }
 
+/// Creates `path`, which the caller found absent, exclusively, and hands
+/// the open file to `put`: a file that appeared meanwhile is refused, not
+/// replaced, and a failed one is removed (path-guard-p1). The document
+/// writers below take `new` to say which of the two cases theirs is.
+fn put_new(path: &Path, put: &mut dyn FnMut(std::fs::File) -> Result<(), ToolError>) -> Result<(), ToolError> {
+    super::safe_write::create_new_file(path, &mut |f| put(f.try_clone()?).map_err(std::io::Error::other))
+        .map_err(|e| super::write::new_file_error(path, e))
+}
+
 /// Write CSV text as a one-sheet workbook. Used by the write tool when
 /// filePath ends in .xlsx, so no new tool and no new parameter exist.
-pub fn write_csv_as_xlsx(path: &Path, content: &str) -> Result<(), ToolError> {
+pub fn csv_to_xlsx(path: &Path, new: bool, content: &str) -> Result<(), ToolError> {
     let rows = parse_csv(content);
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
@@ -2879,9 +2888,15 @@ pub fn write_csv_as_xlsx(path: &Path, content: &str) -> Result<(), ToolError> {
             .map_err(|e| ToolError::failed(format!("temur could not write this workbook: {e}")))?;
         }
     }
-    wb.save(path)
-        .map_err(|e| ToolError::failed(format!("temur could not write this workbook: {e}")))?;
-    Ok(())
+    save_workbook(&mut wb, path, new)
+}
+
+fn save_workbook(wb: &mut rust_xlsxwriter::Workbook, path: &Path, new: bool) -> Result<(), ToolError> {
+    let failed = |e| ToolError::failed(format!("temur could not write this workbook: {e}"));
+    if new {
+        return put_new(path, &mut |f| wb.save_to_writer(f).map_err(failed));
+    }
+    wb.save(path).map_err(failed)
 }
 
 fn too_big() -> ToolError {
@@ -2971,8 +2986,13 @@ pub fn parse_a1_cell(s: &str) -> Option<(u32, u16)> {
 /// itself. A chart pointed at cells that do not exist renders as an empty
 /// frame, which looks like a temur bug to the user and tells the model
 /// nothing; saying so is the whole point.
+///
+/// `new` says the caller found nothing at `path`: the file is then created
+/// exclusively, so one that appeared meanwhile is refused, not replaced
+/// (path-guard-p1).
 pub fn write_workbook(
     path: &Path,
+    new: bool,
     sheets: &[SheetSpec],
     charts: &[ChartSpec],
 ) -> Result<(), ToolError> {
@@ -3073,9 +3093,7 @@ pub fn write_workbook(
             .map_err(|e| ToolError::failed(format!("chart: {e}")))?;
     }
 
-    wb.save(path)
-        .map_err(|e| ToolError::failed(format!("temur could not write this workbook: {e}")))?;
-    Ok(())
+    save_workbook(&mut wb, path, new)
 }
 
 /// Render a 0-indexed range back as A1, so an error names the range the
@@ -3500,7 +3518,7 @@ fn docx_document_xml(blocks: &[Block]) -> (String, Vec<(u32, u32, Option<(u32, u
 
 /// Write Markdown as a Word document. Used by the write tool when
 /// filePath ends in .docx, so no new tool and no new parameter exist.
-pub fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolError> {
+pub fn markdown_to_docx(path: &Path, new: bool, content: &str) -> Result<(), ToolError> {
     use std::io::Write;
     // T65 P2: math reads the way the screen reads it. A .docx carries
     // Unicode, so the pass substitutes everything the transcript does, plus
@@ -3515,8 +3533,6 @@ pub fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolErro
         Some(_) => (DOCX_CONTENT_TYPES_LISTS, DOCX_DOCUMENT_RELS_LISTS),
         None => (DOCX_CONTENT_TYPES, DOCX_DOCUMENT_RELS),
     };
-    let file = std::fs::File::create(path).map_err(|e| ToolError::failed(e.to_string()))?;
-    let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     let failed = |e: zip::result::ZipError| ToolError::failed(format!("temur could not write this document: {e}"));
@@ -3531,12 +3547,19 @@ pub fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolErro
     if let Some(n) = numbering.as_deref() {
         parts.push(("word/numbering.xml", n));
     }
-    for (name, body) in parts {
-        zip.start_file(name, options).map_err(failed)?;
-        zip.write_all(body.as_bytes()).map_err(io_failed)?;
+    let mut put = |file: std::fs::File| -> Result<(), ToolError> {
+        let mut zip = zip::ZipWriter::new(file);
+        for (name, body) in &parts {
+            zip.start_file(*name, options).map_err(failed)?;
+            zip.write_all(body.as_bytes()).map_err(io_failed)?;
+        }
+        zip.finish().map_err(failed)?;
+        Ok(())
+    };
+    if new {
+        return put_new(path, &mut put);
     }
-    zip.finish().map_err(failed)?;
-    Ok(())
+    put(std::fs::File::create(path).map_err(|e| ToolError::failed(e.to_string()))?)
 }
 
 // ----------------------------------------------------------- pdf writing
@@ -3816,7 +3839,7 @@ const MARGIN: i64 = 72;
 /// Write Markdown as a PDF: base-14 fonts only, US Letter, one inch
 /// margins, one content stream per page, WinAnsiEncoding. Returns how
 /// many characters had no WinAnsi slot and were written as `?`.
-pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolError> {
+pub fn markdown_to_pdf(path: &Path, new: bool, content: &str) -> Result<u64, ToolError> {
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Document, Object, Stream, StringFormat};
 
@@ -3907,6 +3930,15 @@ pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolErro
     );
     let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog_id);
+    if new {
+        put_new(path, &mut |file| {
+            let failed = |e: std::io::Error| ToolError::failed(format!("temur could not write this PDF: {e}"));
+            let mut out = std::io::BufWriter::new(file);
+            doc.save_to(&mut out).map_err(failed)?;
+            std::io::Write::flush(&mut out).map_err(failed)
+        })?;
+        return Ok(replaced);
+    }
     doc.save(path)
         .map_err(|e| ToolError::failed(format!("temur could not write this PDF: {e}")))?;
     Ok(replaced)
@@ -3915,6 +3947,56 @@ pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The document writers over a path that may exist, as most tests here
+    /// use them.
+    fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolError> {
+        markdown_to_docx(path, false, content)
+    }
+    fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolError> {
+        markdown_to_pdf(path, false, content)
+    }
+
+    /// path-guard-p1: a document the caller believes is new does not replace
+    /// a file that appeared meanwhile, in any format, and gives write's text
+    /// for that. A path that is free gets the same bytes either way.
+    fn new_document_replaces_nothing(ext: &str, write: &dyn Fn(&Path, bool) -> Result<(), ToolError>) {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(format!("b.{ext}"));
+        std::fs::write(&p, "placeholder").unwrap();
+        assert_eq!(
+            write(&p, true).unwrap_err().to_string(),
+            format!("{} was created by something else while this write ran; read it, then write again.", p.display())
+        );
+        assert_eq!(std::fs::read(&p).unwrap(), b"placeholder");
+        write(&p, false).unwrap();
+        let replaced = extract(&p, 0, 10).unwrap().0;
+        assert!(replaced.contains('7'), "{replaced}");
+        std::fs::remove_file(&p).unwrap();
+        write(&p, true).unwrap();
+        assert_eq!(extract(&p, 0, 10).unwrap().0, replaced);
+    }
+
+    #[test]
+    fn a_new_spreadsheet_workbook_replaces_nothing() {
+        let sheets = [SheetSpec { name: "S".into(), rows: vec![vec![SheetCell::Number(7.0)]] }];
+        new_document_replaces_nothing("xlsx", &|p, new| write_workbook(p, new, &sheets, &[]));
+    }
+
+    #[test]
+    fn a_new_xlsx_from_csv_replaces_nothing() {
+        new_document_replaces_nothing("xlsx", &|p, new| csv_to_xlsx(p, new, "a,7\n"));
+    }
+
+    #[test]
+    fn a_new_docx_replaces_nothing() {
+        new_document_replaces_nothing("docx", &|p, new| markdown_to_docx(p, new, "seven 7\n"));
+    }
+
+    #[test]
+    fn a_new_pdf_replaces_nothing() {
+        new_document_replaces_nothing("pdf", &|p, new| markdown_to_pdf(p, new, "seven 7\n").map(drop));
+    }
 
     /// v048: the edit view renders read's text byte for byte, for every
     /// .xlsx under tests/fixtures/office (listed, so a new fixture is

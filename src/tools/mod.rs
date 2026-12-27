@@ -1271,14 +1271,34 @@ impl Registry {
     }
 }
 
-/// Resolve a possibly-relative path against the session cwd.
-fn resolve_path(ctx: &ToolCtx, p: &str) -> PathBuf {
+/// Resolve a possibly-relative path against the session cwd. The one place
+/// where read, write, edit, spreadsheet, glob and grep turn an argument into
+/// a path.
+///
+/// path-guard-p1: a `..` whose directory does not exist is refused. Such a
+/// path names nothing until a tool creates that directory for the file's
+/// parent, and then it names a file the key guard, the read-first check and
+/// the existing-document rule never saw. With every `..` after an existing
+/// directory, the path is judged as the kernel opens it: `link/..` is the
+/// parent of the link's target. `..` is never folded as text.
+fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf, ToolError> {
     let path = PathBuf::from(p);
-    if path.is_absolute() {
-        path
-    } else {
-        ctx.cwd.join(path)
+    let path = if path.is_absolute() { path } else { ctx.cwd.join(path) };
+    let mut before = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir && !before.is_dir() {
+            // The guard first: which directories exist under a key's own
+            // is not for the model to learn.
+            ctx.guard.check(&before)?;
+            return Err(ToolError::failed(format!(
+                "{} has a `..` after {}, which is not an existing directory; nothing was read or written. Give a path without `..` through a missing directory.",
+                path.display(),
+                before.display()
+            )));
+        }
+        before.push(part);
     }
+    Ok(path)
 }
 
 /// T63 P2b: what makes two reads of a file identical: the same window

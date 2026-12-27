@@ -85,7 +85,7 @@ impl Tool for ReadTool {
         // no error, and wrote rows it had never seen. Negatives never get
         // here: the u64 parse rejects them loudly.
         let limit = p.limit.filter(|&n| n > 0).unwrap_or(DEFAULT_READ_LIMIT);
-        let path = resolve_path(ctx, &p.file_path);
+        let path = resolve_path(ctx, &p.file_path)?;
         let title = p.file_path.clone();
 
         // T18: before ANY open (is_binary opens the file too, and even

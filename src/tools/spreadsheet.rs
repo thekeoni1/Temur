@@ -55,8 +55,9 @@ struct SeriesIn {
 }
 
 /// The checks `execute` makes before it writes, in order:
-/// resolve the path, the .xlsx-name check, the T18 key guard, whether the
-/// path exists ([`before_read_first`]), then read-first ([`read_first`]).
+/// resolve the path, the .xlsx-name check, the T18 key guard, the symlink
+/// checks, whether the path exists ([`before_read_first`]), then read-first
+/// ([`read_first`]).
 /// Shared with [`SpreadsheetTool::refusal_before_ask`] so the two cannot
 /// drift. It takes `&ToolCtx` and only reads the file system, so it
 /// changes nothing.
@@ -67,9 +68,10 @@ fn before_guard(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool),
 }
 
 /// The checks in [`before_guard`] up to read-first: resolve the path, the
-/// .xlsx-name check, the T18 key guard, whether the path exists.
+/// .xlsx-name check, the T18 key guard, the symlink checks, whether the
+/// path exists.
 fn before_read_first(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, bool), ToolError> {
-    let path = resolve_path(ctx, &p.file_path);
+    let path = resolve_path(ctx, &p.file_path)?;
     // T60 P2b: this tool wrote a workbook to summary.pdf in three eval
     // runs across two binaries, and the model reported a PDF. Only a
     // .xlsx name is a workbook; anything else is refused before the
@@ -87,6 +89,8 @@ fn before_read_first(p: &Params, ctx: &ToolCtx) -> Result<(std::path::PathBuf, b
     // T18, in the same order the write tool uses it: before anything is
     // created, so nothing lands under a secrets directory.
     ctx.guard.check(&path)?;
+    // path-guard-p1: as write does, and with its text.
+    super::write::refuse_broken_link(&path, "spreadsheet")?;
     let existed = path.exists();
     Ok((path, existed))
 }
@@ -174,9 +178,9 @@ impl Tool for SpreadsheetTool {
     /// Decided before the registry asks, through `execute`'s own checks in
     /// `execute`'s order (dogfood fixes p2, P1, 2026-12-08):
     /// - a check before read-first that would fail (arguments that do not
-    ///   parse, a name that is not .xlsx, the T18 key guard): no refusal
-    ///   here; the user is asked and `execute` gives that failure, as
-    ///   before;
+    ///   parse, a name that is not .xlsx, the T18 key guard, a dangling or
+    ///   looping link): no refusal here; the user is asked and `execute`
+    ///   gives that failure, as before;
     /// - read-first: refused here, before the question. `execute` would
     ///   refuse the call whatever the answer, so asking first only cost a
     ///   question whose yes changed nothing (v0.45.8 dogfood: replacing an
@@ -256,20 +260,20 @@ impl Tool for SpreadsheetTool {
         let target = redirect.clone().unwrap_or_else(|| path.clone());
         let target_existed = if redirect.is_some() { target.exists() } else { existed };
         let own = target_existed && ctx.is_own_document_write(&target);
-        if let Err(e) = office::write_workbook(&target, &sheets, &charts) {
+        // path-guard-p1: the guard once more, as in write, right before the
+        // file is opened.
+        ctx.guard.check(&target)?;
+        if let Err(e) = office::write_workbook(&target, !target_existed, &sheets, &charts) {
             // T65 P1: what is on disk is temur's own, so the retry replaces
             // it directly. (This writer builds in memory and saves last, so
             // the file is usually untouched.)
             if own {
                 ctx.record_document_write(&target);
             }
+            // A new file that failed half-way is already removed, and one
+            // that something else created is not this call's to remove.
             return Err(match &redirect {
-                Some(_) => {
-                    if !target_existed {
-                        let _ = std::fs::remove_file(&target);
-                    }
-                    ToolError::failed(format!("{e}; {} was NOT changed", path.display()))
-                }
+                Some(_) => ToolError::failed(format!("{e}; {} was NOT changed", path.display())),
                 None => e,
             });
         }

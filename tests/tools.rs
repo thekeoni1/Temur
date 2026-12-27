@@ -7432,3 +7432,302 @@ fn a4_xlsx_no_longer_opens_after_a_copy_too_large() {
         "{out:?}"
     );
 }
+
+/// path-guard-p1: everything under `root`: each path with a file's bytes, a
+/// link's target or `dir`. Two equal trees mean a call changed nothing.
+#[cfg(unix)]
+fn tree(root: &std::path::Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let p = entry.unwrap().path();
+            let kind = std::fs::symlink_metadata(&p).unwrap().file_type();
+            let what = if kind.is_symlink() {
+                format!("link to {}", std::fs::read_link(&p).unwrap().display())
+            } else if kind.is_dir() {
+                todo.push(p.clone());
+                "dir".to_string()
+            } else {
+                format!("{:?}", std::fs::read(&p).unwrap())
+            };
+            out.push((p, what));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(unix)]
+const PLACEHOLDER_KEY: &str = "PLACEHOLDER-NOT-A-KEY\n";
+
+/// The file tools that open the path they are given, each with the file
+/// names it can write: `write` builds a document for three of its names.
+#[cfg(unix)]
+const PATH_TOOLS: [(&str, &str); 7] = [
+    ("read", "api.key"),
+    ("edit", "api.key"),
+    ("write", "api.key"),
+    ("write", "key.xlsx"),
+    ("write", "key.docx"),
+    ("write", "key.pdf"),
+    ("spreadsheet", "key.xlsx"),
+];
+
+#[cfg(unix)]
+fn path_args(tool: &str, path: &str) -> serde_json::Value {
+    match tool {
+        "read" => json!({"filePath": path}),
+        "edit" => json!({"filePath": path, "oldString": "PLACEHOLDER", "newString": "CHANGED"}),
+        "write" => json!({"filePath": path, "content": "CHANGED\n"}),
+        _ => json!({"filePath": path, "sheets": [{"name": "S", "rows": [[1]]}]}),
+    }
+}
+
+/// A project directory beside a `keys` directory, and a context whose guard
+/// is built from a config that names `keys/<name>`, as startup builds it.
+/// `proj/link` leads to `keys/sub`.
+#[cfg(unix)]
+fn key_fixture(name: &str, key_exists: bool) -> (tempfile::TempDir, std::path::PathBuf, ToolCtx) {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(base.join("proj")).unwrap();
+    std::fs::create_dir_all(base.join("keys/sub")).unwrap();
+    std::os::unix::fs::symlink(base.join("keys/sub"), base.join("proj/link")).unwrap();
+    let key = base.join("keys").join(name);
+    if key_exists {
+        std::fs::write(&key, PLACEHOLDER_KEY).unwrap();
+    }
+    let cfg: temur::config::Config = serde_json::from_value(
+        json!({"provider": "openai-compat", "openai_compat": {"model": "m", "api_key_file": key}}),
+    )
+    .unwrap();
+    let mut ctx = ToolCtx::new(base.join("proj"));
+    ctx.guard = temur::tools::KeyGuard::from_selection(
+        &cfg.resolve_base().unwrap(),
+        &cfg.resolved_profiles().unwrap(),
+    );
+    assert_eq!(ctx.guard.protected_files(), &[key]);
+    (tmp, base, ctx)
+}
+
+/// What resolve_path says about `path`, whose `..` follows `dir`.
+#[cfg(unix)]
+fn dotdot_refusal(path: &std::path::Path, dir: &std::path::Path) -> String {
+    format!(
+        "{} has a `..` after {}, which is not an existing directory; nothing was read or written. Give a path without `..` through a missing directory.",
+        path.display(),
+        dir.display()
+    )
+}
+
+/// path-guard-p1: a configured key file, there or not, is not reached by a
+/// path that goes through a missing directory and then `..`. Nothing on disk
+/// changes and the missing directory is not created.
+#[cfg(unix)]
+fn key_not_reached_past_a_missing_directory(key_exists: bool) {
+    let mut wrong = Vec::new();
+    for (tool, name) in PATH_TOOLS {
+        for (shape, missing) in [
+            ("{base}/missing/../keys/{name}", "{base}/missing"),
+            ("missing/../../keys/{name}", "{base}/proj/missing"),
+            ("link/../missing/../{name}", "{base}/proj/link/../missing"),
+        ] {
+            let (_tmp, base, mut ctx) = key_fixture(name, key_exists);
+            let fill = |s: &str| s.replace("{base}", base.to_str().unwrap()).replace("{name}", name);
+            let (path, missing) = (fill(shape), fill(missing));
+            let before = tree(&base);
+            let got = run(&Registry::standard(), &mut ctx, tool, path_args(tool, &path));
+            if tree(&base) != before {
+                wrong.push(format!("{tool} {shape} ({name}): the disk changed"));
+            }
+            // A guard refusal is as good; the third shape's directory is
+            // under the key's own, so that is the one it gets.
+            let want = if shape.starts_with("link") {
+                format!("access to {missing} is blocked: configured key files are not readable by tools (key isolation)")
+            } else {
+                dotdot_refusal(&ctx.cwd.join(&path), std::path::Path::new(&missing))
+            };
+            match got {
+                Err(e) if e.to_string() == want => {}
+                Err(e) => wrong.push(format!("{tool} {shape} ({name}): refused with {e}")),
+                Ok(o) => wrong.push(format!("{tool} {shape} ({name}): ran, {}", o.output)),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_key_is_not_reached_past_a_missing_directory() {
+    key_not_reached_past_a_missing_directory(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absent_key_is_not_created_past_a_missing_directory() {
+    key_not_reached_past_a_missing_directory(false);
+}
+
+/// path-guard-p1: no file tool creates a key file through a dangling link;
+/// spreadsheet refuses with write's text.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_to_an_absent_key_creates_nothing() {
+    let mut wrong = Vec::new();
+    for (tool, name) in PATH_TOOLS {
+        let (_tmp, base, mut ctx) = key_fixture(name, false);
+        let (key, link) = (base.join("keys").join(name), base.join("proj").join(name));
+        std::os::unix::fs::symlink(&key, &link).unwrap();
+        let before = tree(&base);
+        let got = run(&Registry::standard(), &mut ctx, tool, path_args(tool, name));
+        if tree(&base) != before {
+            wrong.push(format!("{tool} ({name}): the disk changed"));
+        }
+        let want = match tool {
+            "read" | "edit" => format!("File not found: {}", link.display()),
+            _ => format!(
+                "{} is a symbolic link to {}, which does not exist; {tool} does not create files through a dangling link. Write to the target path itself if that is the file you mean.",
+                link.display(),
+                key.display()
+            ),
+        };
+        match got {
+            Err(e) if e.to_string() == want => {}
+            Err(e) => wrong.push(format!("{tool} ({name}): refused with {e}")),
+            Ok(o) => wrong.push(format!("{tool} ({name}): ran, {}", o.output)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// path-guard-p1: a link that leads nowhere else, a loop, is refused by
+/// spreadsheet as write refuses it.
+#[cfg(unix)]
+#[test]
+fn spreadsheet_refuses_a_looping_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("loop.xlsx");
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    let mut ctx = ctx_in(dir.path());
+    let err = run(&Registry::standard(), &mut ctx, "spreadsheet", path_args("spreadsheet", "loop.xlsx"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(" is a symbolic link spreadsheet cannot follow ("), "{err}");
+    assert!(err.ends_with("); nothing was written."), "{err}");
+}
+
+/// path-guard-p1: with no key configured at all, an existing file this
+/// session has not read is not replaced past a missing directory. Before,
+/// it was, for the three names write and spreadsheet build documents for.
+#[cfg(unix)]
+#[test]
+fn an_unread_file_is_not_replaced_past_a_missing_directory() {
+    let mut wrong = Vec::new();
+    for (tool, name) in [
+        ("spreadsheet", "data.xlsx"),
+        ("write", "data.xlsx"),
+        ("write", "data.docx"),
+        ("write", "data.pdf"),
+        ("write", "data.txt"),
+        ("edit", "data.txt"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(name);
+        std::fs::write(&file, "PLACEHOLDER: the user's own data\n").unwrap();
+        let before = tree(dir.path());
+        let mut ctx = ctx_in(dir.path());
+        let path = format!("missing/../{name}");
+        let got = run(&Registry::standard(), &mut ctx, tool, path_args(tool, &path));
+        if tree(dir.path()) != before {
+            wrong.push(format!("{tool} {path}: the disk changed"));
+        }
+        let want = dotdot_refusal(&dir.path().join(&path), &dir.path().join("missing"));
+        match got {
+            Err(e) if e.to_string() == want => {}
+            Err(e) => wrong.push(format!("{tool} {path}: refused with {e}")),
+            Ok(o) => wrong.push(format!("{tool} {path}: ran, {}", o.output)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// path-guard-p1: the check is on the directory before each `..`, however
+/// the path is spelled, and it holds for all six file tools.
+#[cfg(unix)]
+#[test]
+fn every_dotdot_needs_an_existing_directory_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    std::fs::create_dir(base.join("sub")).unwrap();
+    std::fs::write(base.join("f.txt"), "PLACEHOLDER\n").unwrap();
+    std::os::unix::fs::symlink(base.join("nowhere"), base.join("dangling")).unwrap();
+    let before = tree(base);
+    let reg = Registry::standard();
+    for (path, stops_at) in [
+        ("missing/../f.txt", "missing"),
+        ("missing/./../f.txt", "missing"),
+        ("missing//../f.txt", "missing"),
+        ("a/b/../../f.txt", "a/b"),
+        ("sub/../missing/../f.txt", "sub/../missing"),
+        ("sub/missing/..", "sub/missing"),
+        ("f.txt/../f.txt", "f.txt"),
+        ("dangling/../f.txt", "dangling"),
+    ] {
+        let want = dotdot_refusal(&base.join(path), &base.join(stops_at));
+        for tool in ["read", "edit", "write", "glob", "grep"] {
+            let args = match tool {
+                "glob" => json!({"pattern": "*", "path": path}),
+                "grep" => json!({"pattern": "PLACEHOLDER", "path": path}),
+                _ => path_args(tool, path),
+            };
+            let mut ctx = ctx_in(base);
+            let err = run(&reg, &mut ctx, tool, args).unwrap_err().to_string();
+            // Path::display keeps `./` and `//`, so the two texts agree.
+            assert_eq!(err, want, "{tool} {path}");
+        }
+    }
+    assert_eq!(tree(base), before);
+}
+
+/// path-guard-p1: what must go on working: `..` after a directory that
+/// exists, a new file in new directories, and `..` after a linked directory,
+/// which leads to the parent of the link's target, as the kernel opens it.
+#[cfg(unix)]
+#[test]
+fn paths_with_an_existing_directory_before_dotdot_still_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    std::fs::create_dir_all(base.join("proj/sub")).unwrap();
+    std::fs::create_dir_all(base.join("other/deep")).unwrap();
+    std::os::unix::fs::symlink(base.join("other/deep"), base.join("proj/link")).unwrap();
+    let proj = base.join("proj");
+    let reg = Registry::standard();
+    for (tool, path, lands) in [
+        ("write", "sub/../x.txt", "proj/x.txt"),
+        ("write", "new/dir/x.txt", "proj/new/dir/x.txt"),
+        ("write", "sub/../new2/dir/x.docx", "proj/new2/dir/x.docx"),
+        ("write", "link/../x.txt", "other/x.txt"),
+        ("write", "../up.txt", "up.txt"),
+        ("spreadsheet", "sub/../x.xlsx", "proj/x.xlsx"),
+        ("spreadsheet", "new3/dir/x.xlsx", "proj/new3/dir/x.xlsx"),
+        ("spreadsheet", "link/../x.xlsx", "other/x.xlsx"),
+    ] {
+        let mut ctx = ctx_in(&proj);
+        assert!(!base.join(lands).exists(), "{path}");
+        let out = run(&reg, &mut ctx, tool, path_args(tool, path)).unwrap();
+        assert!(out.output.starts_with("Created "), "{}", out.output);
+        assert!(base.join(lands).is_file(), "{tool} {path}");
+        run(&reg, &mut ctx, "read", json!({"filePath": path})).unwrap();
+    }
+    assert!(!proj.join("x").exists());
+    // The guard judges the same path the same way: link/.. is keys here.
+    let (_tmp, base, mut ctx) = key_fixture("key.xlsx", true);
+    let before = tree(&base);
+    for tool in ["read", "write", "spreadsheet"] {
+        let err = run(&reg, &mut ctx, tool, path_args(tool, "link/../key.xlsx")).unwrap_err().to_string();
+        assert!(err.contains("key isolation"), "{tool}: {err}");
+    }
+    assert_eq!(tree(&base), before);
+}
