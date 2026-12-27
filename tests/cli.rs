@@ -3711,6 +3711,7 @@ fn a_bad_permission_rule_fails_startup_and_doctor_alike() {
         (format!(r#"[{ok},{{"tool":"bash","pattern":"{long}","action":"deny"}}]"#), "permission rule 2: pattern is over 1024 characters"),
         (format!("[{}]", vec![ok; 257].join(",")), "permission: 257 rules, over the limit of 256"),
         (r#"{"bash":"allow"}"#.to_string(), "permission: expected a list of rules"),
+        ("null".to_string(), "permission: expected a list of rules"),
     ] {
         let sb = sandbox();
         sb.write_config(&format!(

@@ -2764,12 +2764,12 @@ matches.
   treated as if no rule matched it. The name counts as typed:
   `/usr/bin/git status` does not match `git status *`.
 - `deny` and `ask` need one matching segment. They also look inside
-  quotes and past a leading `X=1`, `env`, `command`, `exec` or directory,
-  so `deny` on `rm *` refuses `X=1 /bin/rm x` and also
+  quotes and past a leading `X=1`, `env`, `command`, `exec` or absolute
+  directory, so `deny` on `rm *` refuses `X=1 /bin/rm x` and also
   `echo "a; rm x"`.
 
-A `deny` is best effort. `deny` on `rm *` does not catch `sh -c 'rm x'`,
-`env -i rm x`, `find . -delete` or a Python script.
+A `deny` is best effort. `deny` on `rm *` does not catch `./rm x`,
+`sh -c 'rm x'`, `env -i rm x`, `find . -delete` or a Python script.
 
 Three warnings before you write an `allow`:
 

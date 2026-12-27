@@ -405,3 +405,36 @@ fn a_symlink_does_not_get_around_a_deny() {
     let err = call(&mut ctx, "grep", json!({"pattern": "needle", "path": "link"})).unwrap_err();
     assert_eq!(err, denied("grep", "read \"secrets/**\""));
 }
+
+/// serde fills a struct from a JSON array by position, so an array would
+/// reach the tool past rules that look arguments up by name.
+#[test]
+fn a_call_whose_arguments_are_not_an_object_is_refused() {
+    let refused = "The tool was called with invalid arguments: expected a JSON object. Please rewrite the input so it satisfies the expected schema.";
+    for rules in [&[("*", "*", Deny)][..], &[]] {
+        let (dir, mut ctx) = project(rules);
+        std::fs::write(dir.path().join(".env"), "A=1\n").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        let before = listing(dir.path());
+        let asked = answering(&mut ctx, ApprovalAnswer::AllowOnce);
+        let new = dir.path().join("new.txt").display().to_string();
+        for (tool, input) in [
+            ("read", json!([".env"])),
+            ("read", json!([".env", null, null])),
+            ("read", json!(["a.txt", null, null])),
+            ("write", json!([new, "x"])),
+            ("edit", json!(["a.txt", "one", "two", null])),
+            ("bash", json!(["echo x > made-by-bash", null, null])),
+            ("glob", json!(["*", null])),
+            ("grep", json!(["one", null, null])),
+            ("todowrite", json!([[]])),
+            ("read", json!(null)),
+            ("read", json!("a.txt")),
+        ] {
+            let shown = input.to_string();
+            assert_eq!(call(&mut ctx, tool, input).unwrap_err(), refused, "{tool} {shown}");
+        }
+        assert_eq!(listing(dir.path()), before);
+        assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+    }
+}

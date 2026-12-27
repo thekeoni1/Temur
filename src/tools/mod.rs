@@ -976,8 +976,9 @@ pub trait Tool {
     }
     /// T46: does this tool mutate, and who asks about it? Default `None`
     /// keeps every read-only tool (read, glob, grep, skill, the todo pair)
-    /// out of the approval path by construction rather than by a name list
-    /// that could drift from the registry.
+    /// out of the mutation question by construction rather than by a name
+    /// list that could drift from the registry. An `ask` permission rule
+    /// can still ask about one.
     fn approval_site(&self) -> ApprovalSite {
         ApprovalSite::None
     }
@@ -1358,6 +1359,12 @@ impl Registry {
         let tool = self
             .offered(name)
             .ok_or_else(|| ToolError::InvalidInput(format!("unknown tool: {name}")))?;
+        // The rules and the prompts look arguments up by name, but serde
+        // also fills a struct from an array, by position. Such a call would
+        // run without either having seen its path or command.
+        if !input.is_object() {
+            return Err(ToolError::InvalidInput("expected a JSON object".into()));
+        }
         // The permission rules, for every tool at this one place. A deny
         // ends the call here, before any prompt, session allow or flag is
         // looked at; the rest travels in `ctx` to whoever asks.

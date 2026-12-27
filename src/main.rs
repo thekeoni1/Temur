@@ -846,7 +846,8 @@ fn repl(
         // T46: and since it cannot ask, it REFUSES. The first mutating call
         // fails loud naming --allow-mutations and the config key, which is
         // the operator's decision recorded as such: a run with nobody to ask
-        // denies rather than assumes. Read-only -p runs are untouched.
+        // denies rather than assumes. This refusal does not touch read-only
+        // calls; an `ask` permission rule can still refuse one.
         if approve_ask {
             session.set_refuse_mutations(true);
         }

@@ -280,6 +280,11 @@ pub fn probed_context_notice_from(n: u64, source: &str) -> String {
     )
 }
 
+/// Deserialize a key that is there, so that an explicit null is `Some`.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
+}
+
 /// Loaded from ~/.config/temur/config.json (or $XDG_CONFIG_HOME).
 /// Unknown fields are tolerated so old binaries accept newer configs.
 #[derive(Debug, Clone, Deserialize)]
@@ -406,7 +411,9 @@ pub struct Config {
     /// ([`Config::permission_rules`]). Global config only: a project file
     /// that could say `allow` would let a cloned repository approve its own
     /// commands.
-    #[serde(alias = "permissions")]
+    // `present` keeps an explicit null, which is a mistake to report and
+    // not the same as leaving the key out.
+    #[serde(alias = "permissions", deserialize_with = "present")]
     pub permission: Option<serde_json::Value>,
 }
 
@@ -1695,6 +1702,10 @@ mod tests {
         assert!(c.permission_rules().unwrap_err().to_string().contains("over the limit of 256"));
         let c: Config = serde_json::from_str(r#"{"permission": {"bash": "allow"}}"#).unwrap();
         assert!(c.permission_rules().unwrap_err().to_string().contains("expected a list"));
+        for key in ["permission", "permissions"] {
+            let c: Config = serde_json::from_str(&format!(r#"{{"{key}": null}}"#)).unwrap();
+            assert!(c.permission_rules().unwrap_err().to_string().contains("expected a list"), "{key}");
+        }
     }
 
     // ------------------------------------------------------- T8: profiles
