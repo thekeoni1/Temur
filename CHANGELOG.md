@@ -10,6 +10,17 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 - With a key file configured and the key sandbox working, bash now asks
   before it runs, as the docs said, and `-p` and piped runs refuse it
   without `--allow-mutations`.
+- File tools refuse a path that goes through a missing directory and then
+  `..`, such as `missing/../report.xlsx`. Before, `spreadsheet` and
+  `write` could replace an existing .xlsx, .docx or .pdf file that way
+  (`spreadsheet` only .xlsx) without the usual checks, and `write` could
+  create a file where a key file was configured but absent. An existing
+  configured key file was reachable only if its name ended in one of those
+  three; no key could be read.
+- `spreadsheet` no longer creates a file through a symlink whose target
+  does not exist, as `write` already did not. When either tool creates an
+  .xlsx, .docx or .pdf file, it no longer replaces one that appeared while
+  it ran.
 
 ## v0.48.1 - 2026-12-23
 
