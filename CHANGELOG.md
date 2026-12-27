@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.48.2 - 2026-12-27
 
 - `scripts/weak_model_eval.sh` starts its llama.cpp server with one slot
   by default, as `scripts/serve.sh` does. `EVAL_SLOTS=server` restores
