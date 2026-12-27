@@ -400,6 +400,13 @@ pub struct Config {
     /// startup prune of old copies. `None` and `true` keep it on. Base
     /// config only, like `unattended_nudge` above.
     pub document_copies: Option<bool>,
+    /// Pattern permissions: a list of `{tool, pattern, action}` rules, kept
+    /// raw here so that an error can name the rule
+    /// ([`Config::permission_rules`]). Global config only: a project file
+    /// that could say `allow` would let a cloned repository approve its own
+    /// commands.
+    #[serde(alias = "permissions")]
+    pub permission: Option<serde_json::Value>,
 }
 
 /// One named profile: a nickname bundling provider + model + endpoint +
@@ -683,6 +690,7 @@ impl Default for Config {
             auto_compact: None,
             unattended_nudge: None,
             document_copies: None,
+            permission: None,
         }
     }
 }
@@ -764,6 +772,65 @@ impl Config {
     /// shows. On unless the config says `"document_copies": false`.
     pub fn document_copies_enabled(&self) -> bool {
         self.document_copies.unwrap_or(true)
+    }
+
+    /// The user's permission rules, in order. Any mistake is an error naming
+    /// the rule by number, never a skipped rule: a dropped deny would look
+    /// like a working one.
+    pub fn permission_rules(&self) -> Result<Vec<crate::permission::Rule>, crate::error::Error> {
+        use crate::permission::{Action, Rule, MAX_PATTERN_CHARS, MAX_RULES, TOOLS};
+        let bad = crate::error::Error::Config;
+        let Some(value) = &self.permission else {
+            return Ok(Vec::new());
+        };
+        let list = value
+            .as_array()
+            .ok_or_else(|| bad("permission: expected a list of rules".into()))?;
+        if list.len() > MAX_RULES {
+            return Err(bad(format!("permission: {} rules, over the limit of {MAX_RULES}", list.len())));
+        }
+        let mut rules = Vec::with_capacity(list.len());
+        for (i, entry) in list.iter().enumerate() {
+            let err = |what: String| bad(format!("permission rule {}: {what}", i + 1));
+            let fields = entry
+                .as_object()
+                .ok_or_else(|| err("expected an object with tool, pattern and action".into()))?;
+            if let Some(extra) = fields.keys().find(|k| !matches!(k.as_str(), "tool" | "pattern" | "action")) {
+                return Err(err(format!("unknown field {extra:?} (expected tool, pattern and action)")));
+            }
+            let text = |name: &str| {
+                fields
+                    .get(name)
+                    .ok_or_else(|| err(format!("{name} is missing")))?
+                    .as_str()
+                    .ok_or_else(|| err(format!("{name} must be a string")))
+            };
+            let (tool, pattern, action) = (text("tool")?, text("pattern")?, text("action")?);
+            if tool != "*" && !TOOLS.contains(&tool) {
+                return Err(err(format!("unknown tool {tool:?} (expected {} or *)", TOOLS.join(", "))));
+            }
+            if pattern.trim().is_empty() {
+                return Err(err("pattern is empty".into()));
+            }
+            if pattern.chars().count() > MAX_PATTERN_CHARS {
+                return Err(err(format!("pattern is over {MAX_PATTERN_CHARS} characters")));
+            }
+            let action = Action::parse(action)
+                .ok_or_else(|| err(format!("unknown action {action:?} (expected \"allow\", \"ask\" or \"deny\")")))?;
+            rules.push(Rule { tool: tool.into(), pattern: pattern.into(), action, builtin: false });
+        }
+        Ok(rules)
+    }
+
+    /// The rules a session in `cwd` runs with, built-in ones included. The
+    /// one validator: startup and doctor both call it.
+    pub fn permissions(
+        &self,
+        cwd: &std::path::Path,
+        home: Option<&std::path::Path>,
+    ) -> Result<crate::permission::PermissionSet, crate::error::Error> {
+        crate::permission::PermissionSet::new(self.permission_rules()?, cwd, home)
+            .map_err(crate::error::Error::Config)
     }
 
     /// Resolve and validate EVERY named profile eagerly. Called at startup so
@@ -1578,6 +1645,55 @@ mod tests {
             serde_json::from_str(r#"{"model":"claude-opus-4-8","future_field":123}"#).unwrap();
         assert_eq!(c.model, "claude-opus-4-8");
         assert_eq!(c.max_tokens, DEFAULT_MAX_TOKENS); // default preserved
+    }
+
+    // -------------------------------------------------- pattern permissions
+
+    #[test]
+    fn permission_rules_parse_in_order_under_either_key() {
+        use crate::permission::Action;
+        for key in ["permission", "permissions"] {
+            let c: Config = serde_json::from_str(&format!(
+                r#"{{"{key}": [{{"tool":"bash","pattern":"git status *","action":"allow"}},
+                              {{"tool":"*","pattern":"@outside","action":"ask"}}]}}"#
+            ))
+            .unwrap();
+            let rules = c.permission_rules().unwrap();
+            assert_eq!(rules.len(), 2, "{key}");
+            assert_eq!((rules[0].tool.as_str(), rules[0].action), ("bash", Action::Allow));
+            assert_eq!((rules[1].pattern.as_str(), rules[1].action), ("@outside", Action::Ask));
+        }
+        assert!(Config::default().permission_rules().unwrap().is_empty());
+        let both = r#"{"permission": [], "permissions": []}"#;
+        assert!(serde_json::from_str::<Config>(both).is_err(), "both keys at once is an error");
+    }
+
+    #[test]
+    fn a_bad_permission_rule_is_an_error_naming_it() {
+        let ok = r#"{"tool":"bash","pattern":"ls","action":"allow"}"#;
+        let long = "x".repeat(crate::permission::MAX_PATTERN_CHARS + 1);
+        for (rule, want) in [
+            (r#"{"tool":"skill","pattern":"a","action":"deny"}"#.to_string(), "unknown tool \"skill\""),
+            (r#"{"tool":"todowrite","pattern":"a","action":"deny"}"#.into(), "unknown tool \"todowrite\""),
+            (r#"{"tool":"bash","pattern":"a","action":"block"}"#.into(), "unknown action \"block\""),
+            (r#"{"tool":"bash","pattern":"a"}"#.into(), "action is missing"),
+            (r#"{"tool":"bash","action":"deny"}"#.into(), "pattern is missing"),
+            (r#"{"pattern":"a","action":"deny"}"#.into(), "tool is missing"),
+            (r#"{"tool":"bash","pattern":"a","action":"deny","note":"x"}"#.into(), "unknown field \"note\""),
+            (r#"{"tool":"bash","pattern":"","action":"deny"}"#.into(), "pattern is empty"),
+            (r#"{"tool":"bash","pattern":["a"],"action":"deny"}"#.into(), "pattern must be a string"),
+            (format!(r#"{{"tool":"bash","pattern":"{long}","action":"deny"}}"#), "over 1024 characters"),
+            (r#""bash""#.into(), "expected an object"),
+        ] {
+            let c: Config = serde_json::from_str(&format!(r#"{{"permission": [{ok}, {rule}]}}"#)).unwrap();
+            let err = c.permission_rules().unwrap_err().to_string();
+            assert!(err.contains("permission rule 2: ") && err.contains(want), "{rule}: {err}");
+        }
+        let many = vec![ok; crate::permission::MAX_RULES + 1].join(",");
+        let c: Config = serde_json::from_str(&format!(r#"{{"permission": [{many}]}}"#)).unwrap();
+        assert!(c.permission_rules().unwrap_err().to_string().contains("over the limit of 256"));
+        let c: Config = serde_json::from_str(r#"{"permission": {"bash": "allow"}}"#).unwrap();
+        assert!(c.permission_rules().unwrap_err().to_string().contains("expected a list"));
     }
 
     // ------------------------------------------------------- T8: profiles
