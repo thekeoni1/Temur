@@ -13,14 +13,15 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 - File tools refuse a path that goes through a missing directory and then
   `..`, such as `missing/../report.xlsx`. Before, `spreadsheet` and
   `write` could replace an existing .xlsx, .docx or .pdf file that way
-  (`spreadsheet` only .xlsx) without the usual checks, and `write` could
+  (`spreadsheet` only .xlsx) without the usual checks, and both could
   create a file where a key file was configured but absent. An existing
   configured key file was reachable only if its name ended in one of those
   three; no key could be read.
 - `spreadsheet` no longer creates a file through a symlink whose target
   does not exist, as `write` already did not. When either tool creates an
-  .xlsx, .docx or .pdf file, it no longer replaces one that appeared while
-  it ran.
+  .xlsx, .docx or .pdf file, it now refuses if a file has appeared under
+  that name since it checked. Another program that swaps the name or its
+  directory at that very moment can still get a file replaced.
 
 ## v0.48.1 - 2026-12-23
 
