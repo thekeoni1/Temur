@@ -192,22 +192,6 @@ pub(crate) fn create_new_with(
     fill: Fill,
     sync: &dyn Fn(&File) -> io::Result<()>,
 ) -> Result<(), NewFileError> {
-    create_file_with(path, &mut |f| fill(f), sync)
-}
-
-/// [`create_new`] for a writer that needs the file itself.
-pub(crate) fn create_new_file(
-    path: &Path,
-    fill: &mut dyn FnMut(&mut File) -> io::Result<()>,
-) -> Result<(), NewFileError> {
-    create_file_with(path, fill, &File::sync_all)
-}
-
-fn create_file_with(
-    path: &Path,
-    fill: &mut dyn FnMut(&mut File) -> io::Result<()>,
-    sync: &dyn Fn(&File) -> io::Result<()>,
-) -> Result<(), NewFileError> {
     let mut f = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(NewFileError::Exists),
@@ -217,8 +201,14 @@ fn create_file_with(
     match result {
         Ok(()) => Ok(()),
         Err(e) => {
+            // Only the file this call created: something may have put
+            // another one under the name since (path-guard-p1).
+            use std::os::unix::fs::MetadataExt;
+            let id = |m: Metadata| (m.dev(), m.ino());
+            let ours = f.metadata().ok().map(id);
+            let there = std::fs::symlink_metadata(path).ok().map(id);
+            let removed = ours.is_some() && ours == there && std::fs::remove_file(path).is_ok();
             drop(f);
-            let removed = std::fs::remove_file(path).is_ok();
             Err(NewFileError::Failed { error: e.to_string(), removed })
         }
     }

@@ -7731,3 +7731,35 @@ fn paths_with_an_existing_directory_before_dotdot_still_work() {
     }
     assert_eq!(tree(&base), before);
 }
+
+/// path-guard-p1: a workbook that cannot be built leaves no file at a new
+/// path and gives its own reason; at an existing workbook's path it leaves
+/// that one as it was and no copy beside it.
+#[cfg(unix)]
+#[test]
+fn a_workbook_that_cannot_be_built_leaves_nothing() {
+    let reg = Registry::standard();
+    let too_wide = ",".repeat(16_384);
+    for (tool, args, reason) in [
+        ("write", json!({"filePath": "b.xlsx", "content": too_wide}), "more rows or columns than a worksheet can hold"),
+        (
+            "spreadsheet",
+            json!({"filePath": "b.xlsx", "sheets": [{"name": "S", "rows": [[1]]}],
+                "charts": [{"sheet": "S", "chartType": "line", "series": [{"values": "B2:B99"}]}]}),
+            "B2:B99",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx_in(dir.path());
+        let err = run(&reg, &mut ctx, tool, args.clone()).unwrap_err().to_string();
+        assert!(err.contains(reason) && !err.contains("writing the new file failed"), "{tool}: {err}");
+        assert_eq!(tree(dir.path()), [], "{tool}");
+
+        std::fs::copy(office_fixture("sample-timesheet.xlsx"), dir.path().join("b.xlsx")).unwrap();
+        run(&reg, &mut ctx, "read", json!({"filePath": "b.xlsx"})).unwrap();
+        let before = tree(dir.path());
+        let err = run(&reg, &mut ctx, tool, args).unwrap_err().to_string();
+        assert!(err.contains(reason) && err.contains("was NOT changed"), "{tool}: {err}");
+        assert_eq!(tree(dir.path()), before, "{tool}");
+    }
+}

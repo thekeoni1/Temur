@@ -263,7 +263,10 @@ impl Tool for SpreadsheetTool {
         // path-guard-p1: the guard once more, as in write, right before the
         // file is opened.
         ctx.guard.check(&target)?;
-        if let Err(e) = office::write_workbook(&target, !target_existed, &sheets, &charts) {
+        let saved = super::write::save_document(&target, target_existed, &mut || {
+            office::write_workbook(&target, &sheets, &charts)
+        });
+        if let Err(e) = saved {
             // T65 P1: what is on disk is temur's own, so the retry replaces
             // it directly. (This writer builds in memory and saves last, so
             // the file is usually untouched.)
