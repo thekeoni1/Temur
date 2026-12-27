@@ -55,8 +55,8 @@ fn run() -> Result<ExitCode, error::Error> {
     let mut add: Option<String> = None;
     // --allow-mutations (T46): the flag form of `"approve_mutations":
     // "allow"`. Interactive sessions stop asking; one-shot -p stops
-    // refusing. It can only ever WIDEN what is permitted, so there is no
-    // deny-side conflict to resolve between it and the config.
+    // refusing. It answers the mutation question only: an `ask` or `deny`
+    // permission rule from the config still applies.
     let mut allow_mutations = false;
     // T55: refuse a repository's TEMUR.md / AGENTS.md for this run. The
     // flag WINS over the config key, in both directions of the config.
@@ -1218,7 +1218,8 @@ Session options:
       --continue        resume this directory's saved session
       --resume <key>    resume a saved session by name or file prefix
       --allow-mutations run mutating tools (write, edit, bash) without
-                        asking; -p refuses them without it
+                        asking, unless a permission rule asks or denies;
+                        -p refuses them without it
       --no-project-instructions
                         ignore this project's TEMUR.md / AGENTS.md
       --tui             force the full-screen TUI (default on a terminal)

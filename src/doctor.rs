@@ -235,7 +235,7 @@ fn run_with_sandbox_probe(
             )?;
         } else {
             r.warn(
-                "bash key sandbox: unavailable on this kernel (no unprivileged user namespaces): an interactive session will ask per-command approval before running bash unsandboxed; non-interactive runs refuse. Setting allow_bash_without_key_sandbox to true in config.json accepts running it unsandboxed without asking (the other tools stay guarded; see README.md, section \"Untrusted hosts\")",
+                "bash key sandbox: unavailable on this kernel (no unprivileged user namespaces): an interactive session will ask per-command approval before running bash unsandboxed; non-interactive runs refuse. Setting allow_bash_without_key_sandbox to true in config.json accepts running it unsandboxed; it answers only the key sandbox question, so the mutation prompt still applies, and a -p or piped run still needs --allow-mutations (the other tools stay guarded; see README.md, section \"Untrusted hosts\")",
             )?;
         }
     }
