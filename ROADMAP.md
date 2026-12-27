@@ -1639,6 +1639,25 @@ one-liner gate stays deferred to the visibility flip (RUNBOOK).
   Done in v0.37.0 (T64 P0 R3, `4ce99f1`), except that `\!` renders as
   nothing (Ruling T64-6).
 
+### Pattern permissions (2026-12-27)
+
+- Done (perms-p1): a `permission` list in the global config allows, asks
+  about or denies a tool call by command or path pattern. The last
+  matching rule wins. A deny beats the session allow and
+  `--allow-mutations`, an ask prompts every time, and an allow answers
+  the mutation question only.
+- Of the two defaults taken from OpenCode, one is on: `read` asks for
+  `.env` files, where the queued item said deny, because a denied user
+  could not have temur overwrite their own `.env`. The other, asking
+  about paths outside the project root, is a documented example and is
+  off, because temur's own safety copies and skills live outside it.
+- This supersedes T46's recorded non-change "no path-scoped read
+  permissions (theatre while bash exists)". T46 was right that a read
+  rule is no boundary: a bash command can still read the file, and USAGE
+  says so. A rule on `read` still keeps the file out of the model's
+  context and the saved session when the model would have opened it with
+  its ordinary tool.
+
 ### Environment snapshot in the first prompt (measured, 2026-12-26)
 
 - Done (env-snapshot-p0): putting a short snapshot of the working
@@ -3440,16 +3459,6 @@ v0.35.0 item; the ROADMAP text below lands with the next docs commit
 after the v0.35.0 cut. Each is measured on the twelve-task eval where
 model-facing behaviour changes; the rest are gate-only.
 
-- **Pattern permissions (from OpenCode).** One `permission` config block
-  mapping a tool, and optionally a pattern, to `allow`, `ask` or `deny`:
-  bash rules match the command text (`git *`, `rm *`), read/edit/write/glob
-  rules match paths, last matching rule wins, and the session allow
-  (`a`) and the keyless-bash y/N stay as the interactive layer on top.
-  Two defaults taken from OpenCode: `.env` files denied to `read` unless
-  allowed, and paths outside the project root needing an explicit allow
-  (the KeyGuard already denies the configured key files; this is the
-  general form). No model measurement: it only removes actions. First
-  in this group because it generalises something already shipped.
 - **Capped memory files (from Hermes).** Two files under the config
   dir, notes and user profile, with hard character caps in the low
   thousands (Hermes: 2,200 and 1,375), injected as a frozen snapshot at

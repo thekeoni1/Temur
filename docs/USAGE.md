@@ -145,7 +145,7 @@ message starting with `/` cannot be sent):
   `hosted api.example.com`), thinking,
   prompt profile, context use, an estimated session cost when the active
   profile is
-  keyed and priced (see "Cost estimate"), session file
+  keyed and priced (see "Cost estimate"), permission rules, session file
 - `/model` - list profiles, then two hint lines saying what a
   non-profile argument does · `/model <name>` - switch profiles
   mid-session · `/model <model-id>` - switch the model WITHIN the
@@ -642,7 +642,8 @@ never from env or argv.
 
 Two safety keys are documented beside the behaviour they govern:
 `approve_mutations` under "Approval mode", and
-`allow_bash_without_key_sandbox` under "Bash approval mode".
+`allow_bash_without_key_sandbox` under "Bash approval mode". The
+`permission` list is under "Permission rules".
 
 The Anthropic template writes a curated profile set over the current
 model tiers, every profile reading the same key file, and asks which
@@ -1536,7 +1537,9 @@ included) and exits. The contract that makes it scriptable:
 - Mutating tool calls are refused unless you pass
   `--allow-mutations`. A one-shot run cannot ask, so it denies; the
   refusal names the flag and the config key. Read-only one-shots are
-  unaffected. See "Approval mode" below.
+  unaffected, except that a permission rule that asks refuses the call;
+  the built-in ones cover `.env` files. See "Approval mode" and
+  "Permission rules" below.
 - Live one-shots save the session exactly like interactive runs, so
   `--continue -p` chains work. The save happens after every round-trip,
   so a killed one-shot still leaves a resumable transcript of the work
@@ -2501,8 +2504,10 @@ that hole, on by default whenever any key file is configured:
   and nothing is remembered between commands. Non-interactive runs
   (one-shot `-p`, piped stdin) refuse to run bash instead. Setting
   `allow_bash_without_key_sandbox` to `true` in `config.json` accepts
-  running bash unsandboxed WITHOUT asking, for non-interactive use;
-  that is a real risk (an unsandboxed shell can read anything you can),
+  running bash unsandboxed, for non-interactive use. It answers only the
+  key sandbox question: the mutation prompt under "Approval mode" still
+  applies, and a `-p` or piped run still needs `--allow-mutations`. It is
+  a real risk (an unsandboxed shell can read anything you can),
   the other layers still apply, and a working sandbox is always used
   when available, silencing both the ask and the override.
 - **Redaction.** The ACTIVE provider's key, the one credential temur
@@ -2529,8 +2534,10 @@ and warns when bash would need approval or refuse.
 ## Approval mode
 
 By default temur asks before a tool changes anything. `write`, `edit`
-and `bash` ask; `read`, `glob`, `grep`, `skill` and the todo pair never
-do, because they change nothing. The prompt shows what is about to
+and `bash` ask; `read`, `glob`, `grep`, `skill` and the todo pair do
+not, because they change nothing. A permission rule can make `read`,
+`glob` and `grep` ask, and built-in ones do for `.env` files (see
+"Permission rules"). The prompt shows what is about to
 happen: the command for bash, `write <path> (<n> bytes)` for a write,
 and `edit <path> (replaces "<first line>"...)` for an edit.
 
@@ -2603,14 +2610,15 @@ that skips the prompt.
 Turning it off, in order of scope:
 
 - `"approve_mutations": "allow"` in `config.json` restores the behaviour
-  from before this default changed, for every session: nothing asks, and
-  mutating tools just run.
+  from before this default changed, for every session: mutating tools
+  just run, and only an `ask` permission rule still asks.
   `"ask"` is the default and can be set explicitly. Any other value is a
   startup error.
 - `--allow-mutations` on the command line does the same for one run. It
   is the flag form of the config value, so it also silences the
   interactive prompt, and where the two disagree the flag wins. Neither
-  can make temur ask MORE than the default.
+  can make temur ask MORE than the default; only an `ask` permission
+  rule does that.
 
 ### One-shot `-p` refuses instead of asking
 
@@ -2645,12 +2653,162 @@ described it in its own words. The text itself is the sibling of the
 bash key-sandbox refusal below: `<tool> is disabled: this call would
 change your system... For non-interactive use, pass --allow-mutations,
 or set "approve_mutations": "allow" in config.json`. Read-only `-p` runs
-are untouched: a run that only reads, globs or greps never meets this.
+are untouched: a run that only reads, globs or greps never meets this
+refusal. An `ask` permission rule has its own (see "Permission rules").
 
 Every script in this repository that drives temur non-interactively
 passes `--allow-mutations` for this reason. A script of your own that
 mutates needs the flag or the config value. A plain REPL fed by a pipe
 refuses the same way.
+
+## Permission rules
+
+The `permission` list in `config.json` allows, asks about or denies tool
+calls by pattern:
+
+```json
+"permission": [
+  {"tool": "bash",  "pattern": "git status *", "action": "allow"},
+  {"tool": "bash",  "pattern": "git push *",   "action": "ask"},
+  {"tool": "write", "pattern": "*.lock",       "action": "deny"},
+  {"tool": "read",  "pattern": "secrets/**",   "action": "deny"}
+]
+```
+
+- `allow` runs the call without the mutation question. It does not open a
+  key file, answer the key sandbox question, or lift the refusal of a `-p`
+  or piped run without `--allow-mutations`.
+- `ask` prompts every time, with `y`/`N` only. No session allow,
+  `--allow-mutations` or `"approve_mutations": "allow"` answers it. A run
+  that cannot ask refuses the call.
+- `deny` refuses the call, whatever else allows it.
+
+The last rule that matches wins, so put general rules first and
+exceptions after them. A call no rule matches behaves as described under
+"Approval mode". `permissions` is accepted as another name for the key.
+Rules come from the global config only: a project file that could say
+`allow` would let a cloned repository approve its own commands. They load
+once, at startup.
+
+A path rule stops the model opening a file through temur's own tools. It does
+not protect the file: a bash command can still read it. To keep a secret from
+the model, keep it off the machine or run temur as a user who cannot read it.
+
+What a pattern is matched against depends on the tool:
+
+| Tool | Pattern is matched against |
+|---|---|
+| `bash` | the command text, one segment at a time (see below); `workdir` is not matched |
+| `read`, `write`, `edit`, `spreadsheet` | the file path |
+| `glob` | the directory searched, then every file it would list |
+| `grep` | the directory or file searched, then every file it would search |
+| `*` | every tool above |
+
+- A rule on `write` leaves `edit` and `spreadsheet` open. Name each one.
+- `grep` obeys the `read` rules as well as its own, and the stricter
+  answer applies.
+- `glob` and `grep` leave out a file they find when its rule says `deny`,
+  or says `ask` and you have not approved that rule for the call. A
+  closing line gives the count: `(3 files skipped by a permission rule)`.
+- A document saved beside the original is checked at its new path too.
+  If a rule you have not just approved asks about that path, the write is
+  refused.
+
+### Path patterns
+
+| Form | Meaning |
+|---|---|
+| `*` | any run of characters except `/` |
+| `**` | any run of characters including `/` |
+| `?` | one character except `/` |
+| `dir/**` | `dir` itself and everything under it |
+| no `/` in the pattern | the file name at any depth (`*.pem`) |
+| starts with `/` or `~/` | an absolute path |
+| any other `/` | relative to the project root (`src/**`) |
+| `@outside` | any path outside the project root |
+
+The project root is the git repository holding the working directory, or
+the working directory itself when there is none. `[...]` and `{...}` are
+ordinary text. `a/**/b` does not match `a/b`, and `dir/` without `**`
+covers only the directory itself. Matching is case-sensitive, so on a
+case-insensitive mount `.ENV` can open a file that a `.env` rule names.
+
+temur checks a path both as written and with symlinks followed, and the
+stricter answer applies. It does not detect hard links.
+
+This rule asks before any file tool uses a path outside the project. It
+is off unless you add it, and temur's own safety copies and installed
+skills are outside the project too:
+
+```json
+"permission": [ {"tool": "*", "pattern": "@outside", "action": "ask"} ]
+```
+
+### Bash patterns
+
+In a bash pattern `*` matches any characters, spaces and `/` included,
+and `?` matches one. A pattern ending in ` *` also matches the bare
+command: `git *` matches `git` and `git log`, and leaves `github` alone.
+`**`, `~/` and `@outside` have no special meaning.
+
+temur splits a command at `;`, `&&`, `||`, `|`, `&` and newlines and
+matches each segment by itself, so a pattern such as `curl * | sh` never
+matches.
+
+- `allow` needs every segment allowed. It does not apply to a command
+  over 64 KiB, or to one containing any of these outside single quotes:
+  `$`, a backtick, a backslash, a group, a comment, or a redirection
+  other than `2>&1`, `>/dev/null` and `2>/dev/null`. It does not apply
+  either when a segment starts with `X=1` or a shell keyword, or when the
+  program's name has a wildcard or a quote in it. Such a command is
+  treated as if no rule matched it. The name counts as typed:
+  `/usr/bin/git status` does not match `git status *`.
+- `deny` and `ask` need one matching segment. They also look inside
+  quotes and past a leading `X=1`, `env`, `command`, `exec` or directory,
+  so `deny` on `rm *` refuses `X=1 /bin/rm x` and also
+  `echo "a; rm x"`.
+
+A `deny` is best effort. `deny` on `rm *` does not catch `sh -c 'rm x'`,
+`env -i rm x`, `find . -delete` or a Python script.
+
+Three warnings before you write an `allow`:
+
+- `git *` is a poor `allow`. git runs other programs through aliases,
+  hooks and `-c` options, so allowing `git *` allows any command. The same
+  goes for `make`, `find`, `xargs`, `env`, `sudo` and every interpreter.
+  Allow narrow forms such as `git status *`. `temur doctor` warns about
+  the broad ones.
+- A program's own options can write files with no redirection. `git diff *`
+  and `git log *` look read-only but accept `--output=<file>`, and `sort`
+  has `-o`. An `allow` says that every form of the command is acceptable.
+- An exception carved from a broad `allow` is weak. With `allow` on
+  `git *` and then `deny` on `git push *`, the command `git -C . push`
+  matches only the `allow` and runs unasked.
+
+### `.env` files ask by default
+
+temur has built-in rules that make `read` ask for `.env` and `.env.*`,
+except `.env.example`, `.env.sample` and `.env.template`. `grep` follows
+them too. A `-p` or piped run cannot ask, so it refuses to read those
+files, with or without `--allow-mutations`. To turn this off, add two
+rules:
+
+```json
+"permission": [
+  {"tool": "read", "pattern": ".env",   "action": "allow"},
+  {"tool": "read", "pattern": ".env.*", "action": "allow"}
+]
+```
+
+### Checking your rules
+
+`/status` lists the rules in order, built-in ones marked, and
+`temur doctor` checks them. A mistake in a rule (an unknown tool or
+action, a missing or extra field, an empty pattern, a pattern over 1,024
+characters, more than 256 rules) is a startup error that names the rule
+by number.
+
+A temur older than this feature ignores the whole list, denies included.
 
 ## Bash approval mode (T21)
 
@@ -2712,9 +2870,11 @@ The rules:
   one-shot `-p` gets it rather than the mutation refusal, and
   `--allow-mutations` is no way around it: `allow_bash_without_key_sandbox`
   is the only override for the key sandbox.
-- `allow_bash_without_key_sandbox: true` silences the ask entirely
-  and runs bash unsandboxed without asking; it exists for
-  non-interactive use on sandbox-less hosts and is a real risk. See
+- `allow_bash_without_key_sandbox: true` silences this question and
+  lets bash run unsandboxed. It answers nothing else: the mutation
+  prompt still applies, and so does `--allow-mutations` for a `-p` or
+  piped run. It exists for non-interactive use on sandbox-less hosts and
+  is a real risk. See
   "Untrusted hosts in practice" below for safer patterns
   (spend-capped throwaway keys, a LiteLLM-style relay).
 

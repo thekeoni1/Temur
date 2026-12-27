@@ -10,6 +10,18 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 - With a key file configured and the key sandbox working, bash now asks
   before it runs, as the docs said, and `-p` and piped runs refuse it
   without `--allow-mutations`.
+- New `permission` list in `config.json`: rules that allow, ask about or
+  deny a tool call by command or path pattern. The last matching rule
+  wins. A `deny` beats a session allow and `--allow-mutations`, an `ask`
+  prompts every time, and an `allow` skips the mutation question. The
+  rules do not stop a bash command from reading a file. See "Permission
+  rules" in docs/USAGE.md.
+- Reading a `.env` or `.env.*` file now asks first, and so does a grep of
+  one. Runs that cannot ask (`-p`, piped) refuse, even with
+  `--allow-mutations`. `.env.example`, `.env.sample` and `.env.template`
+  are not affected. To turn this off, add two `allow` rules on `read`,
+  for `.env` and `.env.*`.
+- `/status` and `temur doctor` show the permission rules.
 
 ## v0.48.1 - 2026-12-23
 
