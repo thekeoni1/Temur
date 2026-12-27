@@ -65,7 +65,7 @@ impl Loaded {
 /// dependency for a directory lookup. `.git` is matched as a file or a
 /// directory, so worktrees and submodules (where it is a file) resolve
 /// too. Nothing between root and cwd is read; this only finds the root.
-fn repo_root(cwd: &Path) -> Option<PathBuf> {
+pub(crate) fn repo_root(cwd: &Path) -> Option<PathBuf> {
     let mut dir = Some(cwd);
     while let Some(d) = dir {
         if d.join(".git").exists() {
