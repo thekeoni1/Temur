@@ -71,6 +71,15 @@ impl Rule {
         format!("{} \"{cut}{more}\"", self.tool)
     }
 
+    /// How a message to the model or the user names whose rule it is.
+    pub fn owner(&self) -> &'static str {
+        if self.builtin {
+            "a built-in permission rule"
+        } else {
+            "a permission rule"
+        }
+    }
+
     /// Whether this is an `allow` that in effect allows any bash command:
     /// its pattern can start with any program, or with one that runs other
     /// programs. Doctor warns about it.

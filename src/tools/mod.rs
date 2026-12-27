@@ -18,6 +18,7 @@ mod todo;
 mod write;
 
 use crate::cancel::CancelToken;
+use crate::permission::{PermissionSet, Rule, Verdict};
 use crate::provider::ToolDef;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -98,6 +99,10 @@ pub struct ApprovalRequest {
     /// class. A miss is cosmetic BY DESIGN: the base rule already asked, so
     /// this is never a gate and never a bypass.
     pub danger: Option<&'static str>,
+    /// The `ask` permission rules behind this question, in words. When set
+    /// the prompt offers y/N only, for the composed prompt's reason: the
+    /// rule asks every time, so there is no session answer to give.
+    pub rule: Option<String>,
 }
 
 /// T46: the answer to an [`ApprovalRequest`]. Default on anything that is
@@ -107,7 +112,7 @@ pub enum ApprovalAnswer {
     Deny,
     AllowOnce,
     /// Allow this TOOL for the rest of the session. Never offered when
-    /// `no_key_sandbox` is set.
+    /// `no_key_sandbox` or `rule` is set.
     AllowSession,
 }
 
@@ -215,6 +220,16 @@ impl WalkStop {
     }
 }
 
+/// The permission rules' answer for one dispatch, set by
+/// [`Registry::execute`] before the tool runs.
+#[derive(Debug, Default)]
+struct CallPermission {
+    tool: &'static str,
+    verdict: Verdict,
+    /// The `ask` rules the user approved for this call.
+    approved: Vec<usize>,
+}
+
 /// Mutable per-session state tools may use.
 pub struct ToolCtx {
     pub cwd: PathBuf,
@@ -263,6 +278,17 @@ pub struct ToolCtx {
     /// mutating call fails loud with [`mutation_refusal_text`], the sibling
     /// of `SANDBOX_REFUSAL`.
     pub refuse_mutations: bool,
+    /// The user approved mutations up front (`--allow-mutations` or
+    /// `"approve_mutations": "allow"`), so only an `ask` permission rule
+    /// uses the approver. Kept apart from `approver` because the key
+    /// sandbox question must still see "nobody to ask" here, as it did when
+    /// such a session installed no approver.
+    pub mutations_preapproved: bool,
+    /// Pattern permissions. Empty here, built-in rules included; `main.rs`
+    /// installs the session's set.
+    pub permissions: PermissionSet,
+    /// What the rules said about the call being dispatched.
+    call: CallPermission,
     /// T28: the per-result output cap in force for THIS dispatch, which
     /// [`Registry::execute`] sets from its own (context-scaled, T19) cap
     /// before calling the tool. A tool that can produce a smaller answer
@@ -367,6 +393,9 @@ impl ToolCtx {
             approver: None,
             session_allows: std::collections::HashSet::new(),
             refuse_mutations: false,
+            mutations_preapproved: false,
+            permissions: PermissionSet::default(),
+            call: CallPermission::default(),
             output_cap: MAX_OUTPUT_CHARS,
             redact_key: None,
             walk_limits: None,
@@ -381,6 +410,54 @@ impl ToolCtx {
             original_stamps: std::collections::HashMap::new(),
             originals: None,
         }
+    }
+
+    /// Whether the plain mutation question is already answered for `tool`,
+    /// or cannot be put. Says nothing about an `ask` rule.
+    fn mutation_needs_no_question(&self, tool: &str) -> bool {
+        self.approver.is_none()
+            || self.mutations_preapproved
+            || self.call.verdict == Verdict::Allow
+            || self.session_allows.contains(tool)
+    }
+
+    /// The `ask` rules behind the current call, in words for the prompt.
+    /// `None` when no rule asks.
+    fn asking_rules(&self) -> Option<String> {
+        let Verdict::Ask(rules) = &self.call.verdict else {
+            return None;
+        };
+        let named: Vec<String> = rules
+            .iter()
+            .filter_map(|&r| self.permissions.rule(r))
+            .map(|r| format!("{} ({})", r.owner(), r.label()))
+            .collect();
+        Some(named.join(" and "))
+    }
+
+    /// The refusal a verdict means for the current tool when the user
+    /// cannot be asked (again): a deny, or an ask by a rule they have not
+    /// approved for this call. `None` when the call may go on.
+    fn rule_refusal(&self, verdict: &Verdict) -> Option<ToolError> {
+        let (r, denied) = match verdict {
+            Verdict::Deny(r) => (r, true),
+            Verdict::Ask(rules) => (rules.iter().find(|r| !self.call.approved.contains(r))?, false),
+            Verdict::NoMatch | Verdict::Allow => return None,
+        };
+        let rule = self.permissions.rule(*r)?;
+        Some(ToolError::failed(if denied {
+            rule_denied_text(self.call.tool, rule)
+        } else {
+            rule_ask_refused_text(self.call.tool, rule)
+        }))
+    }
+
+    /// Whether the rules let the current call use `path`, a file other than
+    /// the one it named.
+    fn rules_permit(&self, path: &std::path::Path) -> bool {
+        self.permissions
+            .judge_path(self.call.tool, path)
+            .permits(&self.call.approved)
     }
 
     /// safety-copy-p1: keep copies of read documents under
@@ -635,7 +712,9 @@ impl ToolCtx {
     /// session went to, if that file is still temur's own or is gone;
     /// else the first of `<stem>.edited.<ext>`, `<stem>.edited-2.<ext>`,
     /// ... that nothing occupies (a dangling link occupies its name) or
-    /// that is temur's own write. The new path is guard-checked here.
+    /// that is temur's own write. The new path is guard-checked here, and
+    /// checked against the permission rules: the user approved the path the
+    /// call named, not this one.
     pub fn document_write_target(&mut self, path: &std::path::Path) -> Result<Option<PathBuf>, ToolError> {
         if self.is_own_document_write(path) {
             return Ok(None);
@@ -645,14 +724,14 @@ impl ToolCtx {
         if let Some(earlier) = self.document_redirects.get(&canon) {
             if free(earlier) || self.is_own_document_write(earlier) {
                 let earlier = earlier.clone();
-                self.guard.check(&earlier)?;
+                self.check_new_path(&earlier)?;
                 return Ok(Some(earlier));
             }
         }
         for n in 1u32..=999 {
             let candidate = office::edited_copy_path(path, n);
             if free(&candidate) || self.is_own_document_write(&candidate) {
-                self.guard.check(&candidate)?;
+                self.check_new_path(&candidate)?;
                 self.document_redirects.insert(canon, candidate.clone());
                 return Ok(Some(candidate));
             }
@@ -661,6 +740,12 @@ impl ToolCtx {
             "Nothing was written: {} is an existing document, and every name for a new copy beside it is taken; write to a new path instead.",
             path.display()
         )))
+    }
+
+    fn check_new_path(&self, path: &std::path::Path) -> Result<(), ToolError> {
+        self.guard.check(path)?;
+        let verdict = self.permissions.judge_path(self.call.tool, path);
+        self.rule_refusal(&verdict).map_or(Ok(()), Err)
     }
 
     /// F28: record that a read showed lines `first..=last` of `path`, which
@@ -913,22 +998,30 @@ fn parse_input<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, ToolEr
     serde_json::from_value(input).map_err(|e| ToolError::InvalidInput(e.to_string()))
 }
 
-/// T46: ask the registry-sited mutation question for one call.
+/// T46: ask the registry-sited mutation question for one call, or the
+/// question an `ask` permission rule puts, which a read-only tool can meet
+/// too.
 ///
 /// Returns `Some(error)` when the call must NOT run. `None` means proceed,
 /// which covers every path that does not ask at all: no approver installed
 /// (non-interactive, and the permissive default every MockProvider test
-/// constructs), or a session allow already held for this tool.
+/// constructs), mutations approved up front, an `allow` rule, or a session
+/// allow already held for this tool. None of those answers an `ask` rule.
 fn approve_or_deny(tool: &dyn Tool, input: &Value, ctx: &mut ToolCtx) -> Option<ToolError> {
     let name = tool.name();
+    let mutates = tool.approval_site() == ApprovalSite::Registry;
     // T46: a run that cannot ask refuses BEFORE it consults anything else,
     // so no session allow and no missing approver can turn the refusal into
     // silent permission.
-    if ctx.refuse_mutations {
+    if mutates && ctx.refuse_mutations {
         return Some(ToolError::failed(mutation_refusal_text(name)));
     }
-    if ctx.approver.is_none() || ctx.session_allows.contains(name) {
+    let rule = ctx.asking_rules();
+    if rule.is_none() && (!mutates || ctx.mutation_needs_no_question(name)) {
         return None;
+    }
+    if ctx.approver.is_none() {
+        return ctx.rule_refusal(&ctx.call.verdict);
     }
     // An interrupt already requested denies without prompting, as T21.
     if ctx.cancel.is_set() {
@@ -941,23 +1034,69 @@ fn approve_or_deny(tool: &dyn Tool, input: &Value, ctx: &mut ToolCtx) -> Option<
     }
     let req = ApprovalRequest {
         tool: name.to_string(),
-        summary: summarize(name, input),
+        summary: match name {
+            // Without a path these search the working directory.
+            "glob" | "grep" if !input.get("path").is_some_and(Value::is_string) => {
+                format!("{name} {}", ctx.cwd.display())
+            }
+            _ => summarize(name, input),
+        },
         no_key_sandbox: false,
         danger: None,
+        rule,
     };
     let answer = ctx
         .approver
         .as_mut()
         .map(|ask| ask(&req))
         .unwrap_or(ApprovalAnswer::Deny);
-    match answer {
-        ApprovalAnswer::AllowOnce => None,
-        ApprovalAnswer::AllowSession => {
-            ctx.session_allows.insert(name.to_string());
-            None
-        }
-        ApprovalAnswer::Deny => Some(ToolError::failed(approval_denied_text(name))),
+    if answer == ApprovalAnswer::Deny {
+        return Some(ToolError::failed(approval_denied_text(name)));
     }
+    match &ctx.call.verdict {
+        // Never offered on a rule's prompt; a UI that answers it anyway
+        // gets a one-time allow, so the rule still asks next time.
+        Verdict::Ask(rules) => ctx.call.approved = rules.clone(),
+        _ if answer == ApprovalAnswer::AllowSession => {
+            ctx.session_allows.insert(name.to_string());
+        }
+        _ => {}
+    }
+    None
+}
+
+/// The refusal for a call a `deny` permission rule covers. It names the
+/// rule, not the config key, so it does not invite the model to edit it.
+pub fn rule_denied_text(tool: &str, rule: &Rule) -> String {
+    format!(
+        "this {tool} call was not run: {} denies it ({}); do not retry it unchanged - adjust the approach or finish the turn",
+        rule.owner(),
+        rule.label()
+    )
+}
+
+/// The refusal for a call an `ask` permission rule covers when nobody can
+/// be asked.
+pub fn rule_ask_refused_text(tool: &str, rule: &Rule) -> String {
+    format!(
+        "this {tool} call was not run: {} needs the user's approval for it ({}), and this session cannot ask; do not retry it unchanged - adjust the approach or finish the turn",
+        rule.owner(),
+        rule.label()
+    )
+}
+
+/// The closing line of a glob or grep that left files out because of a
+/// rule, appended on its own line. A search that skipped files must not
+/// read as one that found nothing.
+fn push_skipped_by_rule(output: &mut String, skipped: u64) {
+    if skipped == 0 {
+        return;
+    }
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    let noun = if skipped == 1 { "file" } else { "files" };
+    output.push_str(&format!("({skipped} {noun} skipped by a permission rule)"));
 }
 
 /// T46: the denied-call tool result, one fixed sentence class for every
@@ -1218,10 +1357,21 @@ impl Registry {
         let tool = self
             .offered(name)
             .ok_or_else(|| ToolError::InvalidInput(format!("unknown tool: {name}")))?;
+        // The permission rules, for every tool at this one place. A deny
+        // ends the call here, before any prompt, session allow or flag is
+        // looked at; the rest travels in `ctx` to whoever asks.
+        let verdict = ctx.permissions.judge(name, &input, &ctx.cwd);
+        ctx.call = CallPermission { tool: tool.name(), verdict, approved: Vec::new() };
+        if let Verdict::Deny(_) = ctx.call.verdict {
+            if let Some(denied) = ctx.rule_refusal(&ctx.call.verdict) {
+                return Err(denied);
+            }
+        }
         // T46: the mutation question, for the tools the REGISTRY asks about
-        // (write, edit). bash asks for itself, composing this question with
-        // its T21 sandbox question so one command never draws two prompts.
-        if tool.approval_site() == ApprovalSite::Registry {
+        // (write, edit), and a rule's question for the read-only ones. bash
+        // asks for itself, composing this question with its T21 sandbox
+        // question so one command never draws two prompts.
+        if tool.approval_site() != ApprovalSite::Tool {
             if let Some(denied) = approve_or_deny(tool, &input, ctx) {
                 return Err(denied);
             }

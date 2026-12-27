@@ -973,6 +973,20 @@ impl Session {
         self.tool_ctx.refuse_mutations = refuse;
     }
 
+    /// Install the session's permission rules, once at startup, and say
+    /// whether mutations were approved up front (`--allow-mutations` or
+    /// `"approve_mutations": "allow"`). An `ask` rule needs an approver even
+    /// then, so "approved up front" can no longer be told from a missing
+    /// one.
+    pub fn set_permissions(&mut self, rules: crate::permission::PermissionSet, mutations_preapproved: bool) {
+        self.tool_ctx.permissions = rules;
+        self.tool_ctx.mutations_preapproved = mutations_preapproved;
+    }
+
+    pub fn permissions(&self) -> &crate::permission::PermissionSet {
+        &self.tool_ctx.permissions
+    }
+
     /// T46: is an approver installed? The interactive-default test asserts
     /// on this rather than on a private field.
     pub fn has_approver(&self) -> bool {

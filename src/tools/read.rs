@@ -426,13 +426,13 @@ fn read_dir(path: &std::path::Path, offset: u64, limit: u64, title: String) -> R
 /// project file named with a wrong prefix (`/app.log` for `app.log`), so
 /// when `cwd/<basename>` is an existing file other than the path asked
 /// for, one sentence names it. Any other not-found text is unchanged. The
-/// named file passes the key guard first, so the hint never confirms a
-/// protected path.
+/// named file passes the key guard and the permission rules first, so the
+/// hint never confirms a path this read would be refused.
 fn not_found(ctx: &ToolCtx, path: &std::path::Path) -> ToolError {
     let plain = format!("File not found: {}", path.display());
     let candidate = path.file_name().map(|n| ctx.cwd.join(n));
     match candidate {
-        Some(c) if c != path && c.is_file() && ctx.guard.check(&c).is_ok() => ToolError::failed(format!(
+        Some(c) if c != path && c.is_file() && ctx.guard.check(&c).is_ok() && ctx.rules_permit(&c) => ToolError::failed(format!(
             "{plain}. The project directory has {}: read that path.",
             c.display()
         )),

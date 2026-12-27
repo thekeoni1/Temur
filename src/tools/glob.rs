@@ -120,6 +120,10 @@ impl Tool for GlobTool {
         // anything under a secrets dir) are omitted from listings: names
         // and mtimes are a leak surface too.
         let guard = ctx.guard.snapshot();
+        // Permission rules on glob: a file nobody approved is left out, and
+        // counted for the closing line.
+        let rules = ctx.permissions.walk("glob", &root);
+        let mut skipped: u64 = 0;
 
         // T53/D21: the walk is now interruptible and bounded. The limits
         // come from ToolCtx when a test injects them, otherwise from the
@@ -155,6 +159,10 @@ impl Tool for GlobTool {
                 .iter()
                 .any(|g| g.is_match(rel) || g.is_match(entry.path()))
             {
+                if rules.as_ref().is_some_and(|r| !r.judge(rel).permits(&ctx.call.approved)) {
+                    skipped += 1;
+                    continue;
+                }
                 let mtime = entry
                     .metadata()
                     .ok()
@@ -204,6 +212,7 @@ impl Tool for GlobTool {
                 "\n(Showing first {MAX_RESULTS} of {total} results)"
             ));
         }
+        super::push_skipped_by_rule(&mut output, skipped);
         if let Some(s) = stop {
             if !output.is_empty() && !output.ends_with('\n') {
                 output.push('\n');

@@ -93,6 +93,9 @@ fn decide_sandbox(
 /// `no_key_sandbox` is set the prompt appears even for a bash the user
 /// allowed for the session, because the two questions are different
 /// questions and only one of them has been answered.
+///
+/// An `ask` permission rule rides on the same prompt. No session allow and
+/// no flag answers it, and with nobody to ask the command is refused.
 fn ask_bash(command: &str, no_key_sandbox: bool, ctx: &mut ToolCtx) -> Option<ToolError> {
     if ctx.refuse_mutations {
         // T46: one-shot -p without --allow-mutations. The question has moved
@@ -106,13 +109,14 @@ fn ask_bash(command: &str, no_key_sandbox: bool, ctx: &mut ToolCtx) -> Option<To
         // never put.
         return Some(ToolError::failed(crate::tools::mutation_refusal_text("bash")));
     }
-    if ctx.approver.is_none() {
-        // T21 unchanged: the Ask arm is only reached when an approver
-        // exists, so this can only be the T46-only path with no UI to ask.
+    let rule = ctx.asking_rules();
+    if rule.is_none() && !no_key_sandbox && ctx.mutation_needs_no_question("bash") {
         return None;
     }
-    if !no_key_sandbox && ctx.session_allows.contains("bash") {
-        return None;
+    if ctx.approver.is_none() {
+        // T21 unchanged: the Ask arm is only reached when an approver
+        // exists, so this can only be a rule with nobody to ask.
+        return ctx.rule_refusal(&ctx.call.verdict);
     }
     if ctx.cancel.is_set() {
         return Some(ToolError::failed(if no_key_sandbox {
@@ -126,7 +130,9 @@ fn ask_bash(command: &str, no_key_sandbox: bool, ctx: &mut ToolCtx) -> Option<To
         summary: command.to_string(),
         no_key_sandbox,
         danger: crate::tools::danger_class(command),
+        rule,
     };
+    let once_only = no_key_sandbox || req.rule.is_some();
     let answer = ctx
         .approver
         .as_mut()
@@ -135,10 +141,11 @@ fn ask_bash(command: &str, no_key_sandbox: bool, ctx: &mut ToolCtx) -> Option<To
     match answer {
         crate::tools::ApprovalAnswer::AllowOnce => None,
         crate::tools::ApprovalAnswer::AllowSession => {
-            // Never offered on a composed prompt; if a UI answers it anyway
+            // Never offered on a composed or a rule's prompt; if a UI answers it anyway
             // it is honored as a one-time allow and NOT recorded, so the
-            // sandbox question can never be silently pre-answered.
-            if !no_key_sandbox {
+            // sandbox question, or the rule's, can never be silently
+            // pre-answered.
+            if !once_only {
                 ctx.session_allows.insert("bash".to_string());
             }
             None
@@ -838,7 +845,9 @@ impl BashTool {
         match decide_sandbox(
             !ctx.guard.is_empty(),
             ctx.allow_unsandboxed_bash,
-            ctx.approver.is_some(),
+            // Mutations approved up front means this user is not asked the
+            // sandbox question either: it refuses, as it always has.
+            ctx.approver.is_some() && !ctx.mutations_preapproved,
             sandbox_available,
         ) {
             SandboxDecision::Plain => {

@@ -744,9 +744,13 @@ fn repl(
     // signals meet: either the flag or `"approve_mutations": "allow"`
     // permits mutations, and where they disagree the FLAG wins, being the
     // per-invocation signal against the standing one. The disagreement is
-    // one-sided by construction: no config value and no flag ever asks for
-    // MORE restriction than the default, so nothing here can tighten.
+    // one-sided by construction: neither ever asks for MORE restriction
+    // than the default, so nothing here can tighten. Only an `ask`
+    // permission rule does, and it asks whatever this says.
     let approve_ask = cfg.approve_mutations_ask() && !allow_mutations;
+    // Validated here for the same reason: a bad rule is a startup error.
+    let permissions = cfg.permissions(&cwd, home.as_deref())?;
+    let rules_ask = permissions.any_ask();
     // T40: resolved HERE because the default depends on the invocation mode,
     // which only main.rs knows. One-shot -p has nobody to act on a context
     // advisory, so it compacts itself; the REPL and TUI keep the advisory.
@@ -775,6 +779,7 @@ fn repl(
     // is keyless, and an empty guard checks nothing. The bash escape hatch
     // travels with it.
     session.set_key_guard(key_guard.clone(), cfg.allow_bash_without_key_sandbox);
+    session.set_permissions(permissions, !approve_ask);
     // T18 layer 3: the startup credential (already read above, or None)
     // registers for tool-output redaction.
     session.set_redaction_key(startup_key);
@@ -828,8 +833,9 @@ fn repl(
         // session installs the approver unless it was told not to ask
         // (config "allow", or --allow-mutations), which leaves every
         // non-interactive construction (and every MockProvider test)
-        // permissive and byte-identical.
-        if approve_ask {
+        // permissive and byte-identical. An `ask` permission rule needs the
+        // approver even then; `set_permissions` above keeps it to the rule.
+        if approve_ask || rules_ask {
             session.set_approver(tui.approver());
         }
         Box::new(tui)
@@ -866,7 +872,13 @@ fn repl(
             temur::ui::repl::MutationPolicy::Refuse => {
                 session.set_refuse_mutations(true);
             }
-            temur::ui::repl::MutationPolicy::Permit => {}
+            // Mutations run without a question, but an `ask` permission
+            // rule still needs somebody to ask, if there is anybody.
+            temur::ui::repl::MutationPolicy::Permit => {
+                if rules_ask && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+                    session.set_approver(temur::ui::repl::stdin_approver());
+                }
+            }
         }
         Box::new(ReplUi::new())
     };

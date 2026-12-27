@@ -112,6 +112,10 @@ impl Tool for GrepTool {
         // A grep reads EVERY file it walks, so an unguarded walk would
         // exfiltrate a key wholesale.
         let guard = ctx.guard.snapshot();
+        // Permission rules on grep and on read: a file nobody approved is
+        // not read, and counted for the closing line.
+        let rules = ctx.permissions.walk("grep", &root);
+        let mut skipped: u64 = 0;
 
         // T53/D21: interruptible and bounded, exactly as glob. Limits come
         // from ToolCtx when a test injects them, else the constants above.
@@ -166,6 +170,13 @@ impl Tool for GrepTool {
                 }
             }
             files_searched += 1;
+            if let Some(rules) = &rules {
+                let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
+                if !rules.judge(rel).permits(&ctx.call.approved) {
+                    skipped += 1;
+                    continue;
+                }
+            }
             // T62 P1(a): a document is searched as the TEXT read would show,
             // not as raw bytes. Raw bytes are the wrong thing twice over: a
             // compressed document matches nothing, and an uncompressed one
@@ -318,6 +329,7 @@ impl Tool for GrepTool {
                 GREP_MAX_FILE_BYTES / (1024 * 1024)
             ));
         }
+        super::push_skipped_by_rule(&mut output, skipped);
         if let Some(s) = stop {
             if !output.is_empty() && !output.ends_with('\n') {
                 output.push('\n');
