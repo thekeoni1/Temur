@@ -438,3 +438,23 @@ fn a_call_whose_arguments_are_not_an_object_is_refused() {
         assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
     }
 }
+
+#[test]
+fn a_separator_in_a_quoted_assignment_does_not_hide_the_command() {
+    let (dir, mut ctx) = project(&[("bash", "touch *", Deny), ("bash", "rm *", Deny), ("bash", "git push *", Ask)]);
+    std::fs::write(dir.path().join("x"), "keep").unwrap();
+    let before = listing(dir.path());
+    let asked = answering(&mut ctx, ApprovalAnswer::Deny);
+    for (command, label) in [
+        ("X='a b' touch t1", "bash \"touch *\""),
+        ("X='a;b' touch t2", "bash \"touch *\""),
+        ("X='a;b' rm x", "bash \"rm *\""),
+    ] {
+        assert_eq!(call(&mut ctx, "bash", json!({"command": command})).unwrap_err(), denied("bash", label), "{command}");
+    }
+    assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+    call(&mut ctx, "bash", json!({"command": "D=\"${Y} 10:00\" git push"})).unwrap_err();
+    let rules: Vec<_> = asked.borrow().iter().map(|a| a.1.clone()).collect();
+    assert_eq!(rules, [Some("a permission rule (bash \"git push *\")".to_string())]);
+    assert_eq!(listing(dir.path()), before);
+}

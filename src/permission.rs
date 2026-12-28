@@ -457,16 +457,42 @@ fn strict_segments(command: &str) -> Option<Vec<&str>> {
 }
 
 /// The loose reading, for `deny` and `ask`: split inside quotes too, and at
-/// grouping and substitution characters.
+/// grouping and substitution characters. A split inside a quoted value cuts
+/// `X='a;b' rm x` so that `b` reads as the command, so a command with a quote
+/// or a backslash is also split outside them only.
 fn loose_segments(command: &str) -> Vec<String> {
     let text = command.replace("\\\n", "");
+    let mut out = split_loosely(&text, false);
+    if text.contains(['\'', '"', '\\']) {
+        out.extend(split_loosely(&text, true));
+    }
+    out
+}
+
+/// With `quoting`, quoted and escaped characters do not split, and neither
+/// do braces, which are words of their own when they group.
+fn split_loosely(text: &str, quoting: bool) -> Vec<String> {
     let mut out = vec![String::new()];
     let (mut prev, mut prev2) = (' ', ' ');
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
     for c in text.chars() {
+        let literal = quoting && (escaped || quote.is_some());
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = quote != Some('\'');
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        }
         // The `&` of `2>&1` and the `|` of `>|` belong to a redirection.
         let redirect = matches!(prev, '>' | '<') && prev2 != '\\';
         let split = match c {
-            ';' | '\n' | '(' | ')' | '{' | '}' | '`' => true,
+            _ if literal => false,
+            '{' | '}' => !quoting,
+            ';' | '\n' | '(' | ')' | '`' => true,
             '&' | '|' => !redirect,
             _ => false,
         };
@@ -995,6 +1021,14 @@ mod tests {
             ("r'm' x", rm, "deny"),
             ("rm\t  x", rm, "deny"),
             ("X='a b' rm x", rm, "deny"),
+            // A separator inside a quoted or escaped value.
+            ("X='a;b' rm x", rm, "deny"),
+            ("X=\"a|b\" Y='(c) d' /bin/rm x", rm, "deny"),
+            ("X=\"a\\\"; b\" rm x", rm, "deny"),
+            ("X=a\\;b rm x", rm, "deny"),
+            ("X=${Y}' a' rm x", rm, "deny"),
+            ("ls; (X='a;b' rm x)", rm, "deny"),
+            ("X='a;b' ls", rm, "no match"),
             ("/usr/bin/env X=1 rm x", rm, "deny"),
             ("command exec rm x", rm, "deny"),
             ("if true; then rm x; fi", rm, "deny"),
