@@ -4,12 +4,6 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 
 ## Unreleased
 
-- `scripts/weak_model_eval.sh` starts its llama.cpp server with one slot
-  by default, as `scripts/serve.sh` does. `EVAL_SLOTS=server` restores
-  llama.cpp's own count.
-- With a key file configured and the key sandbox working, bash now asks
-  before it runs, as the docs said, and `-p` and piped runs refuse it
-  without `--allow-mutations`.
 - New `permission` list in `config.json`: rules that allow, ask about or
   deny a tool call by command or path pattern. The last matching rule
   wins. A `deny` beats a session allow and `--allow-mutations`, an `ask`
@@ -22,6 +16,27 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   are not affected. To turn this off, add two `allow` rules on `read`,
   for `.env` and `.env.*`.
 - `/status` and `temur doctor` show the permission rules.
+
+## v0.48.2 - 2026-12-27
+
+- `scripts/weak_model_eval.sh` starts its llama.cpp server with one slot
+  by default, as `scripts/serve.sh` does. `EVAL_SLOTS=server` restores
+  llama.cpp's own count.
+- With a key file configured and the key sandbox working, bash now asks
+  before it runs, as the docs said, and `-p` and piped runs refuse it
+  without `--allow-mutations`.
+- File tools refuse a path that goes through a missing directory and then
+  `..`, such as `missing/../report.xlsx`. Before, `spreadsheet` and
+  `write` could replace an existing .xlsx, .docx or .pdf file that way
+  (`spreadsheet` only .xlsx) without the usual checks, and both could
+  create a file where a key file was configured but absent. An existing
+  configured key file was reachable only if its name ended in one of those
+  three; no key could be read.
+- `spreadsheet` no longer creates a file through a symlink whose target
+  does not exist, as `write` already did not. When either tool creates an
+  .xlsx, .docx or .pdf file, it now refuses if a file has appeared under
+  that name since it checked. Another program that swaps the name or its
+  directory at that very moment can still get a file replaced.
 
 ## v0.48.1 - 2026-12-23
 

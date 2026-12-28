@@ -3457,8 +3457,18 @@ AnythingLLM on 2026-09-13 and kept the eight items that fit a static,
 offline, weak-model agent. Ordered by planning's preference. None is a
 v0.35.0 item; the ROADMAP text below lands with the next docs commit
 after the v0.35.0 cut. Each is measured on the twelve-task eval where
-model-facing behaviour changes; the rest are gate-only.
+model-facing behaviour changes; the rest are gate-only. One item below,
+"Document writes through a swapped link", did not come from the survey:
+it was added on 2026-12-27, after the path fixes in v0.48.2.
 
+- **Document writes through a swapped link.** When `write` or
+  `spreadsheet` creates a new .xlsx, .docx or .pdf file, it creates
+  the file and the format writer then reopens it by name. A program
+  that swaps a directory link in that path at that moment can get a
+  different file replaced. Close it by having the writers fill the
+  file already opened, for example through /proc/self/fd, with a
+  safe answer where /proc is missing. Gate-only. After pattern
+  permissions.
 - **Capped memory files (from Hermes).** Two files under the config
   dir, notes and user profile, with hard character caps in the low
   thousands (Hermes: 2,200 and 1,375), injected as a frozen snapshot at

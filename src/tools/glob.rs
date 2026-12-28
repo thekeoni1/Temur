@@ -95,7 +95,7 @@ impl Tool for GlobTool {
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
         let p: Params = parse_input(input)?;
         let root = match &p.path {
-            Some(path) => resolve_path(ctx, path),
+            Some(path) => resolve_path(ctx, path)?,
             None => ctx.cwd.clone(),
         };
         let compile = |pat: &str| {

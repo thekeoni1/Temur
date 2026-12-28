@@ -2189,6 +2189,10 @@ Output up to 8 MiB per stream is shown as before. read holds at most
 8,004 bytes of one line; a longer line is shown as its first 2000
 characters and `... (line truncated to 2000 chars)`, as before.
 
+The file tools refuse a path in which `..` follows a directory that does
+not exist, such as `missing/../report.xlsx`, and create nothing. After a
+directory that exists, `..` works as usual.
+
 **write is read-first.** Overwriting an existing file the session has
 not seen fails with:
 
@@ -2261,8 +2265,8 @@ to, with its temporary copy in the system temp directory. That in-place
 rewrite is not atomic: if it fails twice, the file may be incomplete,
 and the error names where the complete new content was kept; the old
 content is not kept. A file the user cannot write is refused. `write`
-refuses a symlink whose target does not exist, and a new file is
-removed again if its write fails. A FIFO or a device is written
+and `spreadsheet` refuse a symlink whose target does not exist, and a
+new file is removed again if its write fails. A FIFO or a device is written
 directly, as before. `edit` refuses a text file over 4 MiB, or an edit
 whose result would be over 4 MiB, and points at bash.
 

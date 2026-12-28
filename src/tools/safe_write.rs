@@ -201,8 +201,14 @@ pub(crate) fn create_new_with(
     match result {
         Ok(()) => Ok(()),
         Err(e) => {
+            // Only the file this call created: something may have put
+            // another one under the name since (path-guard-p1).
+            use std::os::unix::fs::MetadataExt;
+            let id = |m: Metadata| (m.dev(), m.ino());
+            let ours = f.metadata().ok().map(id);
+            let there = std::fs::symlink_metadata(path).ok().map(id);
+            let removed = ours.is_some() && ours == there && std::fs::remove_file(path).is_ok();
             drop(f);
-            let removed = std::fs::remove_file(path).is_ok();
             Err(NewFileError::Failed { error: e.to_string(), removed })
         }
     }
