@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.49.0 - 2026-12-27
 
 - New `permission` list in `config.json`: rules that allow, ask about or
   deny a tool call by command or path pattern. The last matching rule
@@ -16,6 +16,12 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   are not affected. To turn this off, add two `allow` rules on `read`,
   for `.env` and `.env.*`.
 - `/status` and `temur doctor` show the permission rules.
+- A tool call whose input is not a JSON object is refused, for every
+  tool. Before, a tool with parameters also accepted a list of values and
+  matched them to its parameters by position.
+- `"permission": null` in `config.json` is a startup error, as any other
+  value that is not a list of rules is. Leave the key out to have no
+  rules of your own.
 
 ## v0.48.2 - 2026-12-27
 
