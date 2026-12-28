@@ -2778,9 +2778,10 @@ matches.
 
 `deny` and `ask` on bash are best effort: temur reads the text of a
 command, and is not a shell. The real boundary is a container or user
-account that cannot do the harm, or a run without `--allow-mutations`,
-where bash asks first unless you have allowed it (and `-p` and piped runs
-refuse it). With `rm *` as the pattern, these are among the forms not
+account that cannot do the harm, or a run where mutations are not approved
+up front (no `--allow-mutations`, and no `"approve_mutations": "allow"`):
+there bash asks first unless you have allowed it, and `-p` and piped runs
+refuse it. With `rm *` as the pattern, these are among the forms not
 caught:
 
 - another spelling of the program: `./rm x`, `$"rm" x`, `$(echo rm) x`
