@@ -3438,7 +3438,9 @@ AnythingLLM on 2026-09-13 and kept the eight items that fit a static,
 offline, weak-model agent. Ordered by planning's preference. None is a
 v0.35.0 item; the ROADMAP text below lands with the next docs commit
 after the v0.35.0 cut. Each is measured on the twelve-task eval where
-model-facing behaviour changes; the rest are gate-only.
+model-facing behaviour changes; the rest are gate-only. One item below,
+"Document writes through a swapped link", did not come from the survey:
+it was added on 2026-12-27, after the path fixes in v0.48.2.
 
 - **Pattern permissions (from OpenCode).** One `permission` config block
   mapping a tool, and optionally a pattern, to `allow`, `ask` or `deny`:

@@ -22640,3 +22640,168 @@ i686 asset is 128,916 bytes under the 9,000,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.48.2 ship record
+
+2026-12-27. **bash asks when the key sandbox works, and the file tools
+refuse `..` past a missing directory, shipped at tag `v0.48.2`.** A PATCH
+release: two fixes to released behaviour and one eval-script default. No
+tool, flag or prompt changes. The range is `v0.48.1..6b576f3`, 17 commits.
+
+15 of them were already on main, pushed in earlier steps:
+
+- the bash fix: `0e44440`
+- the path fix, with its tests and docs: `b7c873b`, `69e018d`, `9b3b6c9`,
+  `f73b774`, `6a4cd5a`
+- the eval default: `cbf5294`
+- the v0.48.1 ship record (`b3840d4`) and seven ROADMAP commits
+
+The last two were pushed together with the tag: the release docs
+(`e0fa585`) and the bump (`6b576f3`). The release branch was not pushed.
+Over the whole range 21 files changed, 1,011 insertions and 106
+deletions; under `src/` and `tests/`, 11 files, 722 insertions and 79
+deletions.
+
+- **bash:** with a key file configured and the key sandbox working, bash
+  ran without the mutation question, and `-p` and piped runs ran it
+  without `--allow-mutations`. It now asks, or refuses, as bash without a
+  key does.
+- **Paths:** read, write, edit, spreadsheet, glob and grep refuse a path
+  in which `..` follows a directory that does not exist. Before, `write`
+  could replace an existing .xlsx, .docx or .pdf file through such a path,
+  and `spreadsheet` an .xlsx, without the key guard or the read-first
+  check seeing the real target.
+- **New documents:** `spreadsheet` refuses a symlink whose target does not
+  exist, and `write` and `spreadsheet` now create a new .xlsx, .docx or
+  .pdf file exclusively.
+- **Eval script:** `scripts/weak_model_eval.sh` starts its server with one
+  slot. `EVAL_SLOTS=server` restores llama.cpp's own count.
+- **Prompts:** `src/prompt.rs`, `src/tools/prompts` and every tool's name,
+  description and schema are unchanged since v0.48.1, so the prompt floor
+  was not measured again.
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **CHANGELOG:** four bullets.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 3369 s; the nine took 924 s (949 s in
+v0.48.1's run, on 4 slots). Outside the nine:
+
+- resume-feedback (D22) passed in 87 s and memo-docx in 88 s.
+- summary-pdf passed in 1045 s, against 253 s in v0.48.1's run. The cause
+  was not looked for.
+- pdf-section (T62, task 13) timed out at 1200 s. It passed in v0.48.1's
+  run in 216 s, and timed out in the one-slot run that set the new eval
+  default, before either fix.
+- T59 find-needle printed `glob=none none` (informational).
+
+Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's own
+server in a `--network none` pod
+(`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+`--reasoning off --cache-ram 0`), on CPU, with 1 slot. The eval ran on a
+copy of the staged asset, same sha256 (`7ccc1ab7...`). No llama-server
+process, no temur-llama container and nothing on :8080 before or after.
+
+### Sizes
+
+| asset | bytes | MB | v0.48.1 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,872,876 | 8.87 | 8,871,084 | +1,792 | 1,127,124 under |
+| x86_64 | 10,489,256 | 10.49 | 10,488,488 | +768 | 489,256 over |
+| aarch64 | 8,529,632 | 8.53 | 8,526,816 | +2,816 | 1,470,368 under |
+| armv7 | 8,209,224 | 8.21 | 8,209,496 | -272 | 1,790,776 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 127,124 bytes under the 9,000,000 check.
+
+### Gates
+
+- **release.sh at `6b576f3`:** in a pty, exited 0. It printed "OK: 18
+  suites", with 57 test-result lines summing to 3,858 passed and 0
+  failed (3,814 in v0.48.1). No compiler warnings; the only warning lines
+  are podman's expected linux/386 platform line (44). 4/4 artifacts were
+  gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256 `3ac6f891...`),
+  so the shipped binaries are the gated and evaluated ones.
+- **Nothing on :8080** in any sample taken during the two gates.
+- **Memory:** lowest samples 5,413 MiB (size build), 6,255 MiB (gates)
+  and 5,916 MiB (eval).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.48.2` points at `6b576f3`, tag object
+  `ddb954a3518680297e075660451cbe1126e65c45`. The message, passed from a
+  file because it holds backticks, is:
+
+      temur v0.48.2 - bash asks when the key sandbox works; file tools refuse `..` past a missing directory
+
+- **Push:** main moved `6a4cd5a..6b576f3` and the tag was added in the
+  same push. The remote carries 81 tags.
+- **CI:** run 52209275639 on `6b576f3` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.48.2`, release id
+  500259142.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.48.2 section body (1,158 bytes); the
+    body GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG date, the gate and the tag are all 2026-12-27
+  local time. The release was published 2026-12-28T02:30:53Z, still
+  2026-12-27 local.
+- **Installer:** the script the README one-liner names, fetched from the
+  tag and byte-identical to the repository's copy, was run into a fresh
+  HOME. It downloaded the x86_64 asset and printed "checksum verified.",
+  the installed `temur --version` read `temur 0.48.2`, and the binary is
+  byte-identical to the staged one.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `7ccc1ab751e41df270e4f86f5b1352e1ad0d09cc0d9cb8130a1c95ce5f12a94e` |
+| x86_64-unknown-linux-musl | `ac09f9883a4990c9ed524591be8faaa8a201471ffc6fde16600a1ca091501b7c` |
+| aarch64-unknown-linux-musl | `6c609d4e0c1567edbcd5a722196fb710184304e6c13f337ae9ec31c58acd7ed3` |
+| armv7-unknown-linux-musleabihf | `38713e6b7ca7b93497e7ffe6ea3cfbe17b430fe446b08224392cd54b94784a3e` |
+| SHA256SUMS (428 bytes) | `3ac6f8916ed6c4737ad3ed3e22265c751b446124fccd75ab9c23da005e4b6901` |
+
+### Rulings
+
+- **STOP 2:** planning verified the report and accepted the tag message
+  and the eval script's read-back binary, whose name follows the version.
+  The operator's word for the tag, push and release was relayed by
+  planning.
+- **The remaining gap:** planning ruled to ship with it recorded, and the
+  operator queued its fix after pattern permissions.
+
+### Corrections
+
+- **ROADMAP:** the harness-survey section said planning kept eight items,
+  and the item added in `e0fa585` made nine. The wrong assumption was that
+  the section could take an item from elsewhere without a word about it.
+  The commit that adds this record says where the ninth came from.
+- **Order of publication:** between the push and the release, the README
+  one-liner on main named a version with no assets to download.
+
+### What this release does NOT establish
+
+- **A swapped link:** another program that swaps a new document's name or
+  its directory at the moment of writing can still get a different file
+  replaced. The independent check of the path fix did it with a directory
+  link through the real tools, and with the name in a direct test of the
+  save step. v0.48.1 had the gap too; the ROADMAP queues the fix.
+- **Eval:** the figure is one CPU run. No task is aimed at the two fixes;
+  the gate's tests cover them. The change in times is not attributed to
+  anything.
+- **Assets:** no dogfood or soak of the published v0.48.2 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
