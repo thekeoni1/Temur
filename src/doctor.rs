@@ -158,6 +158,12 @@ fn run_with_sandbox_probe(
     if let Err(e) = cfg.session_max_bytes() {
         r.fail(&format!("{e}"))?;
     }
+    if let Err(e) = cfg.cost_advisory_step_usd() {
+        r.fail(&format!("{e}"))?;
+    }
+    if let Err(e) = cfg.validate_approve_mutations().map_err(crate::error::Error::Config) {
+        r.fail(&format!("{e}"))?;
+    }
     permission_check(&mut r, &cfg, cfg_path)?;
     let profiles = match cfg.resolved_profiles() {
         Ok(p) => p,

@@ -958,6 +958,17 @@ fn doctor_healthy_keyless_config_passes() {
     assert!(stdout.contains("SKIP: prompt floor measurement (--no-network)"), "{stdout}");
     assert!(stdout.contains("0 fail"), "{stdout}");
     assert!(!stdout.contains("FAIL"), "{stdout}");
+
+    // Valid approve_mutations and cost_advisory_step_usd values stay healthy.
+    for fields in [
+        r#""approve_mutations":"ask","cost_advisory_step_usd":2.5"#,
+        r#""approve_mutations":"allow","cost_advisory_step_usd":0"#,
+    ] {
+        sb.write_config(&keyless_config_with(fields));
+        let (code, stdout, stderr) = doctor(&sb);
+        assert_eq!(code, 0, "{fields}: stdout: {stdout}\nstderr: {stderr}");
+        assert!(!stdout.contains("FAIL"), "{fields}: {stdout}");
+    }
 }
 
 #[test]
@@ -984,6 +995,50 @@ fn doctor_bad_prompt_profile_fails_naming_it() {
     let (code, stdout, _stderr) = doctor(&sb);
     assert_eq!(code, 1, "{stdout}");
     assert!(stdout.contains("FAIL") && stdout.contains("tiny"), "{stdout}");
+}
+
+/// A healthy keyless config with extra top-level fields.
+fn keyless_config_with(fields: &str) -> String {
+    format!(r#"{{"provider":"openai-compat",{fields},"openai_compat":{{"model":"m"}}}}"#)
+}
+
+/// Doctor must FAIL once on a keyless config with the bad `fields`, go on to
+/// the later checks, and print the error a startup run exits with.
+fn assert_doctor_fails_as_startup_does(fields: &str, expected: &str) {
+    let sb = sandbox();
+    sb.write_config(&keyless_config_with(fields));
+    let (code, stdout, stderr) = doctor(&sb);
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    let fails: Vec<&str> = stdout.lines().filter_map(|l| l.strip_prefix("FAIL: ")).collect();
+    assert_eq!(fails.len(), 1, "{stdout}");
+    assert!(fails[0].contains(expected), "{stdout}");
+    assert!(stdout.contains("PASS: active selection"), "doctor keeps going: {stdout}");
+
+    let mut c = sb.cmd();
+    c.args(["--mock", &fixture("text_simple.sse"), "-p", "hi"]);
+    let (code, stdout, stderr) = run(c, "");
+    assert_eq!(code, 1, "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stderr.lines().any(|l| l.ends_with(fails[0])),
+        "doctor said {:?}, startup said: {stderr}",
+        fails[0]
+    );
+}
+
+#[test]
+fn doctor_bad_approve_mutations_fails_as_startup_does() {
+    assert_doctor_fails_as_startup_does(
+        r#""approve_mutations":"alow""#,
+        r#"approve_mutations: unknown value "alow""#,
+    );
+}
+
+#[test]
+fn doctor_bad_cost_advisory_step_fails_as_startup_does() {
+    assert_doctor_fails_as_startup_does(
+        r#""cost_advisory_step_usd":-1"#,
+        "cost_advisory_step_usd must be a finite non-negative number",
+    );
 }
 
 #[test]

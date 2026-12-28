@@ -2,6 +2,11 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- `temur doctor` now fails on an unknown `approve_mutations` value or a
+  bad `cost_advisory_step_usd`, as startup already did.
+
 ## v0.49.0 - 2026-12-27
 
 - New `permission` list in `config.json`: rules that allow, ask about or
