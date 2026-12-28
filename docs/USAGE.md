@@ -2776,12 +2776,26 @@ matches.
   directory, so `deny` on `rm *` refuses `X=1 /bin/rm x` and also
   `echo "a; rm x"`.
 
-A `deny` is best effort. `deny` on `rm *` does not catch `./rm x`,
-`sh -c 'rm x'`, `env -i rm x`, `find . -delete` or a Python script. It
-also misses a command that another one runs, as after `nohup`, `timeout`,
-`eval`, `xargs` or `sudo`; a name the shell puts together, as in
-`$(echo rm) x`; and a command after an assignment whose `$(...)` contains
-a `case`.
+`deny` and `ask` on bash are best effort: temur reads the text of a
+command, and is not a shell. The real boundary is a container or user
+account that cannot do the harm, or a run without `--allow-mutations`,
+where bash asks first unless you have allowed it (and `-p` and piped runs
+refuse it). With `rm *` as the pattern, these are among the forms not
+caught:
+
+- another spelling of the program: `./rm x`, `$"rm" x`, `$(echo rm) x`
+- a command that another one runs: `sh -c 'rm x'`, `env -i rm x`,
+  `time -p rm x`, `find . -delete`, a Python script, or anything after
+  `nohup`, `timeout`, `eval`, `xargs` or `sudo`
+- a command on the line after a comment that ends in a backslash, or after
+  a line that ends in `\\`
+- a command after an assignment whose `$(...)` contains a `case`, a
+  here-document with an apostrophe in it, or a `#` after an escaped blank,
+  or whose value uses the old `$[1 + 2]` arithmetic
+- inside backticks, a bare command after a separator and an assignment
+  with a substitution in it: ``echo `cd r; X=${Y}/a rm` ``
+- a command after an assignment with a substitution in it, when very many
+  other substitutions come before it (200 on one line, for example)
 
 Three warnings before you write an `allow`:
 

@@ -548,9 +548,9 @@ const MAX_NESTING: u32 = 32;
 /// The third reading, for `deny` and `ask`: from every place where a command
 /// could start, up to where it would end, with quoted text and `$(...)`,
 /// `${...}` and backtick substitutions kept whole. The loose reading cuts
-/// those up, so in `X=$(pwd)/a rm x` it takes `/a` for the command. Starting
-/// over at each separator, newlines included, means a stray apostrophe in a
-/// comment or a here-document hides nothing after its own line.
+/// those up, so in `X=$(pwd)/a rm x` it takes `/a` for the command. It starts
+/// over at each separator, newlines included, so a stray apostrophe on one
+/// line seldom hides the next. It is no parser: USAGE lists known misses.
 struct Whole {
     text: Vec<char>,
     /// Characters it may still look at. When they run out, nothing is kept
@@ -1200,8 +1200,8 @@ mod tests {
         assert_eq!(word(&bash(&[("1", Deny)], "ls 2>&1")), "no match");
     }
 
-    /// The value of a leading assignment, a comment or a here-document never
-    /// hides the command that follows it.
+    /// The forms of the F1 and F2 findings, and some documented misses. Other
+    /// forms still hide a command: see "Bash patterns" in docs/USAGE.md.
     #[test]
     fn a_substitution_or_a_stray_quote_does_not_hide_the_command() {
         use Action::*;
