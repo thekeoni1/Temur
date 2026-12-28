@@ -458,3 +458,18 @@ fn a_separator_in_a_quoted_assignment_does_not_hide_the_command() {
     assert_eq!(rules, [Some("a permission rule (bash \"git push *\")".to_string())]);
     assert_eq!(listing(dir.path()), before);
 }
+
+#[test]
+fn a_substitution_in_an_assignment_does_not_hide_the_command() {
+    let (dir, mut ctx) = project(&[("bash", "touch *", Deny)]);
+    let asked = answering(&mut ctx, ApprovalAnswer::AllowOnce);
+    let mut ran = Vec::new();
+    for command in ["X=$(pwd)/a touch t1", "X=${HOME}/a touch t2"] {
+        match call(&mut ctx, "bash", json!({"command": command})) {
+            Err(e) => assert_eq!(e, denied("bash", "bash \"touch *\"")),
+            Ok(_) => ran.push(command),
+        }
+    }
+    assert!(ran.is_empty(), "{ran:?}");
+    assert!(asked.borrow().is_empty() && listing(dir.path()).is_empty());
+}

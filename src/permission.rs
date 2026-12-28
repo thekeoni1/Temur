@@ -531,16 +531,160 @@ fn unquoted_words(segment: &str) -> Option<Vec<String>> {
     quote.is_none().then_some(words)
 }
 
-/// The texts a loose segment is tried as: as typed, and with whatever hides
-/// the command's name taken off.
-fn loose_forms(segment: &str) -> Vec<String> {
-    let mut forms = vec![segment.trim().to_string()];
-    let mut words = unquoted_words(segment).unwrap_or_else(|| {
+/// The words of a loose segment, cut at blanks when a quote does not close.
+fn loose_words(segment: &str) -> Vec<String> {
+    unquoted_words(segment).unwrap_or_else(|| {
         segment
             .split([' ', '\t'])
             .map(|w| w.replace(['\'', '"', '\\'], ""))
             .collect()
-    });
+    })
+}
+
+/// How deep quotes and substitutions may nest before [`Whole`] gives up on
+/// the outermost one.
+const MAX_NESTING: u32 = 32;
+
+/// The third reading, for `deny` and `ask`: from every place where a command
+/// could start, up to where it would end, with quoted text and `$(...)`,
+/// `${...}` and backtick substitutions kept whole. The loose reading cuts
+/// those up, so in `X=$(pwd)/a rm x` it takes `/a` for the command. Starting
+/// over at each separator, newlines included, means a stray apostrophe in a
+/// comment or a here-document hides nothing after its own line.
+struct Whole {
+    text: Vec<char>,
+    /// Characters it may still look at. When they run out, nothing is kept
+    /// whole any more, so the cost stays in proportion to the text.
+    left: usize,
+}
+
+impl Whole {
+    /// Each command as typed, and as words without their quotes.
+    fn commands(command: &str) -> Vec<(String, Vec<String>)> {
+        let text: Vec<char> = command.replace("\\\n", "").chars().collect();
+        let mut w = Whole { left: text.len().saturating_mul(32), text };
+        let mut out = vec![w.command(0, false)];
+        for i in 0..w.text.len() {
+            if w.text[i] == '`' || w.separates(i) {
+                out.push(w.command(i + 1, w.text[i] == '`'));
+            }
+        }
+        out.retain(|(typed, _)| !typed.trim().is_empty());
+        out
+    }
+
+    fn command(&mut self, start: usize, in_backticks: bool) -> (String, Vec<String>) {
+        let (mut words, mut word) = (Vec::new(), String::new());
+        let mut i = start;
+        while let Some(&c) = self.text.get(i) {
+            match c {
+                _ if self.separates(i) => break,
+                '`' if in_backticks => break,
+                '#' if self.starts_word(i) => break,
+                ' ' | '\t' => {
+                    words.push(std::mem::take(&mut word));
+                    i += 1;
+                }
+                _ => match self.unit(i, ' ', false, 0) {
+                    Some(end) => {
+                        self.unquote(i, end, &mut word);
+                        i = end;
+                    }
+                    // Never closed: an ordinary character, a quote dropped.
+                    None => {
+                        if !matches!(c, '\'' | '"') {
+                            word.push(c);
+                        }
+                        i += 1;
+                    }
+                },
+            }
+        }
+        words.push(word);
+        (self.text[start.min(i)..i].iter().collect(), words)
+    }
+
+    /// Outside quotes, the character at `i` ends a command. The `&` of
+    /// `2>&1` and the `|` of `>|` belong to a redirection.
+    fn separates(&self, i: usize) -> bool {
+        let back = |n: usize| i.checked_sub(n).map(|at| self.text[at]);
+        match self.text[i] {
+            ';' | '\n' | '(' | ')' => true,
+            '&' | '|' => !matches!(back(1), Some('>' | '<')) || back(2) == Some('\\'),
+            _ => false,
+        }
+    }
+
+    fn starts_word(&self, i: usize) -> bool {
+        i == 0 || matches!(self.text[i - 1], ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')')
+    }
+
+    /// Where the unit at `i` ends: one character, or all of a quoted text or
+    /// a substitution. `inside` is the closing character of what it is in.
+    /// `None` when it does not close.
+    fn unit(&mut self, i: usize, inside: char, in_double: bool, depth: u32) -> Option<usize> {
+        self.left = self.left.checked_sub(1)?;
+        if depth > MAX_NESTING {
+            return None;
+        }
+        match (self.text[i], self.text.get(i + 1)) {
+            ('\\', next) => Some(i + 1 + usize::from(next.is_some())),
+            ('\'', _) if !in_double => self.plain(i + 1, '\'', false),
+            ('$', Some('\'')) if !in_double => self.plain(i + 2, '\'', true),
+            ('`', _) => self.plain(i + 1, '`', true),
+            ('"', _) => self.nested(i + 1, '"', true, depth),
+            ('$' | '<' | '>', Some('(')) => self.nested(i + 2, ')', false, depth),
+            ('$', Some('{')) => self.nested(i + 2, '}', in_double, depth),
+            ('(', _) if inside == ')' => self.nested(i + 1, ')', false, depth),
+            _ => Some(i + 1),
+        }
+    }
+
+    /// Past the next `close`, with nothing else special but a backslash.
+    fn plain(&mut self, mut i: usize, close: char, escapes: bool) -> Option<usize> {
+        loop {
+            self.left = self.left.checked_sub(1)?;
+            match *self.text.get(i)? {
+                c if c == close => return Some(i + 1),
+                '\\' if escapes => i += 2,
+                _ => i += 1,
+            }
+        }
+    }
+
+    /// Past the `close` that ends what started before `i`.
+    fn nested(&mut self, mut i: usize, close: char, in_double: bool, depth: u32) -> Option<usize> {
+        loop {
+            match *self.text.get(i)? {
+                c if c == close => return Some(i + 1),
+                '#' if close == ')' && self.starts_word(i) => i = self.plain(i, '\n', false)?,
+                _ => i = self.unit(i, close, in_double, depth + 1)?,
+            }
+        }
+    }
+
+    /// Add the unit `from..to` to `word`, without its quotes. A substitution
+    /// is added as typed.
+    fn unquote(&self, from: usize, to: usize, word: &mut String) {
+        let unit = &self.text[from..to];
+        match unit {
+            ['\\', rest @ ..] => word.extend(rest),
+            ['\'', inner @ .., '\''] | ['$', '\'', inner @ .., '\''] => word.extend(inner),
+            ['"', inner @ .., '"'] => {
+                let mut chars = inner.iter();
+                while let Some(&c) = chars.next() {
+                    word.extend(if c == '\\' { chars.next().copied() } else { Some(c) });
+                }
+            }
+            _ => word.extend(unit),
+        }
+    }
+}
+
+/// The texts a loose segment is tried as: as typed, and with whatever hides
+/// the command's name taken off.
+fn loose_forms(segment: &str, mut words: Vec<String>) -> Vec<String> {
+    let mut forms = vec![segment.trim().to_string()];
     words.retain(|w| !w.is_empty());
     let text = |words: &[String]| {
         let joined = words.join(" ");
@@ -713,13 +857,17 @@ impl PermissionSet {
         }
     }
 
-    /// Any segment denied, read loosely, denies the command; else any that
-    /// asks asks; else every segment allowed, read strictly, allows it.
+    /// Any segment denied, in any loose reading, denies the command; else any
+    /// that asks asks; else every segment allowed, read strictly, allows it.
     pub fn judge_command(&self, command: &str) -> Verdict {
         let one = |text: &str| self.last_match("bash", |c| glob_match_or_bare(&c.command, ' ', text));
-        let loose = loose_segments(command)
-            .iter()
-            .flat_map(|s| loose_forms(s))
+        let cut = loose_segments(command).into_iter().map(|s| {
+            let words = loose_words(&s);
+            (s, words)
+        });
+        let loose = cut
+            .chain(Whole::commands(command))
+            .flat_map(|(s, words)| loose_forms(&s, words))
             .map(|f| one(&f))
             .filter(|v| matches!(v, Verdict::Ask(_) | Verdict::Deny(_)))
             .reduce(Verdict::stricter);
@@ -1050,6 +1198,81 @@ mod tests {
         assert_eq!(strict_segments("ls 2>&1").unwrap(), ["ls 2>&1"]);
         assert_eq!(loose_segments("ls 2>&1"), ["ls 2>&1"]);
         assert_eq!(word(&bash(&[("1", Deny)], "ls 2>&1")), "no match");
+    }
+
+    /// The value of a leading assignment, a comment or a here-document never
+    /// hides the command that follows it.
+    #[test]
+    fn a_substitution_or_a_stray_quote_does_not_hide_the_command() {
+        use Action::*;
+        let rules: &[(&str, Action)] = &[("rm *", Deny), ("git push *", Ask), ("git push *--force*", Deny)];
+        let mut wrong = Vec::new();
+        for (command, want) in [
+            ("X=$(pwd)/a rm x", "deny"),
+            ("X=`pwd`/a rm x", "deny"),
+            ("X=${Y}/a rm x", "deny"),
+            ("X=${HOME}/bin:$PATH rm x", "deny"),
+            ("X=$(date +%s)-x rm x", "deny"),
+            ("X=$((1+2))0 rm x", "deny"),
+            ("X=$(pwd)/out git push origin main", "ask"),
+            ("git push origin ${B} --force", "deny"),
+            ("git push origin $(git branch) --force", "deny"),
+            // Caught before too.
+            ("X=$Y/a rm x", "deny"),
+            ("X=\"$(pwd)/a\" rm x", "deny"),
+            ("git push origin \"${B}\" --force", "deny"),
+            // With quotes in or beside the substitution.
+            ("X=$(date)\" x\" rm x", "deny"),
+            ("X=\"$(date \"+%F %T\") x\" rm x", "deny"),
+            ("X=`date`' x' rm x", "deny"),
+            ("X=$'a\\'; b' rm x", "deny"),
+            // Nested, and inside a group or another substitution.
+            ("X=$(echo $(pwd) ')')/a rm x", "deny"),
+            ("X=${Y:-$(pwd) b}/a rm x", "deny"),
+            ("echo \"$(X=$(pwd)/a rm x)\"", "deny"),
+            ("echo `X=${Y}/a rm x`", "deny"),
+            ("(X=$(pwd)/a rm x)", "deny"),
+            ("ls && X=$(pwd)/a rm x | cat", "deny"),
+            ("X=<(date)/a rm x", "deny"),
+            (">$(pwd)/zz rm x", "deny"),
+            (">${HOME}/zz rm x", "deny"),
+            // A stray apostrophe on an earlier line, or in a comment.
+            ("echo hi # it's\nX='a;b' rm x", "deny"),
+            ("cat <<E\nit's\nE\nX='a;b' rm x", "deny"),
+            ("cat <<E\nit's\nE\nX='a;\nb' rm x", "deny"),
+            ("X=$(pwd # it's\n)/a rm x", "deny"),
+            // An unclosed substitution or quote hides nothing after it.
+            ("X=$(pwd; rm x", "deny"),
+            ("X='a; rm x", "deny"),
+            // Documented misses.
+            ("nohup rm x", "no match"),
+            ("timeout 5 rm x", "no match"),
+            ("eval rm x", "no match"),
+            ("ls | xargs rm", "no match"),
+            ("sudo rm x", "no match"),
+            ("$(echo rm) x", "no match"),
+            ("X=$(case a in a) ls;; esac)/b rm x", "no match"),
+            // Nothing here runs either program.
+            ("X=$(pwd)/a ls", "no match"),
+            ("echo $(pwd)/a rm x", "no match"),
+        ] {
+            let got = word(&bash(rules, command));
+            if got != want {
+                wrong.push(format!("{command:?}: {got}, not {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_long_hostile_command_is_read_quickly() {
+        let start = std::time::Instant::now();
+        for piece in ["$(", "${", "`", "\"$(", ";'", "$(a;", "(", "X=$(a)/b ", "\"\n", "'\n;", "$('\n", "${`(\""] {
+            let command = piece.repeat(50_000 / piece.len());
+            bash(&[("rm *", Action::Deny)], &command);
+            bash(&[("rm *", Action::Deny)], &format!("{command}\nrm x"));
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]

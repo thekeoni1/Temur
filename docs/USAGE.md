@@ -2777,9 +2777,11 @@ matches.
   `echo "a; rm x"`.
 
 A `deny` is best effort. `deny` on `rm *` does not catch `./rm x`,
-`sh -c 'rm x'`, `env -i rm x`, `find . -delete` or a Python script. A
-leading assignment that mixes `$(...)`, backticks or `$'...'` with quoted
-text can also hide the command after it, as in `X=$(date)" a" rm x`.
+`sh -c 'rm x'`, `env -i rm x`, `find . -delete` or a Python script. It
+also misses a command that another one runs, as after `nohup`, `timeout`,
+`eval`, `xargs` or `sudo`; a name the shell puts together, as in
+`$(echo rm) x`; and a command after an assignment whose `$(...)` contains
+a `case`.
 
 Three warnings before you write an `allow`:
 
