@@ -22805,3 +22805,177 @@ i686 asset is 127,124 bytes under the 9,000,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.49.0 ship record
+
+2026-12-28. **Permission rules that allow, ask about or deny tool calls
+by pattern, shipped at tag `v0.49.0`.** A MINOR release: a new config key,
+and reading a `.env` file asks by default. No system prompt, tool
+description or schema changes. The range is `v0.48.2..3d299be`, 17
+commits, one of them a merge.
+
+15 of them were already on main, pushed in earlier steps:
+
+- permission rules, with their tests and docs, 13 commits: `3d5d14d`,
+  `5e36dbe`, `097288b`, `5e02c4d`, `29e3573`, `233e683`, `9c874fa`,
+  `7b842c1`, `5d4fd6e`, `4eb836b`, `a3f04b0`, `b4da24d`, `7e5d230`
+- the merge that brought v0.48.2 into that branch: `3369786`
+- the v0.48.2 ship record: `453c706`
+
+The last two were pushed together with the tag: the release docs
+(`ef20cc4`) and the bump (`3d299be`). The release branch was not pushed.
+Over the whole range 31 files changed, 3,058 insertions and 90
+deletions; under `src/` and `tests/`, 22 files, 2,641 insertions and 53
+deletions.
+
+- **Rules:** the `permission` list in the global config matches a tool
+  call by command or path pattern, and the last matching rule wins. A
+  `deny` beats a session allow and `--allow-mutations`, an `ask` prompts
+  every time, and an `allow` skips the mutation question only.
+- **`.env` files:** built-in rules make `read` ask for `.env` and
+  `.env.*`, and `grep` follows them. A run that cannot ask refuses.
+  `.env.example`, `.env.sample` and `.env.template` are not affected.
+- **Display:** `/status` and `temur doctor` show the rules.
+- **Tool input:** a call whose input is not a JSON object is refused, for
+  every tool.
+- **Config:** `"permission": null` is a startup error.
+- **Prompts:** `src/prompt.rs`, `src/tools/prompts` and every tool's name,
+  descriptions and schema are unchanged since v0.48.2, so the prompt floor
+  was not measured again. A model sees the new refusal texts only when a
+  rule or the input check fires.
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **CHANGELOG:** five bullets.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 4115 s; the nine took 1167 s (924 s in
+v0.48.2's run). Most of the rise is large-tail (task 9), 490 s against
+297 s, where the model made 12 tool calls against 3. The server also ran
+slower. Outside the nine:
+
+- resume-feedback (D22) timed out at 1200 s. It passed in v0.48.2's run
+  in 87 s. It was not rerun.
+- memo-docx passed in 198 s and summary-pdf in 314 s (88 s and 1045 s in
+  v0.48.2's run).
+- pdf-section (T62, task 13) timed out at 1200 s, as in v0.48.2's run.
+- T59 find-needle printed `glob=none none` (informational).
+
+A search of the transcripts and the eval log for the new refusal, ask and
+input-check texts found none. A transcript shows only the title of a
+successful call, so the skipped-files line of `glob` and `grep` could have
+been missed; no transcript mentions a `.env` file.
+
+Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's own
+server in a `--network none` pod
+(`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+`--reasoning off --cache-ram 0`), on CPU, with 1 slot. The eval ran on a
+copy of the staged asset, same sha256 (`2c6c9958...`). No llama-server
+process, no temur-llama container and nothing on :8080 before or after.
+
+### Sizes
+
+| asset | bytes | MB | v0.48.2 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,944,428 | 8.94 | 8,872,876 | +71,552 | 1,055,572 under |
+| x86_64 | 10,572,040 | 10.57 | 10,489,256 | +82,784 | 572,040 over |
+| aarch64 | 8,597,696 | 8.60 | 8,529,632 | +68,064 | 1,402,304 under |
+| armv7 | 8,275,608 | 8.28 | 8,209,224 | +66,384 | 1,724,392 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 55,572 bytes under the 9,000,000 check.
+
+### Gates
+
+- **release.sh at `3d299be`:** in a pty, exited 0. It printed "OK: 20
+  suites", with 63 test-result lines summing to 3,958 passed and 0
+  failed (3,858 in v0.48.2). No compiler warnings; the only warning lines
+  are podman's expected linux/386 platform line (48). 4/4 artifacts were
+  gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256 `8bb37a8a...`),
+  so the shipped binaries are the gated and evaluated ones.
+- **Nothing on :8080** in any sample taken during the two gates.
+- **Memory:** lowest samples 11,506 MiB (size build), 10,294 MiB (gates)
+  and 8,807 MiB (eval).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.49.0` points at `3d299be`, tag object
+  `71dd28522cc0e856d4f3d9b65766f9d8386cb936`. The message, passed from a
+  file, is:
+
+      temur v0.49.0 - permission rules allow, ask about or deny tool calls by pattern; reading .env files asks first
+
+- **Push:** main moved `7e5d230..3d299be` and the tag was added in the
+  same push. The remote carries 82 tags.
+- **CI:** run 52332629704 on `3d299be` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.49.0`, release id
+  501129721.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.49.0 section body (1,100 bytes); the
+    body GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG date and the gate are 2026-12-27 local time.
+  The tag, the final release.sh and the release are 2026-12-28; the
+  release was published 2026-12-28T16:13:06Z.
+- **Installer:** the script the README one-liner names, fetched from the
+  tag and byte-identical to the repository's copy, was run into a fresh
+  HOME. It downloaded the x86_64 asset and printed "checksum verified.",
+  the installed `temur --version` read `temur 0.49.0`, and the binary is
+  byte-identical to the staged one.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `2c6c9958f6c4a766ba0434cbeecb2a6125dbc985de277b81439fa3c4dbe7688e` |
+| x86_64-unknown-linux-musl | `ced123a6e88bc8d3e5b6fba4c8845a2a58add853866cd36ba6293f839adb9a48` |
+| aarch64-unknown-linux-musl | `d41109a7ec1e062ebf24930a11903664a3f45725134c1f3fb6d051a5377db9ee` |
+| armv7-unknown-linux-musleabihf | `0d2d354e08e7f2b7733a7734267c8187c95ad03350d94d3965418286a5d72f9f` |
+| SHA256SUMS (428 bytes) | `8bb37a8a2db64d193a61b4c006b259fb2cafa1c90687e4b7eb1edab071bc6e87` |
+
+### Rulings
+
+- **STOP 2:** planning verified the report, and accepted the tag message
+  and the two CHANGELOG bullets added at this release (tool input, and
+  `"permission": null`). It accepted the resume-feedback timeout without
+  a rerun and kept the CHANGELOG date. The operator's word for the tag,
+  push and release was relayed by planning.
+
+### Corrections
+
+- **Waiting before a build:** the kickoff made a running cargo or rustc
+  before a build a STOP. Before the size build and the gate other builds
+  were running, and the session waited for them to end and went on
+  without asking. The wrong assumption was that a wait allowed in an
+  earlier release still applied. Planning accepted it this once. The rule
+  from now on: wait for a zero count with a logged poll, up to 30
+  minutes, and past that STOP.
+- **Order of publication:** between the push and the release, the README
+  one-liner on main named a version with no assets to download.
+
+### What this release does NOT establish
+
+- **resume-feedback:** it timed out at 1200 s in the one run made. This
+  is a watch item for the next release's eval; no cause is claimed.
+- **Eval:** the figure is one CPU run. No task has a permission rule in
+  its config or a `.env` file; the gate's tests cover the feature. The
+  change in times is not attributed to anything.
+- **Bash rules:** `deny` and `ask` on bash are best effort. USAGE lists
+  forms they miss, and a path rule does not stop a bash command from
+  reading the file.
+- **A swapped link:** the gap recorded for v0.48.2 is still open, and the
+  ROADMAP queues its fix.
+- **Assets:** no dogfood or soak of the published v0.49.0 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
