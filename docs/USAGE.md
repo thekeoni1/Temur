@@ -2738,7 +2738,11 @@ covers only the directory itself. Matching is case-sensitive, so on a
 case-insensitive mount `.ENV` can open a file that a `.env` rule names.
 
 temur checks a path both as written and with symlinks followed, and the
-stricter answer applies. It does not detect hard links.
+stricter answer applies. Two kinds of path cannot be followed: one through
+a symlink whose target does not exist, and one with a `..` after a missing
+directory. The rules see such a path only as written, and the file tools
+refuse to create or change a file through it. The check does not detect
+hard links, or a link that another program changes after it.
 
 This rule asks before any file tool uses a path outside the project. It
 is off unless you add it, and temur's own safety copies and installed
@@ -2773,7 +2777,9 @@ matches.
   `echo "a; rm x"`.
 
 A `deny` is best effort. `deny` on `rm *` does not catch `./rm x`,
-`sh -c 'rm x'`, `env -i rm x`, `find . -delete` or a Python script.
+`sh -c 'rm x'`, `env -i rm x`, `find . -delete` or a Python script. A
+leading assignment that mixes `$(...)`, backticks or `$'...'` with quoted
+text can also hide the command after it, as in `X=$(date)" a" rm x`.
 
 Three warnings before you write an `allow`:
 
