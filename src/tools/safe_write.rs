@@ -845,7 +845,8 @@ mod tests {
     /// text-swap-p1: the target's directory is switched for a link to
     /// another one right before each step in turn, for the rename, the
     /// write-through and the fallback directory. The held file is changed
-    /// and the older file of the same name keeps its bytes and its mode.
+    /// and the older file of the same name keeps its bytes and its mode. So
+    /// does a file put there under the temporary's exact name.
     #[test]
     fn a_directory_switched_before_any_step_reaches_no_other_file() {
         use std::os::unix::fs::{symlink, PermissionsExt};
@@ -862,13 +863,22 @@ mod tests {
                 std::fs::set_permissions(at("z/f.txt"), PermissionsExt::from_mode(0o640)).unwrap();
                 let mut target = find(&at("d/f.txt"));
                 let switched = std::cell::Cell::new(false);
+                let planted = std::cell::RefCell::new(Vec::new());
                 let step = |name: &str| {
                     if name == at_step && !switched.replace(true) {
                         std::fs::rename(at("d"), at("moved")).unwrap();
                         symlink("z", at("d")).unwrap();
+                        std::fs::rename(at("fb"), at("fb-moved")).unwrap();
+                        symlink("z", at("fb")).unwrap();
+                        for name in temps_in(&at("moved")).into_iter().chain(temps_in(&at("fb-moved"))) {
+                            std::fs::write(at("z").join(&name), b"planted").unwrap();
+                            std::fs::set_permissions(at("z").join(&name), PermissionsExt::from_mode(0o604)).unwrap();
+                            planted.borrow_mut().push(name);
+                        }
                     }
                 };
                 let first = std::cell::Cell::new(true);
+                let ours = std::fs::metadata(at("d/f.txt")).unwrap();
                 let s = Steps {
                     probe: &|t| (step("probe"), real_probe(t)).1,
                     create_temp: &|d, n, t| {
@@ -879,7 +889,11 @@ mod tests {
                         create_temp(d, n, t)
                     },
                     sync: &|f| (step("sync"), f.sync_all()).1,
-                    xattrs: &|_| (step("xattrs"), way == "through").1,
+                    xattrs: &|f| {
+                        step("xattrs");
+                        assert!(same_file(&f.metadata().unwrap(), &ours), "asked about another file");
+                        way == "through"
+                    },
                     set_mode: &|f, p| (step("mode"), f.set_permissions(p)).1,
                     rename: &|d, a, b| (step("rename"), real_rename(d, a, b)).1,
                     empty: &|f| (step("empty"), real_empty(f)).1,
@@ -889,7 +903,13 @@ mod tests {
                 assert_eq!(std::fs::read(at(mine)).unwrap(), NEW, "{way} {at_step}");
                 assert_eq!(std::fs::read(at("z/f.txt")).unwrap(), b"older", "{way} {at_step}");
                 assert_eq!(std::fs::metadata(at("z/f.txt")).unwrap().permissions().mode() & 0o777, 0o640);
-                for d in ["d", "z", "fb"] {
+                for name in planted.borrow().iter() {
+                    let p = at("z").join(name);
+                    assert_eq!(std::fs::read(&p).unwrap(), b"planted", "{way} {at_step}");
+                    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o604, "{way} {at_step}");
+                    std::fs::remove_file(p).unwrap();
+                }
+                for d in ["d", "z", "fb", "moved", "fb-moved"].into_iter().filter(|d| at(d).exists()) {
                     assert!(temps_in(&at(d)).is_empty(), "{way} {at_step} {d}");
                 }
                 // Each way runs its own steps, so every one was switched at.
@@ -977,6 +997,48 @@ mod tests {
             let (now, there) = (held.metadata().unwrap(), std::fs::metadata(&target).unwrap());
             assert!(same_file(&now, &there), "{through}");
             assert_eq!((now.len(), now.modified().unwrap()), (NEW.len() as u64, there.modified().unwrap()));
+        }
+    }
+
+    /// A FIFO is written directly. Switched after it was found, the one found
+    /// gets the content; with another file under its name, nothing does.
+    #[test]
+    fn a_fifo_is_written_directly_and_only_the_one_found() {
+        use std::os::unix::fs::{symlink, FileTypeExt, OpenOptionsExt};
+        for case in ["plain", "directory switched", "name taken"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let at = |p: &str| tmp.path().join(p);
+            for d in ["d", "z"] {
+                std::fs::create_dir(at(d)).unwrap();
+            }
+            std::fs::write(at("z/f"), b"older").unwrap();
+            let name = c_name(at("d/f").as_os_str()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            // A reader, so that opening the FIFO for writing does not block.
+            let mut reader = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(at("d/f")).unwrap();
+            let mut held = find(&at("d/f"));
+            match case {
+                "directory switched" => {
+                    std::fs::rename(at("d"), at("moved")).unwrap();
+                    symlink("z", at("d")).unwrap();
+                }
+                "name taken" => std::fs::rename(at("z/f"), at("d/f")).unwrap(),
+                _ => {}
+            }
+            let result = replace_with(&mut held, "write", &mut new_fill(), &REAL, tmp.path());
+            let other = if case == "name taken" { "d/f" } else { "z/f" };
+            assert_eq!(std::fs::read(at(other)).unwrap(), b"older", "{case}");
+            let mut got = Vec::new();
+            let _ = reader.read_to_end(&mut got);
+            if case == "name taken" {
+                assert!(matches!(result, Err(WriteError::Changed)), "{case}");
+                assert!(got.is_empty());
+            } else {
+                result.unwrap();
+                assert_eq!(got, NEW, "{case}");
+                let there = if case == "plain" { "d/f" } else { "moved/f" };
+                assert!(std::fs::metadata(at(there)).unwrap().file_type().is_fifo(), "{case}");
+            }
         }
     }
 }
