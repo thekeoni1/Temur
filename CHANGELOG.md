@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.49.2 - 2026-12-29
 
 - `write` over an existing text file, and `edit`, no longer go through a
   link that another program swaps into the path after their checks. Before,
