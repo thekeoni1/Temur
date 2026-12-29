@@ -2268,7 +2268,9 @@ content is not kept. A file the user cannot write is refused.
 Right before it changes the file, `edit` checks that no other program has
 replaced it since `edit` read it, as many editors do when they save. If one
 has, `edit` changes nothing and says to read the file again. It does not
-detect another program that rewrites the same file in place. `write`
+detect another program that rewrites the same file in place. `write` has no
+such check for a text file: once a path has been read, `write` replaces
+whatever file is at that path. `write`
 and `spreadsheet` refuse a symlink whose target does not exist, and a
 new file is removed again if its write fails. A FIFO or a device is written
 directly, as before. `edit` refuses a text file over 4 MiB, or an edit
@@ -2749,9 +2751,10 @@ refuse to create or change a file through it. The check does not detect
 hard links, or a link that another program changes after it. `write`,
 `edit` and `spreadsheet` are the exception for a link changed that way:
 they ask the rules again about the file they have found or created,
-before they write to it. One gap is left there: if another program moves
-a real directory at the moment of that second check and puts a file in it,
-the rules can be asked about the directory's old path.
+before they write to it. Missing parent directories are created before
+that second check. If another program moves a real directory at the moment
+of the check and puts a file in it, the rules can be asked about the
+directory's old path.
 
 This rule asks before any file tool uses a path outside the project. It
 is off unless you add it, and temur's own safety copies and installed

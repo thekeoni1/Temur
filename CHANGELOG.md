@@ -4,11 +4,11 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 
 ## Unreleased
 
-- `write` over an existing text file, and `edit`, now change the file they
-  checked. Before, another program that swapped a link or directory in the
-  path at that moment could get a different file replaced. The key file
-  check and the permission rules are asked again about the file itself,
-  also for a new text file.
+- `write` over an existing text file, and `edit`, no longer go through a
+  link that another program swaps into the path after their checks. Before,
+  that could get a different file replaced. The key file check and the
+  permission rules are asked again about the file itself, also for a new
+  text file.
 - `edit` now refuses if another program replaced the file after `edit`
   read it, as many editors do when they save. It says so, and the other
   program's version stays. Before, `edit` overwrote that version.
