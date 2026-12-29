@@ -7763,3 +7763,40 @@ fn a_workbook_that_cannot_be_built_leaves_nothing() {
         assert_eq!(tree(dir.path()), before, "{tool}");
     }
 }
+
+/// link-swap-p1: every document writer, through the real tools and through a
+/// directory link: created, then rewritten in place (same inode, nothing of
+/// the longer first version left), the link still a link, and no other file
+/// beside it.
+#[test]
+fn each_document_is_created_and_rewritten_through_a_directory_link() {
+    use std::os::unix::fs::MetadataExt;
+    let long = "seven 7\n".repeat(400);
+    let sheet = |p: &str, n: usize| json!({"filePath": p, "sheets": [{"name": "S", "rows": vec![vec!["seven 7"]; n]}]});
+    for (tool, name) in [("write", "w.xlsx"), ("write", "w.docx"), ("write", "w.pdf"), ("spreadsheet", "s.xlsx")] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("link")).unwrap();
+        let reg = Registry::standard();
+        let mut ctx = ctx_in(dir.path());
+        let path = format!("link/{name}");
+        let input = |n: usize| match tool {
+            "spreadsheet" => sheet(&path, n),
+            _ => json!({"filePath": path, "content": long[..8 * n]}),
+        };
+        let real = dir.path().join("real").join(name);
+        let out = run(&reg, &mut ctx, tool, input(400)).unwrap();
+        assert!(out.output.starts_with("Created "), "{}", out.output);
+        let first = std::fs::metadata(&real).unwrap();
+        let out = run(&reg, &mut ctx, tool, input(1)).unwrap();
+        assert!(out.output.starts_with("Replaced "), "{}", out.output);
+        let second = std::fs::metadata(&real).unwrap();
+        assert_eq!(first.ino(), second.ino(), "{name}");
+        assert!(second.len() < first.len(), "{name}");
+        assert!(out.output.contains(&format!("{} bytes", second.len())), "{}", out.output);
+        let back = run(&reg, &mut ctx, "read", json!({"filePath": path})).unwrap().output;
+        assert_eq!(back.matches("seven 7").count(), 1, "{back}");
+        assert!(dir.path().join("link").is_symlink());
+        assert_eq!(std::fs::read_dir(dir.path().join("real")).unwrap().count(), 1, "{name}");
+    }
+}

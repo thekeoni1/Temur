@@ -772,6 +772,15 @@ impl ToolCtx {
         self.rule_refusal(&verdict).map_or(Ok(()), Err)
     }
 
+    /// The key guard and the permission rules, asked again about the file a
+    /// document write has open, by its real path: a link switched since the
+    /// call was judged may have led somewhere else.
+    pub(crate) fn check_opened_path(&self, real: &std::path::Path) -> Result<(), ToolError> {
+        self.guard.check(real)?;
+        let verdict = self.permissions.judge_resolved(self.call.tool, real);
+        self.rule_refusal(&verdict).map_or(Ok(()), Err)
+    }
+
     /// F28: record that a read showed lines `first..=last` of `path`, which
     /// had length `len` and modification time `mtime` when the read began.
     /// Ranges accumulate while the file stays the same; a read that finds a

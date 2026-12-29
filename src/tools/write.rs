@@ -295,31 +295,18 @@ fn write_text(path: &std::path::Path, existed: bool, bytes: &[u8]) -> Result<(),
 /// appeared meanwhile is refused with write's text. If `save` fails, the
 /// file this call created is removed and the error is `save`'s own. An
 /// existing file is replaced only if the open file is still temur's own
-/// last write. Either way the key guard is asked about the open file.
+/// last write. Either way the key guard and the permission rules are asked
+/// about the open file ([`check_opened`]).
 pub(crate) fn save_document(
     ctx: &mut ToolCtx,
     path: &std::path::Path,
     existed: bool,
     save: &mut dyn FnMut(super::office::Open) -> Result<(), ToolError>,
 ) -> Result<u64, ToolError> {
-    use super::safe_write::{self, is_open_file};
+    use super::safe_write;
     let shown = path.display();
-    let changed = || {
-        ToolError::failed(format!(
-            "{shown} was changed by something else while this write ran; nothing was written. Read it, then write again."
-        ))
-    };
-    // The guard is asked about the real path of the open file: the one
-    // `path` resolves to, if that is the file that is open.
     let mut fill = |ctx: &ToolCtx, f: &std::fs::File| {
-        let real = std::fs::canonicalize(path)
-            .ok()
-            .filter(|p| is_open_file(std::fs::metadata(p), f))
-            .ok_or_else(changed)?;
-        ctx.guard.check(&real)?;
-        if existed && !ctx.is_own_open_document(&real, f) {
-            return Err(changed());
-        }
+        check_opened(ctx, path, existed, f)?;
         Ok(save(&mut || {
             f.set_len(0)?;
             f.try_clone()
@@ -329,7 +316,7 @@ pub(crate) fn save_document(
         let f = std::fs::OpenOptions::new()
             .write(true)
             .open(path)
-            .map_err(|e| ToolError::failed(format!("{shown} could not be opened for writing ({e}); it is unchanged.")))?;
+            .map_err(|e| ToolError::failed(format!("{shown} could not be opened for writing ({e}); nothing was written.")))?;
         let result = fill(ctx, &f)?;
         (f, result)
     } else {
@@ -351,6 +338,36 @@ pub(crate) fn save_document(
     // failed) partial, so the next write replaces it directly.
     ctx.record_open_document(path, &file);
     result.map(|()| file.metadata().map(|m| m.len()).unwrap_or(0))
+}
+
+/// The checks on `f`, the file a document write has just opened by the name
+/// `path`, before anything is written to it:
+/// - `path` still leads to that file. Its real path is the one judged;
+/// - a new file has no second name, or the real path would be only one of
+///   the places it is in;
+/// - the key guard and the permission rules let the call use that path;
+/// - an existing file is still temur's own last write.
+fn check_opened(ctx: &ToolCtx, path: &std::path::Path, existed: bool, f: &std::fs::File) -> Result<(), ToolError> {
+    use std::os::unix::fs::MetadataExt;
+    let changed = || {
+        ToolError::failed(format!(
+            "{} was changed by something else while this write ran; nothing was written. Read it, then write again.",
+            path.display()
+        ))
+    };
+    let real = std::fs::canonicalize(path).map_err(|_| changed())?;
+    // One look for the identity and the link count, so that a count of 1
+    // means `real` is the file's only name.
+    let there = std::fs::metadata(&real).map_err(|_| changed())?;
+    let links = there.nlink();
+    if !super::safe_write::is_open_file(Ok(there), f) || (!existed && links != 1) {
+        return Err(changed());
+    }
+    ctx.check_opened_path(&real)?;
+    if existed && !ctx.is_own_open_document(&real, f) {
+        return Err(changed());
+    }
+    Ok(())
 }
 
 /// Why a new file was not written, for write and spreadsheet.
@@ -538,6 +555,55 @@ mod tests {
                 assert_eq!(std::fs::read(s.at("z")).unwrap(), b"older");
             }
         }
+    }
+
+    /// The rules judged the call while the link led to `a`; by the open it
+    /// leads to `z`, which a rule denies, or asks about without this call's
+    /// approval. The writer never runs and no file is left.
+    #[test]
+    fn a_link_into_a_ruled_directory_is_refused() {
+        use crate::permission::{Action, PermissionSet, Rule};
+        for (action, approved, refused) in [
+            (Action::Deny, vec![], true),
+            (Action::Ask, vec![], true),
+            (Action::Ask, (0..8).collect(), false),
+        ] {
+            for (ext, write) in WRITERS {
+                let s = Swap::new(ext);
+                std::fs::remove_file(s.at("z")).unwrap();
+                let mut ctx = ToolCtx::new(s.dir.path().to_path_buf());
+                let rule = Rule { tool: "write".into(), pattern: "z/**".into(), action, builtin: false };
+                ctx.permissions = PermissionSet::new(vec![rule], s.dir.path(), None).unwrap();
+                ctx.call.tool = "write";
+                ctx.call.approved = approved.clone();
+                s.flip("z");
+                let out = save_document(&mut ctx, &s.at("cur"), false, &mut |to| {
+                    assert!(!refused);
+                    write(to)
+                });
+                assert_eq!(out.is_err(), refused, "{ext}");
+                assert_eq!(s.at("z").exists(), !refused, "{ext}");
+                if let Err(e) = out {
+                    assert!(e.to_string().contains("permission rule"), "{e}");
+                }
+            }
+        }
+    }
+
+    /// The file was created in `z`, given a second name in `a`, and the link
+    /// switched back: `cur` leads to it by an innocent path, and it is still
+    /// in `z`. Refused until `a` holds its only name.
+    #[test]
+    fn a_new_file_with_a_second_name_is_refused() {
+        let s = Swap::new("xlsx");
+        let ctx = ToolCtx::new(s.dir.path().to_path_buf());
+        std::fs::remove_file(s.at("z")).unwrap();
+        let f = std::fs::File::create(s.at("z")).unwrap();
+        std::fs::hard_link(s.at("z"), s.at("a")).unwrap();
+        let e = check_opened(&ctx, &s.at("cur"), false, &f).unwrap_err();
+        assert!(e.to_string().contains("was changed by something else"), "{e}");
+        std::fs::remove_file(s.at("z")).unwrap();
+        check_opened(&ctx, &s.at("cur"), false, &f).unwrap();
     }
 
     /// A writer that fails before it opens its output leaves temur's own

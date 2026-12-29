@@ -473,3 +473,45 @@ fn a_substitution_in_an_assignment_does_not_hide_the_command() {
     assert!(ran.is_empty(), "{ran:?}");
     assert!(asked.borrow().is_empty() && listing(dir.path()).is_empty());
 }
+
+/// link-swap-p1: a document write asks the rules again about the file it
+/// opened. With no link switched that changes no answer: a project reached
+/// through a link is not `@outside`, an `allow` on a linked directory still
+/// makes its exception, and an approved `ask` is not asked twice.
+#[test]
+fn the_rules_asked_again_after_the_open_change_no_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().canonicalize().unwrap();
+    for d in ["proj", "store"] {
+        std::fs::create_dir(real.join(d)).unwrap();
+    }
+    let root = real.join("root");
+    std::os::unix::fs::symlink("proj", &root).unwrap();
+    std::os::unix::fs::symlink(real.join("store"), real.join("proj/out")).unwrap();
+    let book = |p: &str| json!({"filePath": p, "sheets": [{"name": "S", "rows": [[1]]}]});
+    let calls = |d: &str| {
+        let mut all: Vec<(&str, Value)> = ["xlsx", "docx", "pdf"]
+            .map(|e| ("write", json!({"filePath": format!("{d}w.{e}"), "content": "a"})))
+            .into();
+        all.push(("spreadsheet", book(&format!("{d}s.xlsx"))));
+        all
+    };
+
+    let mut ctx = ctx_in(&root, &[("*", "@outside", Deny)]);
+    for (tool, input) in calls("") {
+        call(&mut ctx, tool, input).unwrap();
+    }
+    let mut ctx = ctx_in(&root, &[("*", "**/*", Deny), ("*", "out/**", Allow)]);
+    for (tool, input) in calls("out/") {
+        call(&mut ctx, tool, input).unwrap();
+    }
+    let mut ctx = ctx_in(&root, &[("*", "out/**", Ask)]);
+    let asked = answering(&mut ctx, ApprovalAnswer::AllowOnce);
+    for (tool, input) in calls("out/") {
+        let name = input["filePath"].as_str().unwrap().replace("out/", "out/again-");
+        let mut input = input;
+        input["filePath"] = json!(name);
+        call(&mut ctx, tool, input).unwrap();
+    }
+    assert_eq!(asked.borrow().len(), 4);
+}

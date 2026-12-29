@@ -813,6 +813,18 @@ impl PermissionSet {
         self.judge_spelled(tool, &Spelled::new(path))
     }
 
+    /// The verdict for `tool` using `real`, a path with its links already
+    /// followed: the canonical half of [`PermissionSet::judge_path`]. The
+    /// path as the call wrote it was judged before; judging `real` as if it
+    /// had been written would refuse a project reached through a link.
+    pub(crate) fn judge_resolved(&self, tool: &str, real: &Path) -> Verdict {
+        let Some(root) = self.root.as_ref().filter(|_| self.concerns(tool)) else {
+            return Verdict::NoMatch;
+        };
+        let text = fold(real);
+        self.last_match(tool, |c| c.path.matches(&text, root, true))
+    }
+
     /// Whether any rule could apply to `tool`. grep obeys `read` rules too,
     /// since it prints what `read` would.
     fn concerns(&self, tool: &str) -> bool {
