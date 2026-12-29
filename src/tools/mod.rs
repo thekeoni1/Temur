@@ -669,11 +669,11 @@ impl ToolCtx {
     }
 
     /// T65 P1: remember the document temur has just written at `path` as its
-    /// own, from the file's metadata as it now stands. Called after every
-    /// successful document write, and after a FAILED write over temur's own
-    /// output, where what is on disk is a partial document temur itself
-    /// produced and the retry should replace it directly. A path whose
-    /// metadata cannot be read is forgotten rather than remembered wrongly.
+    /// own, from the file's metadata as it now stands. For a document written
+    /// as text (such as .ods), after a success and after a FAILED write over
+    /// temur's own output, which the retry should replace directly; .xlsx,
+    /// .docx and .pdf go through [`ToolCtx::record_open_document`]. A path
+    /// whose metadata cannot be read is forgotten, not remembered wrongly.
     pub fn record_document_write(&mut self, path: &std::path::Path) {
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         match std::fs::metadata(&canon) {

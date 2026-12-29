@@ -356,8 +356,8 @@ fn check_opened(ctx: &ToolCtx, path: &std::path::Path, existed: bool, f: &std::f
         ))
     };
     let real = std::fs::canonicalize(path).map_err(|_| changed())?;
-    // One look for the identity and the link count, so that a count of 1
-    // means `real` is the file's only name.
+    // One look for the identity and the link count. Repeated switches timed
+    // around these two calls can still make `real` a path the file is not in.
     let there = std::fs::metadata(&real).map_err(|_| changed())?;
     let links = there.nlink();
     if !super::safe_write::is_open_file(Ok(there), f) || (!existed && links != 1) {
