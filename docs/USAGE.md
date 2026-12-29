@@ -2264,7 +2264,11 @@ instead, and so is a writable file in a directory the user cannot write
 to, with its temporary copy in the system temp directory. That in-place
 rewrite is not atomic: if it fails twice, the file may be incomplete,
 and the error names where the complete new content was kept; the old
-content is not kept. A file the user cannot write is refused. `write`
+content is not kept. A file the user cannot write is refused.
+Right before it changes the file, `edit` checks that no other program has
+replaced it since `edit` read it, as many editors do when they save. If one
+has, `edit` changes nothing and says to read the file again. It does not
+detect another program that rewrites the same file in place. `write`
 and `spreadsheet` refuse a symlink whose target does not exist, and a
 new file is removed again if its write fails. A FIFO or a device is written
 directly, as before. `edit` refuses a text file over 4 MiB, or an edit
@@ -2742,10 +2746,12 @@ stricter answer applies. Two kinds of path cannot be followed: one through
 a symlink whose target does not exist, and one with a `..` after a missing
 directory. The rules see such a path only as written, and the file tools
 refuse to create or change a file through it. The check does not detect
-hard links, or a link that another program changes after it. For
-a link changed that way there is one exception: a `.xlsx`, `.docx` or
-`.pdf` file that `write` or `spreadsheet` writes is checked again once it
-is open, before anything is written to it.
+hard links, or a link that another program changes after it. `write`,
+`edit` and `spreadsheet` are the exception for a link changed that way:
+they ask the rules again about the file they have found or created,
+before they write to it. One gap is left there: if another program moves
+a real directory at the moment of that second check and puts a file in it,
+the rules can be asked about the directory's old path.
 
 This rule asks before any file tool uses a path outside the project. It
 is off unless you add it, and temur's own safety copies and installed

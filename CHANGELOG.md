@@ -2,6 +2,17 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- `write` over an existing text file, and `edit`, now change the file they
+  checked. Before, another program that swapped a link or directory in the
+  path at that moment could get a different file replaced. The key file
+  check and the permission rules are asked again about the file itself,
+  also for a new text file.
+- `edit` now refuses if another program replaced the file after `edit`
+  read it, as many editors do when they save. It says so, and the other
+  program's version stays. Before, `edit` overwrote that version.
+
 ## v0.49.1 - 2026-12-29
 
 - `temur doctor` now fails on an unknown `approve_mutations` value or a

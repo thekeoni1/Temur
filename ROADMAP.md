@@ -3457,17 +3457,8 @@ AnythingLLM on 2026-09-13 and kept the eight items that fit a static,
 offline, weak-model agent. Ordered by planning's preference. None is a
 v0.35.0 item; the ROADMAP text below lands with the next docs commit
 after the v0.35.0 cut. Each is measured on the twelve-task eval where
-model-facing behaviour changes; the rest are gate-only. One item below,
-"Text writes and edits through a swapped link", did not come from the
-survey: it was added on 2026-12-28, with the same fix for documents.
+model-facing behaviour changes; the rest are gate-only.
 
-- **Text writes and edits through a swapped link.** When `write`
-  replaces an existing text file, and when `edit` changes a file, temur
-  checks the path and then looks the name up again to write. A program
-  that swaps a directory link in that path in between can get a
-  different file replaced. Seen with `write`; `edit` works the same way
-  and is not yet tested. Writes of .xlsx, .docx and .pdf files already
-  fill the file that was opened and checked. Gate-only.
 - **Capped memory files (from Hermes).** Two files under the config
   dir, notes and user profile, with hard character caps in the low
   thousands (Hermes: 2,200 and 1,375), injected as a frozen snapshot at
