@@ -12,6 +12,9 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   different file replaced, and the key file check and the permission
   rules are asked again about the opened file. Writing over an existing
   text file, and `edit`, still go by name; that fix is queued.
+- When writing a new file fails, `write` and `spreadsheet` remove the
+  file they created. That no longer removes a different file if another
+  program swaps the directory at that moment.
 
 ## v0.49.0 - 2026-12-27
 

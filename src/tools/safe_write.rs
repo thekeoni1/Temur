@@ -193,6 +193,41 @@ pub(crate) fn is_open_file(m: io::Result<Metadata>, f: &File) -> bool {
     matches!((m, f.metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
+/// Removes `f`, the file this call created as `path`, and says whether it
+/// did. Something may have put another file under the name since
+/// (path-guard-p1), or switched a link in the path (link-swap-p1), so the
+/// directory is opened once: the name must be `f` in that directory, and is
+/// removed from that same directory, wherever `path` leads by then. What is
+/// left is the name itself being replaced there between the two calls.
+/// `checked` runs between them, for the tests.
+fn remove_created(path: &Path, f: &File, checked: &dyn Fn()) -> bool {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let Some(Ok(name)) = path.file_name().map(|n| std::ffi::CString::new(n.as_bytes())) else {
+        return false;
+    };
+    // O_PATH: a directory that can be written but not listed will do.
+    let dir = OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY).open(parent);
+    let (Ok(dir), Ok(ours)) = (dir, f.metadata()) else {
+        return false;
+    };
+    // SAFETY: `dir` and `name` outlive both calls, and `there` is a plain C
+    // struct, valid as zeroes, that fstatat64 fills. The 64-bit call, as a
+    // 32-bit inode number may not hold the file's.
+    unsafe {
+        let mut there: libc::stat64 = std::mem::zeroed();
+        if libc::fstatat64(dir.as_raw_fd(), name.as_ptr(), &mut there, libc::AT_SYMLINK_NOFOLLOW) != 0
+            || (there.st_dev, there.st_ino) != (ours.dev(), ours.ino())
+        {
+            return false;
+        }
+        checked();
+        libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) == 0
+    }
+}
+
 pub(crate) fn create_new_with(
     path: &Path,
     fill: &mut dyn FnMut(&mut File) -> io::Result<()>,
@@ -207,9 +242,7 @@ pub(crate) fn create_new_with(
     match result {
         Ok(()) => Ok(f),
         Err(e) => {
-            // Only the file this call created: something may have put
-            // another one under the name since (path-guard-p1).
-            let removed = is_open_file(std::fs::symlink_metadata(path), &f) && std::fs::remove_file(path).is_ok();
+            let removed = remove_created(path, &f, &|| {});
             drop(f);
             Err(NewFileError::Failed { error: e.to_string(), removed })
         }
@@ -647,5 +680,44 @@ mod tests {
         create_new(&p, &mut new_fill()).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), NEW);
         assert!(matches!(create_new(&p, &mut new_fill()), Err(NewFileError::Exists)));
+    }
+
+    /// link-swap-p1: the directory is switched between the check and the
+    /// delete, as a link and as a real directory: the created file goes and
+    /// the older one stays. Switched before the check, nothing is deleted.
+    #[test]
+    fn a_failed_new_file_never_takes_an_older_one_with_it() {
+        use std::os::unix::fs::symlink;
+        for linked in [true, false] {
+            for before in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let at = |p: &str| tmp.path().join(p);
+                for d in ["a", "z"] {
+                    std::fs::create_dir(at(d)).unwrap();
+                }
+                std::fs::write(at("z/n.txt"), OLD).unwrap();
+                symlink("a", at("cur")).unwrap();
+                let switch = || {
+                    if linked {
+                        std::fs::remove_file(at("cur")).unwrap();
+                    } else {
+                        std::fs::rename(at("a"), at("moved")).unwrap();
+                    }
+                    symlink("z", at(if linked { "cur" } else { "a" })).unwrap();
+                };
+                let path = at(if linked { "cur/n.txt" } else { "a/n.txt" });
+                let f = File::create_new(&path).unwrap();
+                if before {
+                    switch();
+                }
+                let removed = remove_created(&path, &f, &|| {
+                    assert!(!before);
+                    switch()
+                });
+                assert_eq!(std::fs::read(at("z/n.txt")).unwrap(), OLD, "linked {linked} before {before}");
+                assert_eq!(removed, !before);
+                assert_eq!(at(if linked { "a/n.txt" } else { "moved/n.txt" }).exists(), before);
+            }
+        }
     }
 }
