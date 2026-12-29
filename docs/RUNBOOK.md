@@ -23004,9 +23004,9 @@ under `src/` and `tests/`, 10 files, 644 insertions and 160 deletions.
 - **Document writes:** `write` and `spreadsheet` fill the .xlsx, .docx or
   .pdf file they opened, not whatever its name leads to by then. The key
   file check and the permission rules are asked again about the opened
-  file, and its link count is checked.
-- **Failed new files:** when writing a new file fails, only the file temur
-  created is removed, and only if it is still where temur created it.
+  file, and a new file's link count is checked.
+- **Failed new files:** when writing a new file fails, temur removes the
+  file it created, if it is still where temur created it.
 - **Prompts:** `src/prompt.rs`, `src/tools/prompts` and every tool's name,
   descriptions and schema are unchanged since v0.49.0, so the prompt floor
   was not measured again. There are two new refusal texts, both in
@@ -23144,6 +23144,10 @@ i686 asset is 47,956 bytes under the 9,000,000 check.
 - **More than one switch:** a program that switches a directory several
   times during one write can still get a new document created in a
   directory a rule denies. This was found by reading, not by running it.
+- **Removing a failed new file:** if another program replaces the file's
+  own name, in the same directory, between temur's check and the removal,
+  the replacement is removed. An empty new file can also be left behind
+  after a refusal.
 - **Assets:** no dogfood or soak of the published v0.49.1 asset has run
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
