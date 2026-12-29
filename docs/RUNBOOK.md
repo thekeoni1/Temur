@@ -22979,3 +22979,172 @@ i686 asset is 55,572 bytes under the 9,000,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.49.1 ship record
+
+2026-12-29. **Document writes that keep to the file temur opened, and two
+more config checks in doctor, shipped at tag `v0.49.1`.** A PATCH
+release: no new option. No system prompt, tool description or schema
+changes. The range is `v0.49.0..8061139`, 10 commits.
+
+8 of them were already on main, pushed in earlier steps:
+
+- the v0.49.0 ship record: `5dead47`
+- the doctor checks: `98a94a9`
+- the document-write fixes, with their tests and docs, 6 commits:
+  `a5775a9`, `a8c44bd`, `f6d58b1`, `099c511`, `46bdfa5`, `80b17f5`
+
+The last two were pushed together with the tag: the release docs
+(`c7e3b22`) and the bump (`8061139`). The release branch was not pushed.
+Over the whole range 18 files changed, 857 insertions and 182 deletions;
+under `src/` and `tests/`, 10 files, 644 insertions and 160 deletions.
+
+- **Doctor:** `temur doctor` fails on an unknown `approve_mutations`
+  value or a bad `cost_advisory_step_usd`, as startup already did.
+- **Document writes:** `write` and `spreadsheet` fill the .xlsx, .docx or
+  .pdf file they opened, not whatever its name leads to by then. The key
+  file check and the permission rules are asked again about the opened
+  file, and its link count is checked.
+- **Failed new files:** when writing a new file fails, only the file temur
+  created is removed, and only if it is still where temur created it.
+- **Prompts:** `src/prompt.rs`, `src/tools/prompts` and every tool's name,
+  descriptions and schema are unchanged since v0.49.0, so the prompt floor
+  was not measured again. There are two new refusal texts, both in
+  `src/tools/write.rs`; a model sees them only when an opened document
+  fails a check or cannot be opened.
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **CHANGELOG:** three bullets.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 2471 s; the nine took 917 s (4115 s and
+1167 s in v0.49.0's run). Outside the nine:
+
+- resume-feedback (D22) passed in 152 s. It timed out at 1200 s in
+  v0.49.0's run, which made it a watch item for this one.
+- memo-docx passed in 85 s (198 s in v0.49.0's run). It wrote its file
+  through the changed code.
+- **summary-pdf failed** in 82 s: "no summary.pdf in the work dir". It
+  passed in 314 s in v0.49.0's run. The model never called `write`; it
+  looked for PDF tools with bash until the repeat stop ended the turn, so
+  the changed code did not run. The task has failed with this model
+  before, once in a similar way on v0.47.0. It was not rerun.
+- pdf-section (T62, task 13) timed out at 1200 s, as in v0.49.0's run.
+- T59 find-needle printed `glob=none none` (informational).
+
+A search of the transcripts and the eval log for the permission, key
+guard, input-check and document-write refusal texts found none. A
+transcript prints a failed call's error, but only the title of a
+successful one.
+
+Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's own
+server in a `--network none` pod
+(`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+`--reasoning off --cache-ram 0`), on CPU, with 1 slot. The eval ran on a
+copy of the staged asset, same sha256 (`dd07ac59...`). No llama-server
+process, no temur-llama container and nothing on :8080 before or after.
+
+### Sizes
+
+| asset | bytes | MB | v0.49.0 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,952,044 | 8.95 | 8,944,428 | +7,616 | 1,047,956 under |
+| x86_64 | 10,579,528 | 10.58 | 10,572,040 | +7,488 | 579,528 over |
+| aarch64 | 8,604,640 | 8.60 | 8,597,696 | +6,944 | 1,395,360 under |
+| armv7 | 8,281,736 | 8.28 | 8,275,608 | +6,128 | 1,718,264 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 47,956 bytes under the 9,000,000 check.
+
+### Gates
+
+- **release.sh at `8061139`:** in a pty, exited 0. It printed "OK: 20
+  suites", with 63 test-result lines summing to 3,975 passed and 0
+  failed (3,958 in v0.49.0). No compiler warnings; the only warning lines
+  are podman's expected linux/386 platform line (48). 4/4 artifacts were
+  gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Final release.sh at the tag:** exited 0 with the same counts. Its
+  `SHA256SUMS` is byte-identical to the gate's (sha256 `f9d31c24...`),
+  so the shipped binaries are the gated and evaluated ones.
+- **Nothing on :8080** in any sample taken during the two gates.
+- **Memory:** lowest samples 11,591 MiB (size build), 12,317 MiB (gates)
+  and 12,075 MiB (eval).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.49.1` points at `8061139`, tag object
+  `9ccbd18c622c071a7eb90701d6a921debd7e840d`. The message, passed from a
+  file, is:
+
+      temur v0.49.1 - document writes keep to the file temur opened; doctor catches two more bad config values
+
+- **Push:** main moved `80b17f5..8061139` and the tag was added in the
+  same push. The remote carries 83 tags.
+- **CI:** run 52580030612 on `8061139` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.49.1`, release id
+  502806236.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.49.1 section body (769 bytes); the
+    body GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG, the gate, the tag and the release are all
+  2026-12-29; GitHub gives the publication time as 2026-12-29T18:04:24Z.
+- **Installer:** the script the README one-liner names, fetched from the
+  tag and byte-identical to the repository's copy, was run into a fresh
+  HOME. It downloaded the x86_64 asset and printed "checksum verified.",
+  the installed `temur --version` read `temur 0.49.1`, and the binary is
+  byte-identical to the staged one.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `dd07ac5949fe10331bef049e224d91254c0d30dd988c4168fd4adb9c96928625` |
+| x86_64-unknown-linux-musl | `5b7d783d62a296a3986c2b0610a90f4c7ee5a80cc5dbc04ab24a5819a6532c7b` |
+| aarch64-unknown-linux-musl | `fbdb47047e3aab6e3b0182f85ac8c014b7284a8bc7d53ddafe91f6c55d9b16f5` |
+| armv7-unknown-linux-musleabihf | `97a14ffb54a6ca5e7d4f19d8457506a7369ad2d046595493d47c5db74ca5c662` |
+| SHA256SUMS (428 bytes) | `f9d31c2418ea46a00ecbe16d7fd0ea589347cd91b1f36f305fec44f3ab02729a` |
+
+### Rulings
+
+- **STOP 2:** planning verified the report and accepted the tag message.
+  It accepted the summary-pdf failure, which is outside the scored nine,
+  without a rerun. The operator's word for the tag, push and release was
+  relayed by planning.
+
+### Corrections
+
+- **summary-pdf's history:** the draft report said the task had passed in
+  the ten earlier runs. The wrong assumption was that the eval logs in one
+  directory level were all of them; the independent check found earlier
+  failures, and the report was corrected before planning read it.
+- **Order of publication:** between the push and the release, the README
+  one-liner on main named a version with no assets to download.
+
+### What this release does NOT establish
+
+- **summary-pdf:** it failed in the one run made. This is a watch item for
+  the next release's eval; no cause is claimed.
+- **Eval:** the figure is one CPU run. No task switches a name or a
+  directory during a write; the gate's tests and the race runs made before
+  this release cover that. The change in times is not attributed to
+  anything. Whether other builds ran during the eval was checked only at
+  its start.
+- **Text files and `edit`:** writing over an existing text file, and
+  `edit`, still go by name. The ROADMAP queues that fix.
+- **More than one switch:** a program that switches a directory several
+  times during one write can still get a new document created in a
+  directory a rule denies. This was found by reading, not by running it.
+- **Assets:** no dogfood or soak of the published v0.49.1 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
