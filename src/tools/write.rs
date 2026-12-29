@@ -182,6 +182,8 @@ impl Tool for WriteTool {
         // path-guard-p1: the guard once more, now that the directories exist
         // and the path resolves in full, right before the file is opened.
         ctx.guard.check(&target)?;
+        #[cfg(test)]
+        super::swap_tests::reach("checked");
         let written = match ext.as_str() {
             "xlsx" => save_document(ctx, &target, target_existed, &mut |open| super::office::write_csv_as_xlsx(open, &p.content)),
             "docx" => save_document(ctx, &target, target_existed, &mut |open| super::office::write_markdown_as_docx(open, &p.content)),
@@ -375,6 +377,8 @@ fn create_checked(
 /// - an existing file is still temur's own last write.
 fn check_opened(ctx: &ToolCtx, path: &std::path::Path, existed: bool, f: &std::fs::File) -> Result<std::path::PathBuf, ToolError> {
     use std::os::unix::fs::MetadataExt;
+    #[cfg(test)]
+    super::swap_tests::reach("created");
     // Found by walking the real path, which follows no link, so a switched
     // link cannot make the rules judge a path the file is not at.
     let target = ctx.hold(path, "write")?;

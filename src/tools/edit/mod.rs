@@ -77,6 +77,8 @@ impl Tool for EditTool {
         let path = resolve_path(ctx, &p.file_path)?;
         // T18: before the read (an edit both reads and rewrites the file).
         ctx.guard.check(&path)?;
+        #[cfg(test)]
+        super::swap_tests::reach("checked");
         // T64 P0a (F9): say why the file cannot be edited. "File not found"
         // is only for a missing path; it used to cover a binary file too,
         // and the model went looking for a file that was right there.
@@ -114,6 +116,8 @@ impl Tool for EditTool {
         let file = target.open(libc::O_RDONLY).map_err(|e| read_error(&path, e))?;
         let file = file.ok_or_else(|| changed_text(&path, "edit"))?;
         let content = std::io::read_to_string(file).map_err(|e| read_error(&path, e))?;
+        #[cfg(test)]
+        super::swap_tests::reach("read");
         // F28: the same two expressions read uses, so equal files compare
         // equal against what a read recorded.
         let key_len = meta.len();

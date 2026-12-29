@@ -57,6 +57,8 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
         Err(e) => Err(cannot_edit(shown, &e.to_string())),
     };
     let view = office::xlsx_edit_view(open()?).map_err(|e| cannot_edit(shown, &e.to_string()))?;
+    #[cfg(test)]
+    crate::tools::swap_tests::reach("read");
     let text = office::render_view(&view);
 
     let matches = text.matches(&p.old_string).count() as u64;
@@ -174,6 +176,8 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     // A value edit does not ask for a recalculation by itself, and emend
     // cannot know which formulas read the changed cells.
     book.recalculate_on_open();
+    #[cfg(test)]
+    crate::tools::swap_tests::reach("built");
     write_in_place(book, &mut target).map_err(|e| match e {
         WriteError::Changed => changed_text(path, "edit"),
         WriteError::Untouched(reason) | WriteError::Direct(reason) => cannot_edit(shown, &reason),

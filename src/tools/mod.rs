@@ -14,6 +14,8 @@ mod read;
 mod safe_write;
 mod skill;
 mod spreadsheet;
+#[cfg(test)]
+mod swap_tests;
 mod todo;
 mod write;
 

@@ -129,6 +129,8 @@ impl Target {
             _ => WriteError::Untouched(e.to_string()),
         };
         let real = std::fs::canonicalize(path).map_err(failed)?;
+        #[cfg(test)]
+        super::swap_tests::reach("resolved");
         let mut dir = open_dir(Path::new("/")).map_err(failed)?;
         let mut name = c".".to_owned();
         for part in real.as_os_str().as_bytes().split(|b| *b == b'/').filter(|p| !p.is_empty()) {
@@ -956,5 +958,25 @@ mod tests {
         let d = open_dir(&root).unwrap();
         assert!(open_at(&d, c"project", libc::O_PATH | libc::O_DIRECTORY).is_err());
         assert!(open_at(&d, c"sub", libc::O_PATH | libc::O_DIRECTORY).is_ok());
+    }
+
+    /// A mount may set a file's time when it is closed or renamed: the target
+    /// holds the new file afterwards, with its size and time as they are then.
+    #[test]
+    fn the_target_holds_the_new_file_as_it_is_after_the_rename() {
+        for through in [false, true] {
+            let (_dir, fb, target) = fixture();
+            let mut held = find(&target);
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(100);
+            let rename = |d: &File, a: &CStr, b: &CStr| {
+                real_rename(d, a, b)?;
+                File::options().write(true).open(&target)?.set_modified(later)
+            };
+            let s = Steps { rename: &rename, xattrs: &|_| through, ..REAL };
+            replace_with(&mut held, "write", &mut new_fill(), &s, fb.path()).unwrap();
+            let (now, there) = (held.metadata().unwrap(), std::fs::metadata(&target).unwrap());
+            assert!(same_file(&now, &there), "{through}");
+            assert_eq!((now.len(), now.modified().unwrap()), (NEW.len() as u64, there.modified().unwrap()));
+        }
     }
 }
