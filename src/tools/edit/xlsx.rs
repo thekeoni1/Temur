@@ -12,8 +12,8 @@
 
 use super::{applied_sites, already_applied_error, Params};
 use crate::tools::office::{self, ViewKind, ViewSheet};
-use crate::tools::{ToolCtx, ToolError, ToolOutput};
-use crate::tools::safe_write::{self, WriteError};
+use crate::tools::{changed_text, ToolCtx, ToolError, ToolOutput};
+use crate::tools::safe_write::{self, Target, WriteError};
 use std::path::Path;
 
 /// How many changed cells the result names before it only counts.
@@ -47,9 +47,16 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     // Text edit writes through a symlink (std::fs::write follows it), so a
     // workbook edit does too: the link's target is what changes, and the
     // link stays a link. The target is guard-checked like the path itself.
-    let target = std::fs::canonicalize(path).map_err(|e| ToolError::failed(e.to_string()))?;
-    ctx.guard.check(&target)?;
-    let view = office::xlsx_edit_view(&target).map_err(|e| cannot_edit(shown, &e.to_string()))?;
+    //
+    // text-swap-p1: the target is held, so what is shown to oldString, what
+    // is changed and what is replaced are one file.
+    let mut target = ctx.hold(path, "edit")?;
+    let open = || match target.open(libc::O_RDONLY) {
+        Ok(Some(f)) => Ok(f),
+        Ok(None) => Err(changed_text(path, "edit")),
+        Err(e) => Err(cannot_edit(shown, &e.to_string())),
+    };
+    let view = office::xlsx_edit_view(open()?).map_err(|e| cannot_edit(shown, &e.to_string()))?;
     let text = office::render_view(&view);
 
     let matches = text.matches(&p.old_string).count() as u64;
@@ -100,8 +107,7 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
         )));
     }
 
-    let file = std::fs::File::open(&target).map_err(|e| cannot_edit(shown, &e.to_string()))?;
-    let mut book = emend::package::Package::open(file).map_err(|e| cannot_edit(shown, &e.to_string()))?;
+    let mut book = emend::package::Package::open(open()?).map_err(|e| cannot_edit(shown, &e.to_string()))?;
     let parts: Vec<Vec<u8>> = {
         let wb = book.workbook().map_err(|e| cannot_edit(shown, &e.to_string()))?;
         let mut parts = Vec::with_capacity(view.len());
@@ -168,13 +174,14 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     // A value edit does not ask for a recalculation by itself, and emend
     // cannot know which formulas read the changed cells.
     book.recalculate_on_open();
-    write_in_place(book, &target).map_err(|e| match e {
+    write_in_place(book, &mut target).map_err(|e| match e {
+        WriteError::Changed => changed_text(path, "edit"),
         WriteError::Untouched(reason) | WriteError::Direct(reason) => cannot_edit(shown, &reason),
         WriteError::Incomplete { error, temp } => incomplete(shown, &error, &temp),
     })?;
 
     // As a text edit: an applied edit arms write's read-first check.
-    ctx.record_read(path);
+    ctx.record_held(&target.real, None);
     let mut output = format!(
         "Edited {} in place: {} cell(s) changed ({}).",
         path.display(),
@@ -491,7 +498,7 @@ fn new_value(text: &str, kind: ViewKind) -> NewValue {
 /// workbook is refused there before anything is written.
 fn write_in_place<R: std::io::Read + std::io::Seek>(
     book: emend::package::Package<R>,
-    target: &Path,
+    target: &mut Target,
 ) -> Result<(), WriteError> {
     let mut book = Some(book);
     let mut fill = |w: &mut dyn std::io::Write| -> std::io::Result<()> {

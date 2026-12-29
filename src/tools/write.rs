@@ -155,7 +155,6 @@ impl Tool for WriteTool {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        let as_document = super::office::writes_as_document(&ext);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| ToolError::failed(e.to_string()))?;
         }
@@ -189,19 +188,13 @@ impl Tool for WriteTool {
             "pdf" => save_document(ctx, &target, target_existed, &mut |open| {
                 super::office::write_markdown_as_pdf(open, &p.content).map(|n| outside_winansi = n)
             }),
-            _ => write_text(&target, target_existed, p.content.as_bytes()).map(|()| p.content.len() as u64),
+            _ => write_text(ctx, &target, target_existed, is_document, p.content.as_bytes()).map(|()| p.content.len() as u64),
         };
         // For a plain write this is the content's length; for a workbook or
         // a document it is the size of the file written.
         let written_bytes: u64 = match written {
             Ok(n) => n,
             Err(e) => {
-                // T65 P1: a text write that failed over temur's own
-                // document (.ods) leaves something of temur's; the three
-                // document formats are recorded by save_document.
-                if own && !as_document {
-                    ctx.record_document_write(&target);
-                }
                 return Err(match &redirect {
                     // A new copy that failed half-way is already removed, so
                     // no broken document is left beside the original; one
@@ -212,17 +205,6 @@ impl Tool for WriteTool {
                 });
             }
         };
-        if !as_document {
-            // A successful write knows the file's content: overwrites of its
-            // own output (e.g. iterating on a generated file) need no
-            // re-read. Keyed on the path actually written.
-            ctx.record_read(&target);
-            // T65 P1: a document is remembered by the bytes it was left
-            // holding (save_document does this for the three it writes).
-            if is_document {
-                ctx.record_document_write(&target);
-            }
-        }
         let replaced = if prior_bytes > 0 {
             format!(", replaced {prior_bytes} bytes of prior content")
         } else {
@@ -267,24 +249,43 @@ pub(crate) fn saved_beside(original: &std::path::Path, new: &std::path::Path, co
 /// v050: write's text path. An existing file is replaced through the shared
 /// safe write (a symlink resolved first, so the link stays a link); a new
 /// file is created exclusively and removed again if its write fails.
-fn write_text(path: &std::path::Path, existed: bool, bytes: &[u8]) -> Result<(), ToolError> {
+///
+/// text-swap-p1: an existing file is held ([`ToolCtx::hold`]) and the
+/// read-first and own-document rules are asked about the held file, which is
+/// the one replaced. A successful write knows the file's content: overwrites
+/// of its own output need no re-read. T65 P1: a document written as text
+/// (.ods) is remembered as temur's own, also half-written, which the retry
+/// should replace directly.
+fn write_text(ctx: &mut ToolCtx, path: &std::path::Path, existed: bool, is_document: bool, bytes: &[u8]) -> Result<(), ToolError> {
     use super::safe_write::{self, WriteError};
     let shown = path.display();
     let mut fill = |w: &mut dyn std::io::Write| w.write_all(bytes);
-    if existed {
-        let target = std::fs::canonicalize(path).map_err(|e| ToolError::failed(e.to_string()))?;
-        return safe_write::replace_existing(&target, "write", &mut fill).map_err(|e| {
-            ToolError::failed(match e {
-                WriteError::Untouched(r) => format!("{shown}: writing the new content failed ({r}); the file is unchanged."),
-                WriteError::Incomplete { error, temp } => format!(
-                    "{shown}: writing the new content failed ({error}), so {shown} may be incomplete; the new content is kept at {}.",
-                    temp.display()
-                ),
-                WriteError::Direct(r) => r,
-            })
-        });
+    if !existed {
+        // Asked about once it is open too, before it has any content, as a
+        // new document is.
+        let (real, f) = create_checked(ctx, path, &mut |f| fill(f).map(Ok))?;
+        ctx.record_held(&real, f.metadata().ok().filter(|_| is_document));
+        return Ok(());
     }
-    safe_write::create_new(path, &mut fill).map_err(|e| new_file_error(path, e))
+    let mut target = ctx.hold(path, "write")?;
+    if !ctx.may_replace_held(&target, is_document) {
+        return Err(super::changed_text(path, "write"));
+    }
+    let result = safe_write::replace_existing(&mut target, "write", &mut fill);
+    if result.is_ok() || (is_document && matches!(result, Err(WriteError::Incomplete { .. }))) {
+        ctx.record_held(&target.real, target.metadata().ok().filter(|_| is_document));
+    }
+    result.map_err(|e| {
+        ToolError::failed(match e {
+            WriteError::Changed => return super::changed_text(path, "write"),
+            WriteError::Untouched(r) => format!("{shown}: writing the new content failed ({r}); the file is unchanged."),
+            WriteError::Incomplete { error, temp } => format!(
+                "{shown}: writing the new content failed ({error}), so {shown} may be incomplete; the new content is kept at {}.",
+                temp.display()
+            ),
+            WriteError::Direct(r) => r,
+        })
+    })
 }
 
 /// path-guard-p1, link-swap: opens `path` once and runs `save` on that open
@@ -303,41 +304,66 @@ pub(crate) fn save_document(
     existed: bool,
     save: &mut dyn FnMut(super::office::Open) -> Result<(), ToolError>,
 ) -> Result<u64, ToolError> {
-    use super::safe_write;
     let shown = path.display();
-    let mut fill = |ctx: &ToolCtx, f: &std::fs::File| {
-        check_opened(ctx, path, existed, f)?;
-        Ok(save(&mut || {
+    let mut fill = |f: &std::fs::File| {
+        save(&mut || {
             f.set_len(0)?;
             f.try_clone()
-        }))
+        })
     };
-    let (file, result) = if existed {
+    let (real, file, result) = if existed {
         let f = std::fs::OpenOptions::new()
             .write(true)
             .open(path)
             .map_err(|e| ToolError::failed(format!("{shown} could not be opened for writing ({e}); nothing was written.")))?;
-        let result = fill(ctx, &f)?;
-        (f, result)
+        let real = check_opened(ctx, path, existed, &f)?;
+        let result = fill(&f);
+        (real, f, result)
     } else {
-        let mut own_error = None;
-        let f = safe_write::create_new_with(
-            path,
-            &mut |f| {
-                fill(ctx, f).and_then(|r| r).map_err(|e| {
-                    own_error = Some(e);
-                    std::io::Error::other("save failed")
-                })
-            },
-            &std::fs::File::sync_all,
-        )
-        .map_err(|e| own_error.take().unwrap_or_else(|| new_file_error(path, e)))?;
-        (f, Ok(()))
+        let (real, f) = create_checked(ctx, path, &mut |f| Ok(fill(f)))?;
+        (real, f, Ok(()))
     };
     // T65 P1: temur's own output, whole or (an existing file whose writer
     // failed) partial, so the next write replaces it directly.
-    ctx.record_open_document(path, &file);
-    result.map(|()| file.metadata().map(|m| m.len()).unwrap_or(0))
+    let m = file.metadata().map_err(|e| ToolError::failed(e.to_string()))?;
+    let len = m.len();
+    ctx.record_held(&real, Some(m));
+    result.map(|()| len)
+}
+
+/// Creates `path`, which the caller found free, asks [`check_opened`] about
+/// the new file, and only then has `fill` write it. The file and its real
+/// path. `fill` fails with an I/O error, or with a text of its own.
+fn create_checked(
+    ctx: &ToolCtx,
+    path: &std::path::Path,
+    fill: &mut dyn FnMut(&mut std::fs::File) -> std::io::Result<Result<(), ToolError>>,
+) -> Result<(std::path::PathBuf, std::fs::File), ToolError> {
+    let mut real = Err(None);
+    let made = super::safe_write::create_new_with(
+        path,
+        &mut |f| {
+            let done = match check_opened(ctx, path, false, f) {
+                Ok(r) => {
+                    real = Ok(r);
+                    fill(f)?
+                }
+                Err(e) => Err(e),
+            };
+            done.map_err(|e| {
+                real = Err(Some(e));
+                std::io::ErrorKind::Other.into()
+            })
+        },
+        &std::fs::File::sync_all,
+    );
+    match (made, real) {
+        (Ok(f), Ok(real)) => Ok((real, f)),
+        (Err(_), Err(Some(own))) => Err(own),
+        (Err(e), _) => Err(new_file_error(path, e)),
+        // Not reached: a file that was made was checked.
+        (Ok(_), Err(_)) => Err(super::changed_text(path, "write")),
+    }
 }
 
 /// The checks on `f`, the file a document write has just opened by the name
@@ -347,27 +373,17 @@ pub(crate) fn save_document(
 ///   the places it is in;
 /// - the key guard and the permission rules let the call use that path;
 /// - an existing file is still temur's own last write.
-fn check_opened(ctx: &ToolCtx, path: &std::path::Path, existed: bool, f: &std::fs::File) -> Result<(), ToolError> {
+fn check_opened(ctx: &ToolCtx, path: &std::path::Path, existed: bool, f: &std::fs::File) -> Result<std::path::PathBuf, ToolError> {
     use std::os::unix::fs::MetadataExt;
-    let changed = || {
-        ToolError::failed(format!(
-            "{} was changed by something else while this write ran; nothing was written. Read it, then write again.",
-            path.display()
-        ))
-    };
-    let real = std::fs::canonicalize(path).map_err(|_| changed())?;
-    // One look for the identity and the link count. Repeated switches timed
-    // around these two calls can still make `real` a path the file is not in.
-    let there = std::fs::metadata(&real).map_err(|_| changed())?;
-    let links = there.nlink();
-    if !super::safe_write::is_open_file(Ok(there), f) || (!existed && links != 1) {
-        return Err(changed());
+    // Found by walking the real path, which follows no link, so a switched
+    // link cannot make the rules judge a path the file is not at.
+    let target = ctx.hold(path, "write")?;
+    let there = target.metadata().ok().filter(|m| existed || m.nlink() < 2);
+    let ours = there.is_some_and(|m| super::safe_write::is_open_file(Ok(m), f));
+    if !ours || (existed && !ctx.may_replace_held(&target, true)) {
+        return Err(super::changed_text(path, "write"));
     }
-    ctx.check_opened_path(&real)?;
-    if existed && !ctx.is_own_open_document(&real, f) {
-        return Err(changed());
-    }
-    Ok(())
+    Ok(target.real)
 }
 
 /// Why a new file was not written, for write and spreadsheet.

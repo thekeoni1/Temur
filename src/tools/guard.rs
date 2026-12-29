@@ -109,6 +109,14 @@ impl KeyGuard {
         }
         self.snapshot().check(candidate)
     }
+
+    /// [`KeyGuard::check`] for a file found and held open.
+    pub(crate) fn check_held(&self, real: &Path, m: &std::fs::Metadata) -> Result<(), ToolError> {
+        if !self.is_empty() && self.snapshot().denies_real(real, Some(m)) {
+            return Err(blocked(real));
+        }
+        Ok(())
+    }
 }
 
 /// A per-execution view: borrowed path rules + identities stat'ed once.
@@ -120,41 +128,38 @@ pub struct GuardSnapshot<'a> {
 impl GuardSnapshot<'_> {
     /// Does the guard deny this (already cwd-resolved) candidate path?
     pub fn denies(&self, candidate: &Path) -> bool {
-        if self.guard.is_empty() {
-            return false;
-        }
-        let canon = canonicalize_lenient(candidate);
-        if self.guard.protected.iter().any(|p| p == &canon) {
-            return true;
-        }
-        if self.guard.parents.iter().any(|d| canon.starts_with(d)) {
-            return true;
-        }
-        // Identity: catches hardlinks and renamed keys that live OUTSIDE
-        // every protected directory. metadata() follows symlinks, which is
-        // exactly the identity that an open would reach.
-        if !self.ids.is_empty() {
-            use std::os::unix::fs::MetadataExt;
-            if let Ok(m) = std::fs::metadata(candidate) {
-                if self.ids.contains(&(m.dev(), m.ino())) {
-                    return true;
-                }
-            }
-        }
-        false
+        // metadata() follows symlinks, which is exactly the identity that an
+        // open would reach.
+        !self.guard.is_empty()
+            && self.denies_real(&canonicalize_lenient(candidate), std::fs::metadata(candidate).ok().as_ref())
+    }
+
+    /// [`GuardSnapshot::denies`] for `real`, a path with its links already
+    /// followed, and the metadata of the file there. No name is looked up.
+    fn denies_real(&self, real: &Path, m: Option<&std::fs::Metadata>) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.guard.protected.iter().any(|p| p == real)
+            || self.guard.parents.iter().any(|d| real.starts_with(d))
+            // Identity: catches hardlinks and renamed keys that live OUTSIDE
+            // every protected directory.
+            || m.is_some_and(|m| self.ids.contains(&(m.dev(), m.ino())))
     }
 
     /// [`GuardSnapshot::denies`] as a model-facing error. The message names
     /// the path and the policy, never any key material.
     pub fn check(&self, candidate: &Path) -> Result<(), ToolError> {
         if self.denies(candidate) {
-            return Err(ToolError::failed(format!(
-                "access to {} is blocked: configured key files are not readable by tools (key isolation)",
-                candidate.display()
-            )));
+            return Err(blocked(candidate));
         }
         Ok(())
     }
+}
+
+fn blocked(path: &Path) -> ToolError {
+    ToolError::failed(format!(
+        "access to {} is blocked: configured key files are not readable by tools (key isolation)",
+        path.display()
+    ))
 }
 
 /// Canonicalize, tolerating a not-yet-existing tail: resolve the deepest

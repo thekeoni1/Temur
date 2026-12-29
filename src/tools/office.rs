@@ -1010,7 +1010,9 @@ fn spreadsheet(
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
-        "xlsx" | "xlsm" => workbook_parts_within_cap(path)?,
+        "xlsx" | "xlsm" => {
+            workbook_parts_within_cap(std::fs::File::open(path).map_err(|e| ToolError::failed(e.to_string()))?)?
+        }
         "ods" => ods_span_within_cap(path)?,
         // xls is not a zip and has no streaming reader (see below): v050
         // refuses it by size before it is opened, and v0.45.4 measures its
@@ -1293,20 +1295,18 @@ fn data_heap_len(v: &calamine::Data) -> u64 {
 /// [`EditBudget`]: each collected cell, each row, each field slot (the
 /// empty ones between cells too) and each field's text, counted
 /// cumulatively and before it is allocated.
-pub(crate) fn xlsx_edit_view(path: &Path) -> Result<Vec<ViewSheet>, ToolError> {
-    use calamine::{open_workbook_auto, Data, DataType, Reader, Sheets};
-    let meta = std::fs::metadata(path).map_err(|e| ToolError::failed(e.to_string()))?;
+pub(crate) fn xlsx_edit_view(file: std::fs::File) -> Result<Vec<ViewSheet>, ToolError> {
+    use calamine::{Data, DataType, Reader, Xlsx};
+    let meta = file.metadata().map_err(|e| ToolError::failed(e.to_string()))?;
     if meta.len() > MAX_INPUT_BYTES {
         return Err(ToolError::failed(format!(
             "it is over the {} MiB limit for documents temur reads",
             MAX_INPUT_BYTES / (1024 * 1024)
         )));
     }
-    workbook_parts_within_cap(path)?;
-    let mut wb = open_workbook_auto(path).map_err(|e| spreadsheet_error(&e.to_string()))?;
-    let Sheets::Xlsx(x) = &mut wb else {
-        return Err(ToolError::failed("it is not an .xlsx workbook"));
-    };
+    // Both readers seek to where they start, so they can share an offset.
+    workbook_parts_within_cap(file.try_clone().map_err(|e| ToolError::failed(e.to_string()))?)?;
+    let mut x = Xlsx::new(std::io::BufReader::new(file)).map_err(|e| spreadsheet_error(&e.to_string()))?;
     let mut sheets = Vec::new();
     let mut budget = EditBudget::new();
     for name in x.sheet_names().to_vec() {
@@ -1543,8 +1543,7 @@ pub fn xls_work_figures(bytes: &[u8]) -> Option<[u64; 2]> {
 /// never on this one. Only the parts a read touches are counted, for the
 /// reason the docx path gives: a workbook may carry megabytes of media that
 /// nothing here opens, and refusing it for that would be a false refusal.
-fn workbook_parts_within_cap(path: &Path) -> Result<(), ToolError> {
-    let file = std::fs::File::open(path).map_err(|e| ToolError::failed(e.to_string()))?;
+fn workbook_parts_within_cap(file: std::fs::File) -> Result<(), ToolError> {
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|_| spreadsheet_error("malformed or not a spreadsheet"))?;
     let mut total: u64 = 0;
@@ -3958,7 +3957,7 @@ mod tests {
         );
         for name in &names {
             let p = dir.join(name);
-            match (spreadsheet(&p, 0, u64::MAX), xlsx_edit_view(&p)) {
+            match (spreadsheet(&p, 0, u64::MAX), xlsx_edit_view(std::fs::File::open(&p).unwrap())) {
                 (Ok((text, complete)), Ok(view)) => {
                     assert!(complete, "{name}");
                     assert_eq!(render_view(&view), text, "{name}");

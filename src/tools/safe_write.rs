@@ -13,10 +13,18 @@
 //! a temporary file this call created is ever removed, and it is kept, and
 //! named, when the target may be incomplete.
 //!
+//! text-swap-p1: the target is found once ([`Target`]) and every later step
+//! goes through its open directory or an open file, never back through the
+//! path, so a link or directory switched meanwhile changes nothing.
+//!
 //! Moved here from edit/xlsx.rs (v048) and widened; xlsx keeps its texts.
 
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Seek, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// How many temporary-file names a write tries before it refuses.
@@ -33,6 +41,9 @@ pub(crate) enum WriteError {
     /// Not a regular file (a FIFO or a device): written directly, as
     /// `std::fs::write` does, and that write failed.
     Direct(String),
+    /// The name leads to another file than the one that was checked;
+    /// nothing was written.
+    Changed,
 }
 
 /// Why creating a new file failed.
@@ -48,6 +59,119 @@ pub(crate) enum NewFileError {
 /// The content source: writes the whole new content into the writer.
 pub(crate) type Fill<'a> = &'a mut dyn FnMut(&mut dyn Write) -> io::Result<()>;
 
+/// `name` inside the open directory `dir`, opened without following a link
+/// at `name` itself (O_PATH | O_NOFOLLOW opens the link). A file the call
+/// creates is mode 0600.
+fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    use std::os::fd::FromRawFd;
+    loop {
+        // SAFETY: `dir` and `name` outlive the call, and a descriptor it
+        // returns is new and owned by nothing else. The 64-bit call, so a
+        // 32-bit build opens files over 2 GiB.
+        let fd = unsafe {
+            libc::openat64(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600 as libc::c_uint)
+        };
+        if fd >= 0 {
+            return Ok(unsafe { File::from_raw_fd(fd) });
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// `dir` opened to reach names in it, following links in its path. O_PATH:
+/// a directory that can be written but not listed will do.
+fn open_dir(dir: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY).open(dir)
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes()).map_err(io::Error::from)
+}
+
+/// `name` in `dir`, by O_PATH, if it is the file `m` describes. Nothing is
+/// followed.
+fn still_at(dir: &File, name: &CStr, m: &Metadata) -> Option<File> {
+    open_at(dir, name, libc::O_PATH).ok().filter(|f| f.metadata().is_ok_and(|n| same_file(&n, m)))
+}
+
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+/// text-swap-p1: an existing file found once and held, so every later step
+/// is about that file and that directory, whatever the path leads to by
+/// then.
+pub(crate) struct Target {
+    /// Where the file is, no link in it: the directory was reached from `/`
+    /// one name at a time without following any. This is the path the key
+    /// guard and the permission rules are asked about.
+    pub real: PathBuf,
+    dir: File,
+    name: CString,
+    /// The file itself, by O_PATH: opens nothing for reading or writing (a
+    /// FIFO does not block) and keeps the inode from being reused.
+    held: File,
+}
+
+impl Target {
+    /// The file `path` leads to now. A symlink is followed, so the link
+    /// stays a link and its target is what changes.
+    pub fn find(path: &Path) -> Result<Target, WriteError> {
+        let failed = |e: io::Error| match e.raw_os_error() {
+            // The path led to a file a moment ago (the caller looked); it
+            // went away, or something in the real path became a link after it
+            // was resolved.
+            Some(libc::ELOOP | libc::ENOTDIR | libc::ENOENT) => WriteError::Changed,
+            _ => WriteError::Untouched(e.to_string()),
+        };
+        let real = std::fs::canonicalize(path).map_err(failed)?;
+        let mut dir = open_dir(Path::new("/")).map_err(failed)?;
+        let mut name = c".".to_owned();
+        for part in real.as_os_str().as_bytes().split(|b| *b == b'/').filter(|p| !p.is_empty()) {
+            // The name so far is a directory; "." is `/` itself.
+            dir = open_at(&dir, &name, libc::O_PATH | libc::O_DIRECTORY).map_err(failed)?;
+            name = c_name(OsStr::from_bytes(part)).map_err(failed)?;
+        }
+        let held = open_at(&dir, &name, libc::O_PATH).map_err(failed)?;
+        if held.metadata().map_err(failed)?.is_symlink() {
+            return Err(WriteError::Changed);
+        }
+        Ok(Target { real, dir, name, held })
+    }
+
+    pub fn metadata(&self) -> io::Result<Metadata> {
+        self.held.metadata()
+    }
+
+    /// The held file, opened with `flags`; `None` when its name in its
+    /// directory is another file by now. Compared after the open, on the
+    /// open files: an overlay file system may move a file to another device
+    /// when it is first opened for writing.
+    pub fn open(&self, flags: libc::c_int) -> io::Result<Option<File>> {
+        match open_at(&self.dir, &self.name, flags) {
+            Ok(f) => Ok(is_open_file(self.held.metadata(), &f).then_some(f)),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOENT)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether the held file still has its name.
+    fn in_place(&self) -> bool {
+        self.held.metadata().is_ok_and(|m| still_at(&self.dir, &self.name, &m).is_some())
+    }
+}
+
+/// A temporary file this call created: its name in `dir`, and the open file.
+#[derive(Debug)]
+pub(crate) struct Temp {
+    name: CString,
+    file: File,
+}
+
 /// Why a temporary file could not be created.
 #[derive(Debug)]
 pub(crate) enum TempError {
@@ -56,141 +180,165 @@ pub(crate) enum TempError {
     Other(String),
 }
 
-/// Each filesystem step, so a test can make any one of them fail.
+/// Each filesystem step, so a test can make any one of them fail, or change
+/// the tree just before it.
 pub(crate) struct Steps<'a> {
-    pub create_temp: &'a dyn Fn(&Path, &str, &str) -> Result<(PathBuf, File), TempError>,
-    pub probe: &'a dyn Fn(&Path) -> io::Result<()>,
+    pub create_temp: &'a dyn Fn(&File, &str, &str) -> Result<Temp, TempError>,
+    pub probe: &'a dyn Fn(&Target) -> io::Result<Option<File>>,
     pub sync: &'a dyn Fn(&File) -> io::Result<()>,
-    pub set_mode: &'a dyn Fn(&Path, Permissions) -> io::Result<()>,
-    pub rename: &'a dyn Fn(&Path, &Path) -> io::Result<()>,
-    pub open_through: &'a dyn Fn(&Path) -> io::Result<File>,
-    pub xattrs: &'a dyn Fn(&Path) -> bool,
+    pub set_mode: &'a dyn Fn(&File, Permissions) -> io::Result<()>,
+    pub rename: &'a dyn Fn(&File, &CStr, &CStr) -> io::Result<()>,
+    pub empty: &'a dyn Fn(&File) -> io::Result<()>,
+    pub xattrs: &'a dyn Fn(&File) -> bool,
 }
 
-fn real_probe(target: &Path) -> io::Result<()> {
-    OpenOptions::new().write(true).open(target).map(drop)
+fn real_probe(target: &Target) -> io::Result<Option<File>> {
+    target.open(libc::O_WRONLY)
 }
 
-fn real_open_through(target: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).truncate(true).open(target)
+/// Renames `from` over `to`, both in `dir`.
+fn real_rename(dir: &File, from: &CStr, to: &CStr) -> io::Result<()> {
+    let d = dir.as_raw_fd();
+    // SAFETY: `dir` and both names outlive the call.
+    match unsafe { libc::renameat(d, from.as_ptr(), d, to.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn real_empty(mut f: &File) -> io::Result<()> {
+    f.set_len(0)?;
+    f.rewind()
 }
 
 pub(crate) const REAL: Steps<'static> = Steps {
     create_temp: &create_temp,
     probe: &real_probe,
     sync: &File::sync_all,
-    set_mode: &|p, perm| std::fs::set_permissions(p, perm),
-    rename: &|a, b| std::fs::rename(a, b),
-    open_through: &real_open_through,
+    set_mode: &File::set_permissions,
+    rename: &real_rename,
+    empty: &real_empty,
     xattrs: &has_xattrs_outside_security,
 };
 
-/// Replaces the content of the existing file `target` (canonical: the
-/// caller resolves symlinks, so a link stays a link) with what `fill`
-/// writes. `tag` names the temporary (`edit` or `write`).
-pub(crate) fn replace_existing(target: &Path, tag: &str, fill: Fill) -> Result<(), WriteError> {
+/// Replaces the content of `target` with what `fill` writes; `target` then
+/// holds the file with the new content. `tag` names the temporary (`edit`
+/// or `write`).
+pub(crate) fn replace_existing(target: &mut Target, tag: &str, fill: Fill) -> Result<(), WriteError> {
     replace_with(target, tag, fill, &REAL, &std::env::temp_dir())
 }
 
 pub(crate) fn replace_with(
-    target: &Path,
+    target: &mut Target,
     tag: &str,
     fill: Fill,
     steps: &Steps,
     fallback_dir: &Path,
 ) -> Result<(), WriteError> {
     let untouched = |e: io::Error| WriteError::Untouched(e.to_string());
-    let meta = std::fs::metadata(target).map_err(untouched)?;
     // Row G, and BEFORE the writable probe: opening a FIFO for writing
     // blocks until a reader appears, and a rename would replace a device
     // node with a regular file. A non-regular target is written directly,
     // as std::fs::write always did.
-    if !meta.is_file() {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(target)
-            .map_err(|e| WriteError::Direct(e.to_string()))?;
-        return fill(&mut f).map_err(|e| WriteError::Direct(e.to_string()));
+    if !target.metadata().map_err(untouched)?.is_file() {
+        let direct = |e: io::Error| WriteError::Direct(e.to_string());
+        let mut f = target.open(libc::O_WRONLY).map_err(direct)?.ok_or(WriteError::Changed)?;
+        return fill(&mut f).map_err(direct);
     }
     // Row H: a rename would replace a file the user cannot write (the
     // directory's permission is what a rename checks), so the target must
-    // open for writing first. Not truncated: this open changes nothing.
-    (steps.probe)(target).map_err(untouched)?;
-    let dir = target
-        .parent()
-        .ok_or_else(|| WriteError::Untouched("the file has no directory".into()))?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let (tmp, file, elsewhere) = match (steps.create_temp)(dir, &name, tag) {
-        Ok((p, f)) => (p, f, false),
+    // open for writing first. Not truncated: this open changes nothing. A
+    // write-through uses this same open file.
+    let old = (steps.probe)(target).map_err(untouched)?.ok_or(WriteError::Changed)?;
+    let name = target.real.file_name().unwrap_or_default().to_string_lossy();
+    let beside = target.real.parent().unwrap_or(Path::new("/"));
+    let elsewhere;
+    let (dir, dir_path, tmp) = match (steps.create_temp)(&target.dir, &name, tag) {
+        Ok(t) => (&target.dir, beside, t),
         // Row D: a writable file in a directory that takes no new files.
-        Err(TempError::Denied(_)) => match (steps.create_temp)(fallback_dir, &name, tag) {
-            Ok((p, f)) => (p, f, true),
-            Err(TempError::Denied(e) | TempError::Other(e)) => {
-                return Err(WriteError::Untouched(format!(
-                    "could not create a temporary file beside it or in {}: {e}",
-                    fallback_dir.display()
-                )))
+        Err(TempError::Denied(_)) => {
+            let made = open_dir(fallback_dir)
+                .map_err(|e| TempError::Other(e.to_string()))
+                .and_then(|d| (steps.create_temp)(&d, &name, tag).map(|t| (d, t)));
+            match made {
+                Ok((d, t)) => {
+                    elsewhere = d;
+                    (&elsewhere, fallback_dir, t)
+                }
+                Err(TempError::Denied(e) | TempError::Other(e)) => {
+                    return Err(WriteError::Untouched(format!(
+                        "could not create a temporary file beside it or in {}: {e}",
+                        fallback_dir.display()
+                    )))
+                }
             }
-        },
+        }
         Err(TempError::Other(e)) => return Err(WriteError::Untouched(e)),
     };
-    let result = place(fill, file, &tmp, target, &meta, elsewhere, steps);
-    if let Err(WriteError::Untouched(_)) = result {
-        let _ = std::fs::remove_file(&tmp);
+    let same_dir = std::ptr::eq(dir, &target.dir);
+    let Temp { name: tmp_name, file } = tmp;
+    let ours = file.metadata().map_err(untouched)?;
+    let result = place(fill, target, old, &tmp_name, file, same_dir, steps);
+    if let Err(Through::Failed(error)) = result {
+        return Err(WriteError::Incomplete { error, temp: dir_path.join(OsStr::from_bytes(tmp_name.to_bytes())) });
     }
-    result
+    // After a rename the name is gone, and this removes nothing.
+    remove_at(dir, &tmp_name, &ours, &|| {});
+    let renamed = result.map_err(|e| match e {
+        Through::NotOpened(e) => WriteError::Untouched(e),
+        _ => WriteError::Changed,
+    })?;
+    // Held from here on, so the caller sees the new file's size and time as
+    // they are after the rename: a mount may set the time on close.
+    if let Some(new) = renamed {
+        target.held = new;
+    }
+    Ok(())
 }
 
 /// The temporary filled and fsynced, then renamed over the target or
-/// written through.
+/// written through; after a rename, the new file under the target's name.
+/// The target must still have its name right before either; what is left is
+/// that name being replaced, in that same directory, between this check and
+/// the rename.
 fn place(
     fill: Fill,
+    target: &Target,
+    old: File,
+    tmp: &CStr,
     file: File,
-    tmp: &Path,
-    target: &Path,
-    meta: &Metadata,
-    elsewhere: bool,
+    same_dir: bool,
     steps: &Steps,
-) -> Result<(), WriteError> {
-    let untouched = |e: io::Error| WriteError::Untouched(e.to_string());
+) -> Result<Option<File>, Through> {
+    let untouched = |e: io::Error| Through::NotOpened(e.to_string());
     let mut out = io::BufWriter::new(file);
     fill(&mut out).map_err(untouched)?;
     let file = out.into_inner().map_err(|e| untouched(e.into_error()))?;
     (steps.sync)(&file).map_err(untouched)?;
+    let meta = old.metadata().map_err(untouched)?;
     let tmp_meta = file.metadata().map_err(untouched)?;
-    drop(file);
-    let through = elsewhere
-        || needs_write_through(hard_links(meta), owner(meta), owner(&tmp_meta), (steps.xattrs)(target));
-    if through {
-        let mut source = File::open(tmp).map_err(untouched)?;
-        let mut open = || (steps.open_through)(target);
-        let finish = |f: &mut File| (steps.sync)(f);
-        return match write_through(&mut source, tmp_meta.len(), &mut open, &finish) {
-            Ok(()) => {
-                let _ = std::fs::remove_file(tmp);
-                Ok(())
-            }
-            Err(Through::NotOpened(e)) => Err(WriteError::Untouched(e)),
-            Err(Through::Failed(error)) => Err(WriteError::Incomplete { error, temp: tmp.to_path_buf() }),
-        };
+    if !same_dir || needs_write_through(meta.nlink(), owner(&meta), owner(&tmp_meta), (steps.xattrs)(&old)) {
+        if !target.in_place() {
+            return Err(Through::Changed);
+        }
+        let mut open = || (steps.empty)(&old).map(|()| &old);
+        write_through(&mut &file, tmp_meta.len(), &mut open, &|f| (steps.sync)(f))?;
+        return Ok(None);
     }
-    (steps.set_mode)(tmp, meta.permissions()).map_err(untouched)?;
-    (steps.rename)(tmp, target).map_err(untouched)
-}
-
-/// Creates `path`, which did not exist, with what `fill` writes: O_EXCL,
-/// the default mode (0666 less the umask, as `std::fs::write` gives), then
-/// fsync. On a failure the file this call created is removed, so no
-/// partial file is left.
-pub(crate) fn create_new(path: &Path, fill: Fill) -> Result<(), NewFileError> {
-    create_new_with(path, &mut |f| fill(f), &File::sync_all).map(drop)
+    (steps.set_mode)(&file, meta.permissions()).map_err(untouched)?;
+    // Closed first: a Windows-backed mount may refuse to rename an open file
+    // or to replace one.
+    drop((old, file));
+    if !target.in_place() || still_at(&target.dir, tmp, &tmp_meta).is_none() {
+        return Err(Through::Changed);
+    }
+    (steps.rename)(&target.dir, tmp, &target.name).map_err(untouched)?;
+    Ok(still_at(&target.dir, &target.name, &tmp_meta))
 }
 
 /// Whether `m` describes the open file `f`: same device and inode.
 pub(crate) fn is_open_file(m: io::Result<Metadata>, f: &File) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    matches!((m, f.metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    matches!((m, f.metadata()), (Ok(a), Ok(b)) if same_file(&a, &b))
 }
 
 /// Removes `f`, the file this call created as `path`, and says whether it
@@ -201,33 +349,28 @@ pub(crate) fn is_open_file(m: io::Result<Metadata>, f: &File) -> bool {
 /// left is the name itself being replaced there between the two calls.
 /// `checked` runs between them, for the tests.
 fn remove_created(path: &Path, f: &File, checked: &dyn Fn()) -> bool {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let Some(Ok(name)) = path.file_name().map(|n| std::ffi::CString::new(n.as_bytes())) else {
-        return false;
-    };
-    // O_PATH: a directory that can be written but not listed will do.
-    let dir = OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_DIRECTORY).open(parent);
-    let (Ok(dir), Ok(ours)) = (dir, f.metadata()) else {
-        return false;
-    };
-    // SAFETY: `dir` and `name` outlive both calls, and `there` is a plain C
-    // struct, valid as zeroes, that fstatat64 fills. The 64-bit call, as a
-    // 32-bit inode number may not hold the file's.
-    unsafe {
-        let mut there: libc::stat64 = std::mem::zeroed();
-        if libc::fstatat64(dir.as_raw_fd(), name.as_ptr(), &mut there, libc::AT_SYMLINK_NOFOLLOW) != 0
-            || (there.st_dev, there.st_ino) != (ours.dev(), ours.ino())
-        {
-            return false;
-        }
-        checked();
-        libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) == 0
+    match (open_dir(parent), path.file_name().map(c_name), f.metadata()) {
+        (Ok(dir), Some(Ok(name)), Ok(ours)) => remove_at(&dir, &name, &ours, checked),
+        _ => false,
     }
 }
 
+/// Removes `name` from the open directory `dir` if it is still the file
+/// `ours` describes.
+fn remove_at(dir: &File, name: &CStr, ours: &Metadata, checked: &dyn Fn()) -> bool {
+    if still_at(dir, name, ours).is_none() {
+        return false;
+    }
+    checked();
+    // SAFETY: `dir` and `name` outlive the call.
+    unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) == 0 }
+}
+
+/// Creates `path`, which did not exist, with what `fill` writes: O_EXCL,
+/// the default mode (0666 less the umask, as `std::fs::write` gives), then
+/// fsync. On a failure the file this call created is removed, so no
+/// partial file is left. The open file is returned.
 pub(crate) fn create_new_with(
     path: &Path,
     fill: &mut dyn FnMut(&mut File) -> io::Result<()>,
@@ -251,22 +394,16 @@ pub(crate) fn create_new_with(
 
 /// A new temporary file in `dir`, never one that was there:
 /// `.{name}.temur-{tag}-{pid}-{n}.tmp` for n below [`TEMP_TRIES`], the next
-/// n on AlreadyExists, mode 0600 on unix.
-pub(crate) fn create_temp(dir: &Path, name: &str, tag: &str) -> Result<(PathBuf, File), TempError> {
+/// n on AlreadyExists, mode 0600. Open for reading too: a write-through
+/// reads it back.
+pub(crate) fn create_temp(dir: &File, name: &str, tag: &str) -> Result<Temp, TempError> {
     let pid = std::process::id();
     let mut last = String::new();
     for n in 0..TEMP_TRIES {
         last = format!(".{name}.temur-{tag}-{pid}-{n}.tmp");
-        let tmp = dir.join(&last);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&tmp) {
-            Ok(f) => return Ok((tmp, f)),
+        let tmp = c_name(OsStr::new(&last)).map_err(|e| TempError::Other(e.to_string()))?;
+        match open_at(dir, &tmp, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL) {
+            Ok(file) => return Ok(Temp { name: tmp, file }),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(TempError::Denied(e.to_string())),
             Err(e) => return Err(TempError::Other(e.to_string())),
@@ -290,6 +427,8 @@ pub(crate) enum Through {
     NotOpened(String),
     /// Opened (so truncated) and not written in full, twice.
     Failed(String),
+    /// See [`WriteError::Changed`].
+    Changed,
 }
 
 /// Copies `len` bytes of `source` into the target `open` truncates and
@@ -315,7 +454,9 @@ where
         };
         let pass = (|| -> io::Result<()> {
             source.seek(io::SeekFrom::Start(0))?;
-            let copied = io::copy(source, &mut w)?;
+            // As trait objects: the file-to-file copy the types would pick is
+            // over 2 KB of code for a rare path.
+            let copied = io::copy(&mut (source as &mut dyn Read), &mut (&mut w as &mut dyn Write))?;
             if copied != len {
                 return Err(io::Error::other(format!("wrote {copied} of {len} bytes")));
             }
@@ -343,16 +484,12 @@ pub(crate) fn names_need_through(list: &[u8]) -> bool {
 /// grew in between) is retried once. A filesystem without xattrs (ENOTSUP)
 /// has none; any other failure answers true, so the file is written
 /// through rather than risk dropping them.
-#[cfg(target_os = "linux")]
-pub(crate) fn has_xattrs_outside_security(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return true;
-    };
+pub(crate) fn has_xattrs_outside_security(f: &File) -> bool {
+    let fd = f.as_raw_fd();
     for _ in 0..2u32 {
-        // SAFETY: `c` is a valid NUL-terminated path; a null list with size
-        // 0 asks only for the size.
-        let size = unsafe { libc::listxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
+        // SAFETY: `f` is open; a null list with size 0 asks only for the
+        // size.
+        let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
         if size < 0 {
             let errno = io::Error::last_os_error().raw_os_error();
             return errno != Some(libc::ENOTSUP);
@@ -366,7 +503,7 @@ pub(crate) fn has_xattrs_outside_security(path: &Path) -> bool {
         };
         let mut buf = vec![0u8; len];
         // SAFETY: `buf` holds `len` writable bytes.
-        let got = unsafe { libc::listxattr(c.as_ptr(), buf.as_mut_ptr().cast(), len) };
+        let got = unsafe { libc::flistxattr(fd, buf.as_mut_ptr().cast(), len) };
         if got < 0 {
             if io::Error::last_os_error().raw_os_error() == Some(libc::ERANGE) {
                 continue;
@@ -380,31 +517,8 @@ pub(crate) fn has_xattrs_outside_security(path: &Path) -> bool {
     true
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn has_xattrs_outside_security(_path: &Path) -> bool {
-    false
-}
-
-#[cfg(unix)]
 fn owner(meta: &Metadata) -> (u32, u32) {
-    use std::os::unix::fs::MetadataExt;
     (meta.uid(), meta.gid())
-}
-
-#[cfg(not(unix))]
-fn owner(_meta: &Metadata) -> (u32, u32) {
-    (0, 0)
-}
-
-#[cfg(unix)]
-fn hard_links(meta: &Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.nlink()
-}
-
-#[cfg(not(unix))]
-fn hard_links(_meta: &Metadata) -> u64 {
-    1
 }
 
 #[cfg(test)]
@@ -496,19 +610,20 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let pid = std::process::id();
-        let (p, _f) = create_temp(dir.path(), "a.xlsx", "edit").unwrap();
-        assert_eq!(p, dir.path().join(format!(".a.xlsx.temur-edit-{pid}-0.tmp")));
-        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o077, 0);
-        let (q, _g) = create_temp(dir.path(), "a.xlsx", "edit").unwrap();
-        assert_eq!(q, dir.path().join(format!(".a.xlsx.temur-edit-{pid}-1.tmp")));
+        let d = open_dir(dir.path()).unwrap();
+        let made = |t: &Temp| t.name.to_str().unwrap().to_string();
+        let p = create_temp(&d, "a.xlsx", "edit").unwrap();
+        assert_eq!(made(&p), format!(".a.xlsx.temur-edit-{pid}-0.tmp"));
+        assert_eq!(std::fs::metadata(dir.path().join(made(&p))).unwrap().permissions().mode() & 0o077, 0);
+        let q = create_temp(&d, "a.xlsx", "edit").unwrap();
+        assert_eq!(made(&q), format!(".a.xlsx.temur-edit-{pid}-1.tmp"));
         for n in 2..TEMP_TRIES {
             std::fs::write(dir.path().join(format!(".a.xlsx.temur-edit-{pid}-{n}.tmp")), b"theirs").unwrap();
         }
-        let Err(TempError::Other(err)) = create_temp(dir.path(), "a.xlsx", "edit") else { panic!("expected Other") };
+        let Err(TempError::Other(err)) = create_temp(&d, "a.xlsx", "edit") else { panic!("expected Other") };
         assert_eq!(err, format!("could not create a temporary file beside it: .a.xlsx.temur-edit-{pid}-15.tmp already exists"));
         assert_eq!(std::fs::read(dir.path().join(format!(".a.xlsx.temur-edit-{pid}-15.tmp"))).unwrap(), b"theirs");
-        let (w, _h) = create_temp(dir.path(), "b.txt", "write").unwrap();
-        assert_eq!(w, dir.path().join(format!(".b.txt.temur-write-{pid}-0.tmp")));
+        assert_eq!(made(&create_temp(&d, "b.txt", "write").unwrap()), format!(".b.txt.temur-write-{pid}-0.tmp"));
     }
 
     // ---------------------------------------- v050: a failure at each step
@@ -537,6 +652,10 @@ mod tests {
         |w: &mut dyn Write| w.write_all(NEW)
     }
 
+    fn find(p: &Path) -> Target {
+        Target::find(p).unwrap()
+    }
+
     fn untouched(r: Result<(), WriteError>, target: &Path, dirs: &[&Path], want: &str) {
         match r {
             Err(WriteError::Untouched(e)) => assert!(e.contains(want), "{e}"),
@@ -555,7 +674,7 @@ mod tests {
     #[test]
     fn the_normal_path_renames_and_leaves_no_temp() {
         let (dir, fb, target) = fixture();
-        replace_with(&target, "edit", &mut new_fill(), &REAL, fb.path()).unwrap();
+        replace_with(&mut find(&target), "edit", &mut new_fill(), &REAL, fb.path()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), NEW);
         assert!(temps_in(dir.path()).is_empty());
     }
@@ -566,25 +685,25 @@ mod tests {
         let dirs = [dir.path(), fb.path()];
         // temp create (not EACCES)
         let s = Steps { create_temp: &|_, _, _| Err(TempError::Other("no inodes".into())), ..REAL };
-        untouched(replace_with(&target, "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "no inodes");
+        untouched(replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "no inodes");
         // fill
         let mut bad_fill = |w: &mut dyn Write| -> io::Result<()> {
             w.write_all(b"half")?;
             Err(fail("fill failed"))
         };
-        untouched(replace_with(&target, "edit", &mut bad_fill, &REAL, fb.path()), &target, &dirs, "fill failed");
+        untouched(replace_with(&mut find(&target), "edit", &mut bad_fill, &REAL, fb.path()), &target, &dirs, "fill failed");
         // fsync
         let s = Steps { sync: &|_| Err(fail("fsync failed")), ..REAL };
-        untouched(replace_with(&target, "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "fsync failed");
+        untouched(replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "fsync failed");
         // final mode
         let s = Steps { set_mode: &|_, _| Err(fail("chmod failed")), ..REAL };
-        untouched(replace_with(&target, "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "chmod failed");
+        untouched(replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "chmod failed");
         // rename
-        let s = Steps { rename: &|_, _| Err(fail("rename failed")), ..REAL };
-        untouched(replace_with(&target, "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "rename failed");
+        let s = Steps { rename: &|_, _, _| Err(fail("rename failed")), ..REAL };
+        untouched(replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "rename failed");
         // the writable probe (row H)
         let s = Steps { probe: &|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)), ..REAL };
-        untouched(replace_with(&target, "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "ermission denied");
+        untouched(replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()), &target, &dirs, "ermission denied");
     }
 
     /// Row D: the directory refuses the temporary, so it is made in the
@@ -592,22 +711,21 @@ mod tests {
     #[test]
     fn an_unwritable_directory_uses_the_fallback_and_writes_through() {
         let (dir, fb, target) = fixture();
-        let here = dir.path().to_path_buf();
-        let create = move |d: &Path, n: &str, t: &str| {
-            if d == here {
+        let create = |d: &File, n: &str, t: &str| {
+            if is_open_file(std::fs::metadata(dir.path()), d) {
                 Err(TempError::Denied("Permission denied (os error 13)".into()))
             } else {
                 create_temp(d, n, t)
             }
         };
         // A rename must not be used: the temp is in another directory.
-        let s = Steps { create_temp: &create, rename: &|_, _| panic!("renamed"), ..REAL };
-        replace_with(&target, "edit", &mut new_fill(), &s, fb.path()).unwrap();
+        let s = Steps { create_temp: &create, rename: &|_, _, _| panic!("renamed"), ..REAL };
+        replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), NEW);
         assert!(temps_in(fb.path()).is_empty());
         // The fallback refuses too: untouched, with the exact text.
         let s = Steps { create_temp: &|_, _, _| Err(TempError::Denied("Permission denied (os error 13)".into())), ..REAL };
-        match replace_with(&target, "edit", &mut new_fill(), &s, fb.path()) {
+        match replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()) {
             Err(WriteError::Untouched(e)) => assert_eq!(
                 e,
                 format!("could not create a temporary file beside it or in {}: Permission denied (os error 13)", fb.path().display())
@@ -623,10 +741,10 @@ mod tests {
     #[test]
     fn write_through_failures_keep_the_new_content() {
         let (dir, fb, target) = fixture();
-        let through = |_: &Path| true;
+        let through = |_: &File| true;
         // open fails: untouched, temp removed
-        let s = Steps { xattrs: &through, open_through: &|_| Err(fail("open failed")), ..REAL };
-        untouched(replace_with(&target, "edit", &mut new_fill(), &s, fb.path()), &target, &[dir.path()], "open failed");
+        let s = Steps { xattrs: &through, empty: &|_| Err(fail("open failed")), ..REAL };
+        untouched(replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()), &target, &[dir.path()], "open failed");
         // the first pass fails after the truncate, the restore succeeds
         // sync call 1 is the temp's own fsync; call 2 ends the first pass
         // over the target, call 3 the restore.
@@ -636,7 +754,7 @@ mod tests {
             if passes.get() == 2 { Err(fail("EIO")) } else { f.sync_all() }
         };
         let s = Steps { xattrs: &through, sync: &sync, ..REAL };
-        replace_with(&target, "edit", &mut new_fill(), &s, fb.path()).unwrap();
+        replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()).unwrap();
         assert_eq!(passes.get(), 3);
         assert_eq!(std::fs::read(&target).unwrap(), NEW);
         assert!(temps_in(dir.path()).is_empty());
@@ -648,7 +766,7 @@ mod tests {
             if calls.get() == 1 { f.sync_all() } else { Err(fail("disk full")) }
         };
         let s = Steps { xattrs: &through, sync: &sync, ..REAL };
-        match replace_with(&target, "edit", &mut new_fill(), &s, fb.path()) {
+        match replace_with(&mut find(&target), "edit", &mut new_fill(), &s, fb.path()) {
             Err(WriteError::Incomplete { error, temp }) => {
                 assert_eq!(error, "disk full");
                 assert_eq!(temp.parent().unwrap(), dir.path());
@@ -677,9 +795,10 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!p.exists());
-        create_new(&p, &mut new_fill()).unwrap();
+        let new = || create_new_with(&p, &mut |f| new_fill()(f), &File::sync_all);
+        new().unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), NEW);
-        assert!(matches!(create_new(&p, &mut new_fill()), Err(NewFileError::Exists)));
+        assert!(matches!(new(), Err(NewFileError::Exists)));
     }
 
     /// link-swap-p1: the directory is switched between the check and the
@@ -719,5 +838,123 @@ mod tests {
                 assert_eq!(at(if linked { "a/n.txt" } else { "moved/n.txt" }).exists(), before);
             }
         }
+    }
+
+    /// text-swap-p1: the target's directory is switched for a link to
+    /// another one right before each step in turn, for the rename, the
+    /// write-through and the fallback directory. The held file is changed
+    /// and the older file of the same name keeps its bytes and its mode.
+    #[test]
+    fn a_directory_switched_before_any_step_reaches_no_other_file() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        const STEPS: [&str; 7] = ["probe", "create", "sync", "xattrs", "mode", "rename", "empty"];
+        for way in ["rename", "through", "fallback"] {
+            for at_step in STEPS {
+                let tmp = tempfile::tempdir().unwrap();
+                let at = |p: &str| tmp.path().join(p);
+                for d in ["d", "z", "fb"] {
+                    std::fs::create_dir(at(d)).unwrap();
+                }
+                std::fs::write(at("d/f.txt"), OLD).unwrap();
+                std::fs::write(at("z/f.txt"), b"older").unwrap();
+                std::fs::set_permissions(at("z/f.txt"), PermissionsExt::from_mode(0o640)).unwrap();
+                let mut target = find(&at("d/f.txt"));
+                let switched = std::cell::Cell::new(false);
+                let step = |name: &str| {
+                    if name == at_step && !switched.replace(true) {
+                        std::fs::rename(at("d"), at("moved")).unwrap();
+                        symlink("z", at("d")).unwrap();
+                    }
+                };
+                let first = std::cell::Cell::new(true);
+                let s = Steps {
+                    probe: &|t| (step("probe"), real_probe(t)).1,
+                    create_temp: &|d, n, t| {
+                        step("create");
+                        if way == "fallback" && first.replace(false) {
+                            return Err(TempError::Denied("no".into()));
+                        }
+                        create_temp(d, n, t)
+                    },
+                    sync: &|f| (step("sync"), f.sync_all()).1,
+                    xattrs: &|_| (step("xattrs"), way == "through").1,
+                    set_mode: &|f, p| (step("mode"), f.set_permissions(p)).1,
+                    rename: &|d, a, b| (step("rename"), real_rename(d, a, b)).1,
+                    empty: &|f| (step("empty"), real_empty(f)).1,
+                };
+                replace_with(&mut target, "edit", &mut new_fill(), &s, &at("fb")).unwrap();
+                let mine = if switched.get() { "moved/f.txt" } else { "d/f.txt" };
+                assert_eq!(std::fs::read(at(mine)).unwrap(), NEW, "{way} {at_step}");
+                assert_eq!(std::fs::read(at("z/f.txt")).unwrap(), b"older", "{way} {at_step}");
+                assert_eq!(std::fs::metadata(at("z/f.txt")).unwrap().permissions().mode() & 0o777, 0o640);
+                for d in ["d", "z", "fb"] {
+                    assert!(temps_in(&at(d)).is_empty(), "{way} {at_step} {d}");
+                }
+                // Each way runs its own steps, so every one was switched at.
+                let runs = match at_step {
+                    "mode" | "rename" => way == "rename",
+                    "empty" => way != "rename",
+                    "xattrs" => way != "fallback",
+                    _ => true,
+                };
+                assert_eq!(switched.get(), runs, "{way} {at_step}");
+            }
+        }
+    }
+
+    /// Another file put under the target's own name, or under the temporary
+    /// one's, before the last check: refused, and neither file is touched.
+    #[test]
+    fn a_name_that_is_another_file_by_now_is_refused() {
+        for through in [false, true] {
+            for taken in ["target", "temp"] {
+                let (dir, fb, target) = fixture();
+                let mut held = find(&target);
+                let take = |_: &File| {
+                    let name = if taken == "target" { target.clone() } else { dir.path().join(&temps_in(dir.path())[0]) };
+                    std::fs::write(dir.path().join("new"), b"theirs").unwrap();
+                    std::fs::rename(dir.path().join("new"), name).unwrap();
+                    through
+                };
+                let s = Steps { xattrs: &take, ..REAL };
+                let result = replace_with(&mut held, "edit", &mut new_fill(), &s, fb.path());
+                if (through, taken) == (true, "temp") {
+                    // Not reached by name: the open temporary file is read.
+                    result.unwrap();
+                    assert_eq!(std::fs::read(&target).unwrap(), NEW);
+                    assert_eq!(temps_in(dir.path()).len(), 1);
+                    continue;
+                }
+                assert!(matches!(result, Err(WriteError::Changed)), "{through} {taken}");
+                let want: &[u8] = if taken == "target" { b"theirs" } else { OLD };
+                assert_eq!(std::fs::read(&target).unwrap(), want);
+                assert_eq!(temps_in(dir.path()).len(), usize::from(taken == "temp"));
+            }
+        }
+    }
+
+    /// The walk opens no link, a link as the target is followed first and
+    /// stays a link, and a directory that can be searched but not listed is
+    /// no obstacle.
+    #[test]
+    fn a_target_is_found_through_links_and_search_only_directories() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let (dir, fb, target) = fixture();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::rename(&target, root.join("sub/f.txt")).unwrap();
+        symlink("sub", root.join("project")).unwrap();
+        symlink("project/f.txt", root.join("link.txt")).unwrap();
+        let mode = |m| std::fs::set_permissions(root.join("sub"), PermissionsExt::from_mode(m)).unwrap();
+        mode(0o311);
+        let mut held = find(&root.join("link.txt"));
+        assert_eq!(held.real, root.join("sub/f.txt"));
+        replace_with(&mut held, "edit", &mut new_fill(), &REAL, fb.path()).unwrap();
+        mode(0o755);
+        assert_eq!(std::fs::read(root.join("sub/f.txt")).unwrap(), NEW);
+        assert_eq!(std::fs::read_link(root.join("link.txt")).unwrap(), Path::new("project/f.txt"));
+        let d = open_dir(&root).unwrap();
+        assert!(open_at(&d, c"project", libc::O_PATH | libc::O_DIRECTORY).is_err());
+        assert!(open_at(&d, c"sub", libc::O_PATH | libc::O_DIRECTORY).is_ok());
     }
 }

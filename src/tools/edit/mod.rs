@@ -9,7 +9,8 @@
 pub mod matchers;
 mod xlsx;
 
-use super::{parse_input, resolve_path, ShownState, Tool, ToolCtx, ToolError, ToolOutput};
+use super::safe_write::{self, Target, WriteError};
+use super::{changed_text, parse_input, resolve_path, ShownState, Tool, ToolCtx, ToolError, ToolOutput};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -79,7 +80,7 @@ impl Tool for EditTool {
         // T64 P0a (F9): say why the file cannot be edited. "File not found"
         // is only for a missing path; it used to cover a binary file too,
         // and the model went looking for a file that was right there.
-        let meta = std::fs::metadata(&path).map_err(|e| read_error(&path, e))?;
+        std::fs::metadata(&path).map_err(|e| read_error(&path, e))?;
         // v047: an .xlsx is edited in place, cell by cell (edit/xlsx.rs); an
         // .xlsm is refused before anything opens it.
         match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -97,6 +98,10 @@ impl Tool for EditTool {
                 path.display()
             )));
         }
+        // text-swap-p1: from here on the edit is about this one file: the
+        // text is read from it, and only it is changed.
+        let mut target = ctx.hold(&path, "edit")?;
+        let meta = target.metadata().map_err(|e| read_error(&path, e))?;
         // v050: refused before it is read (meta.len() is u64 on every target).
         if meta.len() > EDIT_MAX_FILE_BYTES {
             return Err(ToolError::failed(format!(
@@ -106,14 +111,16 @@ impl Tool for EditTool {
                 EDIT_MAX_FILE_BYTES / (1024 * 1024)
             )));
         }
-        let content = std::fs::read_to_string(&path).map_err(|e| read_error(&path, e))?;
+        let file = target.open(libc::O_RDONLY).map_err(|e| read_error(&path, e))?;
+        let file = file.ok_or_else(|| changed_text(&path, "edit"))?;
+        let content = std::io::read_to_string(file).map_err(|e| read_error(&path, e))?;
         // F28: the same two expressions read uses, so equal files compare
         // equal against what a read recorded.
         let key_len = meta.len();
         let key_mtime = meta.modified().ok();
         let matches = content.matches(&p.old_string).count();
         if matches == 0 {
-            return self.execute_fuzzy(ctx, &p, &path, &content, key_len, key_mtime);
+            return self.execute_fuzzy(ctx, &p, &path, &mut target, &content, key_len, key_mtime);
         }
         if matches > 1 && !p.replace_all {
             return Err(ToolError::failed(format!(
@@ -139,13 +146,13 @@ impl Tool for EditTool {
         } else {
             (content.replacen(&p.old_string, &p.new_string, 1), 1)
         };
-        write_edited(&path, new_content.as_bytes())?;
+        write_edited(&path, &mut target, new_content.as_bytes())?;
         // T19: an edit arms write's read-first check, as a read does. Since
         // F27 only an edit that applied counts: a refused edit (not found,
         // ambiguous, block-anchor on an unread file) says nothing about what
         // the model has seen, and recording it let the refused block-anchor
         // edit apply on its resend (bypass probe, 2026-10-01).
-        ctx.record_read(&path);
+        ctx.record_held(&target.real, None);
         Ok(ToolOutput {
             title: p.file_path,
             output: format!("Edited {} ({count} replacement(s))", path.display()),
@@ -220,6 +227,7 @@ impl EditTool {
         ctx: &mut ToolCtx,
         p: &Params,
         path: &std::path::Path,
+        target: &mut Target,
         content: &str,
         key_len: u64,
         key_mtime: Option<std::time::SystemTime>,
@@ -239,12 +247,12 @@ impl EditTool {
                 // F28 (review finding 6): widening oldString on a file with no
                 // trusted read would only be refused next; a read resolves both.
                 if matcher == matchers::Matcher::BlockAnchor
-                    && !ctx.has_trusted_shown(path, key_len, key_mtime)
+                    && !ctx.has_trusted_shown(&target.real, key_len, key_mtime)
                 {
                     // Only NeverShown or Changed can come back here, so any line
                     // does (F30: a current read, even one that withheld every
                     // line, makes has_trusted_shown true).
-                    let state = ctx.shown_state(path, 1, 1, key_len, key_mtime);
+                    let state = ctx.shown_state(&target.real, 1, 1, key_len, key_mtime);
                     return Err(shown_refusal(path, state, ctx.shown_pending(path)));
                 }
                 Err(ToolError::failed(format!(
@@ -257,7 +265,7 @@ impl EditTool {
                 // shown by a read of this version of the file.
                 if matcher == matchers::Matcher::BlockAnchor {
                     let (first, last) = line_range(content, &range);
-                    match ctx.shown_state(path, first, last, key_len, key_mtime) {
+                    match ctx.shown_state(&target.real, first, last, key_len, key_mtime) {
                         ShownState::Trusted => {}
                         state => return Err(shown_refusal(path, state, ctx.shown_pending(path))),
                     }
@@ -294,8 +302,8 @@ impl EditTool {
                 new_content.push_str(&content[..range.start]);
                 new_content.push_str(&replacement);
                 new_content.push_str(&content[range.end..]);
-                write_edited(path, new_content.as_bytes())?;
-                ctx.record_read(path); // T19/F27: see execute
+                write_edited(path, target, new_content.as_bytes())?;
+                ctx.record_held(&target.real, None); // T19/F27: see execute
                 let note = match matcher {
                     matchers::Matcher::LineTrimmed => "whitespace-tolerant match",
                     matchers::Matcher::BlockAnchor => {
@@ -402,15 +410,13 @@ fn check_edited_len(path: &std::path::Path, len: u64) -> Result<(), ToolError> {
 }
 
 /// v050: the edited text written through the shared safe write, never by a
-/// truncating `std::fs::write`. A symlink is resolved first, so the link
-/// stays a link and its target changes.
-fn write_edited(path: &std::path::Path, bytes: &[u8]) -> Result<(), ToolError> {
-    use crate::tools::safe_write::{self, WriteError};
-    let target = std::fs::canonicalize(path).map_err(|e| ToolError::failed(e.to_string()))?;
+/// truncating `std::fs::write`, over the held file its text was read from.
+fn write_edited(path: &std::path::Path, target: &mut Target, bytes: &[u8]) -> Result<(), ToolError> {
     let mut fill = |w: &mut dyn std::io::Write| w.write_all(bytes);
-    safe_write::replace_existing(&target, "edit", &mut fill).map_err(|e| {
+    safe_write::replace_existing(target, "edit", &mut fill).map_err(|e| {
         let shown = path.display();
         ToolError::failed(match e {
+            WriteError::Changed => return changed_text(path, "edit"),
             WriteError::Untouched(r) => format!("{shown}: writing the edited file failed ({r}); the file is unchanged."),
             WriteError::Incomplete { error, temp } => format!(
                 "{shown}: writing the edited file failed ({error}), so {shown} may be incomplete; the edited file is kept at {}.",

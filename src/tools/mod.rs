@@ -668,25 +668,6 @@ impl ToolCtx {
             .is_some_and(|prev| prev == key && key.mtime.is_some())
     }
 
-    /// T65 P1: remember the document temur has just written at `path` as its
-    /// own, from the file's metadata as it now stands. For a document written
-    /// as text (such as .ods), after a success and after a FAILED write over
-    /// temur's own output, which the retry should replace directly; .xlsx,
-    /// .docx and .pdf go through [`ToolCtx::record_open_document`]. A path
-    /// whose metadata cannot be read is forgotten, not remembered wrongly.
-    pub fn record_document_write(&mut self, path: &std::path::Path) {
-        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        match std::fs::metadata(&canon) {
-            Ok(m) => {
-                let stamp = DocumentStamp { len: m.len(), mtime: m.modified().ok() };
-                self.own_document_writes.insert(canon, stamp);
-            }
-            Err(_) => {
-                self.own_document_writes.remove(&canon);
-            }
-        }
-    }
-
     /// T65 P1: whether the file at `path` is exactly what temur's last
     /// document write left there, so replacing it destroys nothing but
     /// temur's own output. False for a file this session never wrote, for
@@ -696,36 +677,13 @@ impl ToolCtx {
     /// changed. Those are all left as they are, and the write goes beside
     /// them ([`ToolCtx::document_write_target`]).
     pub fn is_own_document_write(&self, path: &std::path::Path) -> bool {
-        self.stamp_matches(path, std::fs::metadata(path))
-    }
-
-    /// [`ToolCtx::is_own_document_write`], asked of the file `f` has open
-    /// rather than of whatever `path` leads to by now.
-    pub(crate) fn is_own_open_document(&self, path: &std::path::Path, f: &std::fs::File) -> bool {
-        self.stamp_matches(path, f.metadata())
-    }
-
-    fn stamp_matches(&self, path: &std::path::Path, now: std::io::Result<std::fs::Metadata>) -> bool {
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let Some(stamp) = self.own_document_writes.get(&canon) else {
-            return false;
-        };
-        stamp.mtime.is_some() && now.is_ok_and(|m| m.len() == stamp.len && m.modified().ok() == stamp.mtime)
+        std::fs::metadata(path).is_ok_and(|m| self.is_own(&canon, &m))
     }
 
-    /// Record the document just written through `f` as read and as temur's
-    /// own, under the real path `path` leads to, and only if that is still
-    /// the file `f` has open: a name switched meanwhile leads to somebody
-    /// else's file, which must not be taken for temur's.
-    pub(crate) fn record_open_document(&mut self, path: &std::path::Path, f: &std::fs::File) {
-        let (Ok(canon), Ok(m)) = (std::fs::canonicalize(path), f.metadata()) else {
-            return;
-        };
-        if safe_write::is_open_file(std::fs::metadata(&canon), f) {
-            let stamp = DocumentStamp { len: m.len(), mtime: m.modified().ok() };
-            self.own_document_writes.insert(canon.clone(), stamp);
-            self.read_paths.insert(canon);
-        }
+    fn is_own(&self, real: &std::path::Path, m: &std::fs::Metadata) -> bool {
+        let now = DocumentStamp::of(m);
+        now.mtime.is_some() && self.own_document_writes.get(real) == Some(&now)
     }
 
     /// overwrite-p1 (option a): where a document write to the existing
@@ -772,13 +730,37 @@ impl ToolCtx {
         self.rule_refusal(&verdict).map_or(Ok(()), Err)
     }
 
-    /// The key guard and the permission rules, asked again about the file a
-    /// document write has open, by its real path: a link switched since the
-    /// call was judged may have led somewhere else.
-    pub(crate) fn check_opened_path(&self, real: &std::path::Path) -> Result<(), ToolError> {
-        self.guard.check(real)?;
-        let verdict = self.permissions.judge_resolved(self.call.tool, real);
-        self.rule_refusal(&verdict).map_or(Ok(()), Err)
+    /// text-swap-p1: the existing file `path` leads to, found once and held
+    /// for a `what` (`write` or `edit`), after the key guard and the
+    /// permission rules were asked about that file. The checks before went
+    /// by name, and a link switched since may lead somewhere else.
+    pub(crate) fn hold(&self, path: &std::path::Path, what: &str) -> Result<safe_write::Target, ToolError> {
+        use safe_write::WriteError;
+        let target = safe_write::Target::find(path).map_err(|e| match e {
+            WriteError::Untouched(r) => ToolError::failed(r),
+            _ => changed_text(path, what),
+        })?;
+        let meta = target.metadata().map_err(|e| ToolError::failed(e.to_string()))?;
+        self.guard.check_held(&target.real, &meta)?;
+        let verdict = self.permissions.judge_resolved(self.call.tool, &target.real);
+        self.rule_refusal(&verdict).map_or(Ok(target), Err)
+    }
+
+    /// Whether the held file may be overwritten: [`ToolCtx::was_read`], and
+    /// for a document that it is temur's own last write.
+    pub(crate) fn may_replace_held(&self, target: &safe_write::Target, is_document: bool) -> bool {
+        self.read_paths.contains(&target.real)
+            && (!is_document || target.metadata().is_ok_and(|m| self.is_own(&target.real, &m)))
+    }
+
+    /// Record the file temur has just written at `real`, a path with no link
+    /// in it, as read, and as temur's own document when given `own`, its
+    /// metadata.
+    pub(crate) fn record_held(&mut self, real: &std::path::Path, own: Option<std::fs::Metadata>) {
+        if let Some(m) = own {
+            self.own_document_writes.insert(real.to_path_buf(), DocumentStamp::of(&m));
+        }
+        self.read_paths.insert(real.to_path_buf());
     }
 
     /// F28: record that a read showed lines `first..=last` of `path`, which
@@ -1491,6 +1473,15 @@ fn resolve_path(ctx: &ToolCtx, p: &str) -> Result<PathBuf, ToolError> {
     Ok(path)
 }
 
+/// The refusal when the file a `what` checked is no longer the one its path
+/// leads to.
+fn changed_text(path: &std::path::Path, what: &str) -> ToolError {
+    ToolError::failed(format!(
+        "{} was changed by something else while this {what} ran; nothing was written. Read it, then {what} again.",
+        path.display()
+    ))
+}
+
 /// T63 P2b: what makes two reads of a file identical: the same window
 /// (`offset`, `limit`) over the same bytes, judged by length, modification
 /// time and, since T65 P3, the rendered body itself.
@@ -1522,6 +1513,12 @@ pub struct ReadKey {
 struct DocumentStamp {
     len: u64,
     mtime: Option<std::time::SystemTime>,
+}
+
+impl DocumentStamp {
+    fn of(m: &std::fs::Metadata) -> Self {
+        DocumentStamp { len: m.len(), mtime: m.modified().ok() }
+    }
 }
 
 /// orig-shell-p1: above this an original is compared by length and
@@ -2098,7 +2095,7 @@ mod tests {
         std::fs::write(&p, "one").unwrap();
         let mut ctx = ToolCtx::new(dir.path().to_path_buf());
         assert!(!ctx.is_own_document_write(&p));
-        ctx.record_document_write(&p);
+        ctx.record_held(&p.canonicalize().unwrap(), std::fs::metadata(&p).ok());
         assert!(ctx.is_own_document_write(&p));
         std::fs::write(&p, "one and more").unwrap();
         assert!(!ctx.is_own_document_write(&p));
