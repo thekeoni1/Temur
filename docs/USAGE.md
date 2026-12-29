@@ -2742,7 +2742,10 @@ stricter answer applies. Two kinds of path cannot be followed: one through
 a symlink whose target does not exist, and one with a `..` after a missing
 directory. The rules see such a path only as written, and the file tools
 refuse to create or change a file through it. The check does not detect
-hard links, or a link that another program changes after it.
+hard links, or a link that another program changes after it. For
+a link changed that way there is one exception: a `.xlsx`, `.docx` or
+`.pdf` file that `write` or `spreadsheet` writes is checked again once it
+is open, before anything is written to it.
 
 This rule asks before any file tool uses a path outside the project. It
 is off unless you add it, and temur's own safety copies and installed

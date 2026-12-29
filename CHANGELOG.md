@@ -6,6 +6,12 @@ Newest first. Dates are release dates; "Unreleased" ships next.
 
 - `temur doctor` now fails on an unknown `approve_mutations` value or a
   bad `cost_advisory_step_usd`, as startup already did.
+- `write` and `spreadsheet` now fill the .xlsx, .docx or .pdf file they
+  opened, not whatever its name leads to by then. Another program that
+  swaps the name or its directory at that moment no longer gets a
+  different file replaced, and the key file check and the permission
+  rules are asked again about the opened file. Writing over an existing
+  text file, and `edit`, still go by name; that fix is queued.
 
 ## v0.49.0 - 2026-12-27
 
