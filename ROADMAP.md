@@ -3464,8 +3464,8 @@ added on 2026-12-29, after the link-swap fixes.
 - **Write checks the file it read.** `write` remembers that a path was
   read, not which file. If another program renames or moves a different
   file onto that same path after the read, `write` replaces it. `edit`
-  already refuses in that case. Give `write` the same check for an
-  existing file. Gate-only.
+  already refuses if that happens while it runs. Give `write` the same
+  check for an existing file. Gate-only.
 - **Capped memory files (from Hermes).** Two files under the config
   dir, notes and user profile, with hard character caps in the low
   thousands (Hermes: 2,200 and 1,375), injected as a frozen snapshot at
