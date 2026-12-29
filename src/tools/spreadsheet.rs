@@ -263,27 +263,16 @@ impl Tool for SpreadsheetTool {
         // path-guard-p1: the guard once more, as in write, right before the
         // file is opened.
         ctx.guard.check(&target)?;
-        let saved = super::write::save_document(&target, target_existed, &mut || {
-            office::write_workbook(&target, &sheets, &charts)
+        let saved = super::write::save_document(ctx, &target, target_existed, &mut |open| {
+            office::write_workbook(open, &sheets, &charts)
         });
-        if let Err(e) = saved {
-            // T65 P1: what is on disk is temur's own, so the retry replaces
-            // it directly. (This writer builds in memory and saves last, so
-            // the file is usually untouched.)
-            if own {
-                ctx.record_document_write(&target);
-            }
-            // A new file that failed half-way is already removed, and one
-            // that something else created is not this call's to remove.
-            return Err(match &redirect {
-                Some(_) => ToolError::failed(format!("{e}; {} was NOT changed", path.display())),
-                None => e,
-            });
-        }
-        ctx.record_read(&target);
-        ctx.record_document_write(&target);
-
-        let bytes = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+        // A new file that failed half-way is already removed, and one that
+        // something else created is not this call's to remove. What was
+        // written is recorded as temur's own by save_document.
+        let bytes = saved.map_err(|e| match &redirect {
+            Some(_) => ToolError::failed(format!("{e}; {} was NOT changed", path.display())),
+            None => e,
+        })?;
         let sheet_count = sheets.len();
         let chart_count = charts.len();
         let counts = format!(

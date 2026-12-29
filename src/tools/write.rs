@@ -184,48 +184,44 @@ impl Tool for WriteTool {
         // and the path resolves in full, right before the file is opened.
         ctx.guard.check(&target)?;
         let written = match ext.as_str() {
-            "xlsx" => save_document(&target, target_existed, &mut || super::office::write_csv_as_xlsx(&target, &p.content)),
-            "docx" => save_document(&target, target_existed, &mut || super::office::write_markdown_as_docx(&target, &p.content)),
-            "pdf" => save_document(&target, target_existed, &mut || {
-                super::office::write_markdown_as_pdf(&target, &p.content).map(|n| outside_winansi = n)
+            "xlsx" => save_document(ctx, &target, target_existed, &mut |open| super::office::write_csv_as_xlsx(open, &p.content)),
+            "docx" => save_document(ctx, &target, target_existed, &mut |open| super::office::write_markdown_as_docx(open, &p.content)),
+            "pdf" => save_document(ctx, &target, target_existed, &mut |open| {
+                super::office::write_markdown_as_pdf(open, &p.content).map(|n| outside_winansi = n)
             }),
-            _ => write_text(&target, target_existed, p.content.as_bytes()),
+            _ => write_text(&target, target_existed, p.content.as_bytes()).map(|()| p.content.len() as u64),
         };
-        if let Err(e) = written {
-            // T65 P1: the write went straight over temur's own output, so
-            // whatever is there now is temur's own too, whether the writer
-            // left a partial document (the .docx writer streams into the
-            // file) or never touched it. Re-recording it means the retry
-            // replaces that partial directly.
-            if own {
+        // For a plain write this is the content's length; for a workbook or
+        // a document it is the size of the file written.
+        let written_bytes: u64 = match written {
+            Ok(n) => n,
+            Err(e) => {
+                // T65 P1: a text write that failed over temur's own
+                // document (.ods) leaves something of temur's; the three
+                // document formats are recorded by save_document.
+                if own && !as_document {
+                    ctx.record_document_write(&target);
+                }
+                return Err(match &redirect {
+                    // A new copy that failed half-way is already removed, so
+                    // no broken document is left beside the original; one
+                    // that something else created is not this call's to
+                    // remove.
+                    Some(_) => ToolError::failed(format!("{e}; {} was NOT changed", path.display())),
+                    None => e,
+                });
+            }
+        };
+        if !as_document {
+            // A successful write knows the file's content: overwrites of its
+            // own output (e.g. iterating on a generated file) need no
+            // re-read. Keyed on the path actually written.
+            ctx.record_read(&target);
+            // T65 P1: a document is remembered by the bytes it was left
+            // holding (save_document does this for the three it writes).
+            if is_document {
                 ctx.record_document_write(&target);
             }
-            return Err(match &redirect {
-                // A new copy that failed half-way is already removed, so no
-                // broken document is left beside the original; one that
-                // something else created is not this call's to remove.
-                Some(_) => ToolError::failed(format!("{e}; {} was NOT changed", path.display())),
-                None => e,
-            });
-        }
-        // For a plain write those are the same number. For a workbook or a
-        // document they are not, and reporting the source's length as the
-        // file's size would be a number the model could not reconcile with
-        // anything it later sees on disk.
-        let written_bytes: u64 = if as_document {
-            std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0)
-        } else {
-            p.content.len() as u64
-        };
-        // A successful write knows the file's content: overwrites of its own
-        // output (e.g. iterating on a generated file) need no re-read. Keyed
-        // on the path actually written.
-        ctx.record_read(&target);
-        // T65 P1: a document is remembered more precisely than that, by the
-        // bytes it was left holding, so the next write over the same path
-        // can tell temur's own output from the user's document.
-        if is_document {
-            ctx.record_document_write(&target);
         }
         let replaced = if prior_bytes > 0 {
             format!(", replaced {prior_bytes} bytes of prior content")
@@ -291,29 +287,70 @@ fn write_text(path: &std::path::Path, existed: bool, bytes: &[u8]) -> Result<(),
     safe_write::create_new(path, &mut fill).map_err(|e| new_file_error(path, e))
 }
 
-/// path-guard-p1: runs `save`, which writes a document to `path` by name.
-/// When the caller found nothing at `path`, the file is first created
-/// exclusively, so one that appeared meanwhile is refused with write's
-/// text, not replaced; `save` then fills the file this call created. If
-/// `save` fails, that file is removed and the error is `save`'s own.
-/// The writers keep taking a path: handing them the open file added about
-/// 81 KB to the i686 binary.
+/// path-guard-p1, link-swap: opens `path` once and runs `save` on that open
+/// file, so the writer fills the file that was checked, whatever `path`
+/// leads to by then. Returns the file's size.
+///
+/// A path the caller found free is created exclusively, so a file that
+/// appeared meanwhile is refused with write's text. If `save` fails, the
+/// file this call created is removed and the error is `save`'s own. An
+/// existing file is replaced only if the open file is still temur's own
+/// last write. Either way the key guard is asked about the open file.
 pub(crate) fn save_document(
+    ctx: &mut ToolCtx,
     path: &std::path::Path,
     existed: bool,
-    save: &mut dyn FnMut() -> Result<(), ToolError>,
-) -> Result<(), ToolError> {
-    if existed {
-        return save();
-    }
-    let mut own_error = None;
-    super::safe_write::create_new(path, &mut |_| {
-        save().map_err(|e| {
-            own_error = Some(e);
-            std::io::Error::other("save failed")
-        })
-    })
-    .map_err(|e| own_error.take().unwrap_or_else(|| new_file_error(path, e)))
+    save: &mut dyn FnMut(super::office::Open) -> Result<(), ToolError>,
+) -> Result<u64, ToolError> {
+    use super::safe_write::{self, is_open_file};
+    let shown = path.display();
+    let changed = || {
+        ToolError::failed(format!(
+            "{shown} was changed by something else while this write ran; nothing was written. Read it, then write again."
+        ))
+    };
+    // The guard is asked about the real path of the open file: the one
+    // `path` resolves to, if that is the file that is open.
+    let mut fill = |ctx: &ToolCtx, f: &std::fs::File| {
+        let real = std::fs::canonicalize(path)
+            .ok()
+            .filter(|p| is_open_file(std::fs::metadata(p), f))
+            .ok_or_else(changed)?;
+        ctx.guard.check(&real)?;
+        if existed && !ctx.is_own_open_document(&real, f) {
+            return Err(changed());
+        }
+        Ok(save(&mut || {
+            f.set_len(0)?;
+            f.try_clone()
+        }))
+    };
+    let (file, result) = if existed {
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(|e| ToolError::failed(format!("{shown} could not be opened for writing ({e}); it is unchanged.")))?;
+        let result = fill(ctx, &f)?;
+        (f, result)
+    } else {
+        let mut own_error = None;
+        let f = safe_write::create_new_with(
+            path,
+            &mut |f| {
+                fill(ctx, f).and_then(|r| r).map_err(|e| {
+                    own_error = Some(e);
+                    std::io::Error::other("save failed")
+                })
+            },
+            &std::fs::File::sync_all,
+        )
+        .map_err(|e| own_error.take().unwrap_or_else(|| new_file_error(path, e)))?;
+        (f, Ok(()))
+    };
+    // T65 P1: temur's own output, whole or (an existing file whose writer
+    // failed) partial, so the next write replaces it directly.
+    ctx.record_open_document(path, &file);
+    result.map(|()| file.metadata().map(|m| m.len()).unwrap_or(0))
 }
 
 /// Why a new file was not written, for write and spreadsheet.
@@ -337,77 +374,189 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    /// path-guard-p1: a document the caller believes is new does not replace
-    /// a file that appeared meanwhile, and gives write's text for that. A
-    /// path that is free gets the same document either way, and a writer
-    /// that fails leaves no file and gives its own error.
-    fn new_document_replaces_nothing(ext: &str, write: &dyn Fn(&Path) -> Result<(), ToolError>) {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join(format!("b.{ext}"));
-        std::fs::write(&p, "placeholder").unwrap();
-        assert_eq!(
-            save_document(&p, false, &mut || write(&p)).unwrap_err().to_string(),
-            format!("{} was created by something else while this write ran; read it, then write again.", p.display())
-        );
-        assert_eq!(std::fs::read(&p).unwrap(), b"placeholder");
-        save_document(&p, true, &mut || write(&p)).unwrap();
-        let replaced = office::extract(&p, 0, 10).unwrap().0;
-        assert!(replaced.contains('7'), "{replaced}");
-        std::fs::remove_file(&p).unwrap();
-        save_document(&p, false, &mut || write(&p)).unwrap();
-        assert_eq!(office::extract(&p, 0, 10).unwrap().0, replaced);
-        std::fs::remove_file(&p).unwrap();
-        let failed = save_document(&p, false, &mut || Err(ToolError::failed("its own error")));
-        assert_eq!(failed.unwrap_err().to_string(), "its own error");
-        assert!(!p.exists());
+    type Writer = (&'static str, fn(office::Open) -> Result<(), ToolError>);
+
+    /// The four document writers, each writing a 7.
+    const WRITERS: [Writer; 4] = [
+        ("xlsx", |p| {
+            let sheets = [SheetSpec { name: "S".into(), rows: vec![vec![SheetCell::Number(7.0)]] }];
+            office::write_workbook(p, &sheets, &[])
+        }),
+        ("xlsx", |p| office::write_csv_as_xlsx(p, "a,7\n")),
+        ("docx", |p| office::write_markdown_as_docx(p, "seven 7\n")),
+        ("pdf", |p| office::write_markdown_as_pdf(p, "seven 7\n").map(drop)),
+    ];
+
+    fn text(p: &Path) -> String {
+        office::extract(p, 0, 10).unwrap().0
     }
 
-    /// path-guard-p1: a writer that fails removes only the file its own call
-    /// created: not one that was there before the call, whichever way the
-    /// caller believed it, nor one put under the name meanwhile.
+    /// `cur` links to `a`; `z` holds an older, unread file of the same name.
+    struct Swap {
+        dir: tempfile::TempDir,
+        name: String,
+    }
+    impl Swap {
+        fn new(ext: &str) -> Swap {
+            let dir = tempfile::tempdir().unwrap();
+            for d in ["a", "z"] {
+                std::fs::create_dir(dir.path().join(d)).unwrap();
+            }
+            let s = Swap { dir, name: format!("r.{ext}") };
+            std::os::unix::fs::symlink("a", s.dir.path().join("cur")).unwrap();
+            std::fs::write(s.at("z"), "older").unwrap();
+            s
+        }
+        fn at(&self, d: &str) -> std::path::PathBuf {
+            self.dir.path().join(d).join(&self.name)
+        }
+        fn flip(&self, to: &str) {
+            let tmp = self.dir.path().join("tmp");
+            std::os::unix::fs::symlink(to, &tmp).unwrap();
+            std::fs::rename(&tmp, self.dir.path().join("cur")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_new_document_replaces_nothing() {
+        for (ext, write) in WRITERS {
+            let dir = tempfile::tempdir().unwrap();
+            let mut ctx = ToolCtx::new(dir.path().to_path_buf());
+            let p = dir.path().join(format!("b.{ext}"));
+            std::fs::write(&p, "placeholder").unwrap();
+            assert_eq!(
+                save_document(&mut ctx, &p, false, &mut |to| write(to)).unwrap_err().to_string(),
+                format!("{} was created by something else while this write ran; read it, then write again.", p.display())
+            );
+            assert_eq!(std::fs::read(&p).unwrap(), b"placeholder");
+            std::fs::remove_file(&p).unwrap();
+            let n = save_document(&mut ctx, &p, false, &mut |to| write(to)).unwrap();
+            assert_eq!(n, std::fs::metadata(&p).unwrap().len());
+            let first = text(&p);
+            assert!(first.contains('7'), "{first}");
+            assert!(ctx.is_own_document_write(&p) && ctx.was_read(&p));
+            // temur's own is replaced, whole.
+            save_document(&mut ctx, &p, true, &mut |to| write(to)).unwrap();
+            assert_eq!(text(&p), first);
+            std::fs::remove_file(&p).unwrap();
+            let failed = save_document(&mut ctx, &p, false, &mut |_| Err(ToolError::failed("its own error")));
+            assert_eq!(failed.unwrap_err().to_string(), "its own error");
+            assert!(!p.exists());
+        }
+    }
+
+    /// path-guard-p1: a failed writer removes only the file its call created.
     #[test]
     fn a_failed_document_leaves_every_other_file() {
         let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolCtx::new(dir.path().to_path_buf());
         let p = dir.path().join("b.xlsx");
-        std::fs::write(&p, "placeholder").unwrap();
-        let mut ran = false;
-        let mut fail = || {
-            ran = true;
-            Err(ToolError::failed("its own error"))
-        };
-        assert!(save_document(&p, false, &mut fail).unwrap_err().to_string().contains("created by something else"));
-        assert_eq!(save_document(&p, true, &mut fail).unwrap_err().to_string(), "its own error");
-        assert!(ran);
-        assert_eq!(std::fs::read(&p).unwrap(), b"placeholder");
-        std::fs::remove_file(&p).unwrap();
         let other = dir.path().join("other");
         std::fs::write(&other, "someone else's").unwrap();
-        let mut swapped = || {
+        let mut swapped = |_: office::Open| {
             std::fs::rename(&other, &p).unwrap();
             Err(ToolError::failed("its own error"))
         };
-        assert_eq!(save_document(&p, false, &mut swapped).unwrap_err().to_string(), "its own error");
+        assert_eq!(save_document(&mut ctx, &p, false, &mut swapped).unwrap_err().to_string(), "its own error");
         assert_eq!(std::fs::read(&p).unwrap(), b"someone else's");
     }
 
+    /// The directory link is switched between the create and the writer's
+    /// open: the created file gets the document, the older one is intact and
+    /// is not taken for read or for temur's own.
     #[test]
-    fn a_new_spreadsheet_workbook_replaces_nothing() {
-        let sheets = [SheetSpec { name: "S".into(), rows: vec![vec![SheetCell::Number(7.0)]] }];
-        new_document_replaces_nothing("xlsx", &|p| office::write_workbook(p, &sheets, &[]));
+    fn a_link_switched_before_the_writer_opens_replaces_nothing() {
+        for (ext, write) in WRITERS {
+            let s = Swap::new(ext);
+            let mut ctx = ToolCtx::new(s.dir.path().to_path_buf());
+            save_document(&mut ctx, &s.at("cur"), false, &mut |to| {
+                s.flip("z");
+                write(to)
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(s.at("z")).unwrap(), b"older", "{ext}");
+            assert!(text(&s.at("a")).contains('7'), "{ext}");
+            assert!(!ctx.is_own_document_write(&s.at("z")) && !ctx.was_read(&s.at("z")));
+        }
     }
 
+    /// The new name itself replaced by a link to an older file.
     #[test]
-    fn a_new_xlsx_from_csv_replaces_nothing() {
-        new_document_replaces_nothing("xlsx", &|p| office::write_csv_as_xlsx(p, "a,7\n"));
+    fn a_name_switched_to_a_link_replaces_nothing() {
+        for (ext, write) in WRITERS {
+            let s = Swap::new(ext);
+            let mut ctx = ToolCtx::new(s.dir.path().to_path_buf());
+            save_document(&mut ctx, &s.at("a"), false, &mut |to| {
+                std::fs::remove_file(s.at("a")).unwrap();
+                std::os::unix::fs::symlink(s.at("z"), s.at("a")).unwrap();
+                write(to)
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(s.at("z")).unwrap(), b"older", "{ext}");
+        }
     }
 
+    /// temur's own document, rewritten: switched before the open it is
+    /// refused, switched after it the open file is the one replaced.
     #[test]
-    fn a_new_docx_replaces_nothing() {
-        new_document_replaces_nothing("docx", &|p| office::write_markdown_as_docx(p, "seven 7\n"));
+    fn an_existing_document_switched_replaces_nothing() {
+        for (ext, write) in WRITERS {
+            let s = Swap::new(ext);
+            let mut ctx = ToolCtx::new(s.dir.path().to_path_buf());
+            save_document(&mut ctx, &s.at("cur"), false, &mut |to| write(to)).unwrap();
+            save_document(&mut ctx, &s.at("cur"), true, &mut |to| {
+                s.flip("z");
+                write(to)
+            })
+            .unwrap();
+            assert_eq!(std::fs::read(s.at("z")).unwrap(), b"older", "{ext}");
+            let e = save_document(&mut ctx, &s.at("cur"), true, &mut |_| panic!("not reached")).unwrap_err();
+            assert!(e.to_string().contains("was changed by something else"), "{e}");
+            assert_eq!(std::fs::read(s.at("z")).unwrap(), b"older", "{ext}");
+            assert!(!ctx.is_own_document_write(&s.at("z")));
+        }
     }
 
+    /// The link leads into a key directory by the time of the create: the
+    /// writer never runs, and the empty file is removed.
     #[test]
-    fn a_new_pdf_replaces_nothing() {
-        new_document_replaces_nothing("pdf", &|p| office::write_markdown_as_pdf(p, "seven 7\n").map(drop));
+    fn a_link_into_a_key_directory_is_refused() {
+        for existing in [false, true] {
+            let s = Swap::new("xlsx");
+            let mut ctx = ToolCtx::new(s.dir.path().to_path_buf());
+            ctx.guard = crate::tools::KeyGuard::from_paths([if existing {
+                s.at("z")
+            } else {
+                std::fs::remove_file(s.at("z")).unwrap();
+                s.dir.path().join("z/api.key")
+            }]);
+            s.flip("z");
+            let e = save_document(&mut ctx, &s.at("cur"), existing, &mut |_| panic!("not reached")).unwrap_err();
+            assert!(e.to_string().contains("is blocked"), "{e}");
+            assert_eq!(s.at("z").exists(), existing);
+            if existing {
+                assert_eq!(std::fs::read(s.at("z")).unwrap(), b"older");
+            }
+        }
+    }
+
+    /// A writer that fails before it opens its output leaves temur's own
+    /// earlier document whole; the next write still replaces it directly.
+    #[test]
+    fn a_writer_that_fails_early_leaves_the_existing_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolCtx::new(dir.path().to_path_buf());
+        let p = dir.path().join("b.pdf");
+        let (_, write) = WRITERS[3];
+        save_document(&mut ctx, &p, false, &mut |to| write(to)).unwrap();
+        let was = std::fs::read(&p).unwrap();
+        let e = save_document(&mut ctx, &p, true, &mut |_| Err(ToolError::failed("its own error"))).unwrap_err();
+        assert_eq!(e.to_string(), "its own error");
+        assert_eq!(std::fs::read(&p).unwrap(), was);
+        assert!(ctx.is_own_document_write(&p));
+        // A shorter document leaves nothing of the longer one behind.
+        save_document(&mut ctx, &p, true, &mut |to| office::write_markdown_as_docx(to, &"long ".repeat(9000))).unwrap();
+        save_document(&mut ctx, &p, true, &mut |to| write(to)).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), was);
     }
 }

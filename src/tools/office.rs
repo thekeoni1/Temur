@@ -2853,9 +2853,14 @@ fn parse_csv(content: &str) -> Vec<Vec<String>> {
     rows
 }
 
+/// Opens a document writer's output: the file its caller has open, emptied.
+/// A writer calls it once, when it has something to write, so one that
+/// fails before that leaves an existing file as it was.
+pub(crate) type Open<'a> = &'a mut dyn FnMut() -> std::io::Result<std::fs::File>;
+
 /// Write CSV text as a one-sheet workbook. Used by the write tool when
 /// filePath ends in .xlsx, so no new tool and no new parameter exist.
-pub fn write_csv_as_xlsx(path: &Path, content: &str) -> Result<(), ToolError> {
+pub(crate) fn write_csv_as_xlsx(open: Open, content: &str) -> Result<(), ToolError> {
     let rows = parse_csv(content);
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
@@ -2879,9 +2884,14 @@ pub fn write_csv_as_xlsx(path: &Path, content: &str) -> Result<(), ToolError> {
             .map_err(|e| ToolError::failed(format!("temur could not write this workbook: {e}")))?;
         }
     }
-    wb.save(path)
-        .map_err(|e| ToolError::failed(format!("temur could not write this workbook: {e}")))?;
-    Ok(())
+    save_workbook(&mut wb, open)
+}
+
+fn save_workbook(wb: &mut rust_xlsxwriter::Workbook, open: Open) -> Result<(), ToolError> {
+    open()
+        .map_err(rust_xlsxwriter::XlsxError::IoError)
+        .and_then(|f| wb.save_to_writer(f))
+        .map_err(|e| ToolError::failed(format!("temur could not write this workbook: {e}")))
 }
 
 fn too_big() -> ToolError {
@@ -2971,8 +2981,8 @@ pub fn parse_a1_cell(s: &str) -> Option<(u32, u16)> {
 /// itself. A chart pointed at cells that do not exist renders as an empty
 /// frame, which looks like a temur bug to the user and tells the model
 /// nothing; saying so is the whole point.
-pub fn write_workbook(
-    path: &Path,
+pub(crate) fn write_workbook(
+    open: Open,
     sheets: &[SheetSpec],
     charts: &[ChartSpec],
 ) -> Result<(), ToolError> {
@@ -3073,9 +3083,7 @@ pub fn write_workbook(
             .map_err(|e| ToolError::failed(format!("chart: {e}")))?;
     }
 
-    wb.save(path)
-        .map_err(|e| ToolError::failed(format!("temur could not write this workbook: {e}")))?;
-    Ok(())
+    save_workbook(&mut wb, open)
 }
 
 /// Render a 0-indexed range back as A1, so an error names the range the
@@ -3500,7 +3508,7 @@ fn docx_document_xml(blocks: &[Block]) -> (String, Vec<(u32, u32, Option<(u32, u
 
 /// Write Markdown as a Word document. Used by the write tool when
 /// filePath ends in .docx, so no new tool and no new parameter exist.
-pub fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolError> {
+pub(crate) fn write_markdown_as_docx(open: Open, content: &str) -> Result<(), ToolError> {
     use std::io::Write;
     // T65 P2: math reads the way the screen reads it. A .docx carries
     // Unicode, so the pass substitutes everything the transcript does, plus
@@ -3515,7 +3523,7 @@ pub fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolErro
         Some(_) => (DOCX_CONTENT_TYPES_LISTS, DOCX_DOCUMENT_RELS_LISTS),
         None => (DOCX_CONTENT_TYPES, DOCX_DOCUMENT_RELS),
     };
-    let file = std::fs::File::create(path).map_err(|e| ToolError::failed(e.to_string()))?;
+    let file = open().map_err(|e| ToolError::failed(e.to_string()))?;
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -3816,7 +3824,7 @@ const MARGIN: i64 = 72;
 /// Write Markdown as a PDF: base-14 fonts only, US Letter, one inch
 /// margins, one content stream per page, WinAnsiEncoding. Returns how
 /// many characters had no WinAnsi slot and were written as `?`.
-pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolError> {
+pub(crate) fn write_markdown_as_pdf(open: Open, content: &str) -> Result<u64, ToolError> {
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Document, Object, Stream, StringFormat};
 
@@ -3907,7 +3915,13 @@ pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolErro
     );
     let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
     doc.trailer.set("Root", catalog_id);
-    doc.save(path)
+    // As lopdf's own save does it, with the file already open.
+    open()
+        .map(std::io::BufWriter::new)
+        .and_then(|mut out| {
+            doc.save_to(&mut out)?;
+            std::io::Write::flush(&mut out)
+        })
         .map_err(|e| ToolError::failed(format!("temur could not write this PDF: {e}")))?;
     Ok(replaced)
 }
@@ -3915,6 +3929,14 @@ pub fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The document writers over a path, as the tests here use them.
+    fn write_markdown_as_docx(path: &Path, content: &str) -> Result<(), ToolError> {
+        super::write_markdown_as_docx(&mut || std::fs::File::create(path), content)
+    }
+    fn write_markdown_as_pdf(path: &Path, content: &str) -> Result<u64, ToolError> {
+        super::write_markdown_as_pdf(&mut || std::fs::File::create(path), content)
+    }
 
     /// v048: the edit view renders read's text byte for byte, for every
     /// .xlsx under tests/fixtures/office (listed, so a new fixture is

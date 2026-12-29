@@ -696,13 +696,36 @@ impl ToolCtx {
     /// changed. Those are all left as they are, and the write goes beside
     /// them ([`ToolCtx::document_write_target`]).
     pub fn is_own_document_write(&self, path: &std::path::Path) -> bool {
+        self.stamp_matches(path, std::fs::metadata(path))
+    }
+
+    /// [`ToolCtx::is_own_document_write`], asked of the file `f` has open
+    /// rather than of whatever `path` leads to by now.
+    pub(crate) fn is_own_open_document(&self, path: &std::path::Path, f: &std::fs::File) -> bool {
+        self.stamp_matches(path, f.metadata())
+    }
+
+    fn stamp_matches(&self, path: &std::path::Path, now: std::io::Result<std::fs::Metadata>) -> bool {
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let Some(stamp) = self.own_document_writes.get(&canon) else {
             return false;
         };
-        stamp.mtime.is_some()
-            && std::fs::metadata(&canon)
-                .is_ok_and(|m| m.len() == stamp.len && m.modified().ok() == stamp.mtime)
+        stamp.mtime.is_some() && now.is_ok_and(|m| m.len() == stamp.len && m.modified().ok() == stamp.mtime)
+    }
+
+    /// Record the document just written through `f` as read and as temur's
+    /// own, under the real path `path` leads to, and only if that is still
+    /// the file `f` has open: a name switched meanwhile leads to somebody
+    /// else's file, which must not be taken for temur's.
+    pub(crate) fn record_open_document(&mut self, path: &std::path::Path, f: &std::fs::File) {
+        let (Ok(canon), Ok(m)) = (std::fs::canonicalize(path), f.metadata()) else {
+            return;
+        };
+        if safe_write::is_open_file(std::fs::metadata(&canon), f) {
+            let stamp = DocumentStamp { len: m.len(), mtime: m.modified().ok() };
+            self.own_document_writes.insert(canon.clone(), stamp);
+            self.read_paths.insert(canon);
+        }
     }
 
     /// overwrite-p1 (option a): where a document write to the existing

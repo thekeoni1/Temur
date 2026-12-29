@@ -184,14 +184,20 @@ fn place(
 /// fsync. On a failure the file this call created is removed, so no
 /// partial file is left.
 pub(crate) fn create_new(path: &Path, fill: Fill) -> Result<(), NewFileError> {
-    create_new_with(path, fill, &File::sync_all)
+    create_new_with(path, &mut |f| fill(f), &File::sync_all).map(drop)
+}
+
+/// Whether `m` describes the open file `f`: same device and inode.
+pub(crate) fn is_open_file(m: io::Result<Metadata>, f: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((m, f.metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 pub(crate) fn create_new_with(
     path: &Path,
-    fill: Fill,
+    fill: &mut dyn FnMut(&mut File) -> io::Result<()>,
     sync: &dyn Fn(&File) -> io::Result<()>,
-) -> Result<(), NewFileError> {
+) -> Result<File, NewFileError> {
     let mut f = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(NewFileError::Exists),
@@ -199,15 +205,11 @@ pub(crate) fn create_new_with(
     };
     let result = fill(&mut f).and_then(|()| sync(&f));
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(f),
         Err(e) => {
             // Only the file this call created: something may have put
             // another one under the name since (path-guard-p1).
-            use std::os::unix::fs::MetadataExt;
-            let id = |m: Metadata| (m.dev(), m.ino());
-            let ours = f.metadata().ok().map(id);
-            let there = std::fs::symlink_metadata(path).ok().map(id);
-            let removed = ours.is_some() && ours == there && std::fs::remove_file(path).is_ok();
+            let removed = is_open_file(std::fs::symlink_metadata(path), &f) && std::fs::remove_file(path).is_ok();
             drop(f);
             Err(NewFileError::Failed { error: e.to_string(), removed })
         }
@@ -628,16 +630,16 @@ mod tests {
     fn a_new_file_is_removed_when_its_write_fails() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("n.txt");
-        let mut bad = |w: &mut dyn Write| -> io::Result<()> {
+        let bad = |w: &mut dyn Write| -> io::Result<()> {
             w.write_all(b"part")?;
             Err(fail("No space left on device (os error 28)"))
         };
-        match create_new_with(&p, &mut bad, &File::sync_all) {
+        match create_new_with(&p, &mut |f| bad(f), &File::sync_all) {
             Err(NewFileError::Failed { error, removed: true }) => assert_eq!(error, "No space left on device (os error 28)"),
             other => panic!("{other:?}"),
         }
         assert!(!p.exists());
-        match create_new_with(&p, &mut new_fill(), &|_| Err(fail("fsync failed"))) {
+        match create_new_with(&p, &mut |f| new_fill()(f), &|_| Err(fail("fsync failed"))) {
             Err(NewFileError::Failed { error, removed: true }) => assert_eq!(error, "fsync failed"),
             other => panic!("{other:?}"),
         }
