@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.49.1 - 2026-12-29
 
 - `temur doctor` now fails on an unknown `approve_mutations` value or a
   bad `cost_advisory_step_usd`, as startup already did.
