@@ -3903,3 +3903,135 @@ fn a_run_with_nobody_to_ask_refuses_an_env_read_flag_or_not() {
         }
     }
 }
+
+// ------------------------------------------- memory-p1: memory in a session
+
+/// A server that gives the chat requests `answers`, one each in order, then
+/// the `text_simple` SSE, and records the body of each.
+fn chat_server(answers: Vec<String>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+    use std::io::{BufRead, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}/v1", listener.local_addr().unwrap().port());
+    let simple = std::fs::read_to_string(fixture("openai/text_simple.sse")).unwrap();
+    let chats = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = std::sync::Arc::clone(&chats);
+    std::thread::spawn(move || {
+        let mut answers = answers.into_iter();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut len) = (String::new(), 0);
+            while r.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            if r.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let (status, answer) = if body["stream"] == true {
+                seen.lock().unwrap().push(body);
+                ("200 OK", answers.next().unwrap_or_else(|| simple.clone()))
+            } else {
+                ("404 Not Found", String::new())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (base, chats)
+}
+
+/// An answer that calls the memory tool to add `text` to the notes.
+fn memory_add(text: &str) -> String {
+    let args = serde_json::json!({"action": "add", "target": "notes", "text": text}).to_string();
+    let call = serde_json::json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [
+        {"index": 0, "id": "c1", "type": "function", "function": {"name": "memory", "arguments": args}}]}}]});
+    format!("data: {call}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n")
+}
+
+fn system_of(chat: &serde_json::Value) -> &str {
+    assert_eq!(chat["messages"][0]["role"], "system");
+    chat["messages"][0]["content"].as_str().unwrap()
+}
+
+/// The snapshot: a save does not change the system prompt of the session it
+/// is made in, /clear and a new start read the files again, and so does a
+/// resumed session, from a file edited by hand.
+#[test]
+fn memory_is_read_at_the_start_of_a_session_and_not_during_it() {
+    let (base, chats) = chat_server(vec![memory_add("the invoice prefix is KLDR")]);
+    let sb = sandbox();
+    sb.write_config(&keyless_local_config(&base));
+    let start = |args: &[&str], stdin: &str| {
+        let mut c = sb.cmd();
+        c.args(["--plain", "--allow-mutations"]).args(args);
+        let (code, out, err) = run(c, stdin);
+        assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+        std::mem::take(&mut *chats.lock().unwrap())
+    };
+    let seen = start(&[], "one\ntwo\n/clear\nthree\n");
+    // one, its tool result, two, three: the save drew no nudge to verify it.
+    assert_eq!(seen.len(), 4);
+    let first = system_of(&seen[0]).to_string();
+    assert!(!first.contains("<memory>"), "{first}");
+    assert_eq!((system_of(&seen[1]), system_of(&seen[2])), (&first[..], &first[..]), "frozen");
+    let fresh = system_of(&seen[3]);
+    assert!(fresh.starts_with(&first), "the block is at the end");
+    assert!(fresh.ends_with("\nnotes:\n- the invoice prefix is KLDR\n</memory>"), "{fresh}");
+
+    let notes = sb.config_home.join("temur/memory/notes.md");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "- the invoice prefix is KLDR\n");
+    std::fs::write(&notes, "- edited by hand\n").unwrap();
+    let resumed = start(&["--continue"], "four\n");
+    assert_eq!(resumed.len(), 1);
+    assert!(resumed[0]["messages"].as_array().unwrap().len() > 2, "resumed");
+    assert!(system_of(&resumed[0]).ends_with("\nnotes:\n- edited by hand\n</memory>"), "{}", system_of(&resumed[0]));
+}
+
+/// /new and /resume read the files again too.
+#[test]
+fn memory_is_read_again_by_new_and_resume() {
+    let simple = std::fs::read_to_string(fixture("openai/text_simple.sse")).unwrap();
+    let (base, chats) = chat_server(vec![simple.clone(), memory_add("fact a"), simple.clone(), memory_add("fact b")]);
+    let sb = sandbox();
+    sb.write_config(&keyless_local_config(&base));
+    let mut c = sb.cmd();
+    c.args(["--plain", "--allow-mutations"]);
+    let (code, out, err) = run(c, "/new first\none\n/new second\ntwo\n/new third\nthree\n/resume first\nfour\n");
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let seen = chats.lock().unwrap();
+    // one; two and its tool result; three and its tool result; four.
+    let facts = |i: usize| ["fact a", "fact b"].map(|f| system_of(&seen[i]).contains(f));
+    assert_eq!(seen.len(), 6, "{out}");
+    assert_eq!([1, 2].map(facts), [[false, false]; 2]);
+    assert_eq!([3, 4].map(facts), [[true, false]; 2], "/new");
+    assert_eq!(facts(5), [true, true], "/resume");
+    assert_eq!(seen[5]["messages"].as_array().unwrap().len(), 4, "the resumed history and the new prompt");
+}
+
+/// `"memory": false`: no tool, and the files are not read.
+#[test]
+fn memory_false_turns_the_tool_and_the_files_off() {
+    let (base, chats) = chat_server(vec![]);
+    let sb = sandbox();
+    std::fs::create_dir_all(sb.config_home.join("temur/memory")).unwrap();
+    std::fs::write(sb.config_home.join("temur/memory/user.md"), "- likes tea\n").unwrap();
+    let on = keyless_local_config(&base);
+    for (config, want) in [(on.clone(), true), (on.replacen('{', "{\"memory\":false,", 1), false)] {
+        sb.write_config(&config);
+        let (code, out, err) = sb.plain_turn(&[], "hi");
+        assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+        assert_eq!(out.contains("[!] memory: user 11/1,375, notes 0/2,200 characters"), want, "{out}");
+        let chat = std::mem::take(&mut *chats.lock().unwrap()).remove(0);
+        assert_eq!(system_of(&chat).contains("- likes tea"), want);
+        let tools = chat["tools"].as_array().unwrap();
+        assert_eq!(tools.iter().any(|t| t["function"]["name"] == "memory"), want);
+    }
+}

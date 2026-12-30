@@ -60,3 +60,16 @@ impl Tool for MemoryTool {
         Ok(ToolOutput { title: done.what, output: done.result })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_action_or_target_is_named_and_the_schema_parses() {
+        let err = |v: Value| change(&v).err().unwrap().to_string();
+        assert!(err(serde_json::json!({"action": "save", "target": "notes"})).contains("action must be add, replace or remove"));
+        assert!(err(serde_json::json!({"action": "add", "target": "x", "text": "a"})).contains("target must be user or notes"));
+        assert_eq!(MemoryTool(PathBuf::new()).input_schema()["required"], serde_json::json!(["action", "target"]));
+    }
+}

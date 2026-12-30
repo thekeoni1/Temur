@@ -2182,6 +2182,25 @@ fn approval_prompt_for_an_ask_rule_offers_no_session_answer() {
     assert!(body.contains("[y/N]") && body.contains("asked by a built-in"), "{body}");
 }
 
+/// The memory question is shown whole, or says that it is not.
+#[test]
+fn memory_approval_shows_the_whole_entry_or_says_it_is_cut() {
+    let mut a = app();
+    a.busy = true;
+    a.approval = Some(temur::ui::tui::app::ApprovalPrompt {
+        tool: "memory".to_string(),
+        summary: format!("memory: replace in notes: \"{}\" with: the new one", "word ".repeat(200)),
+        no_key_sandbox: false,
+        danger: None,
+        rule: None,
+    });
+    let body = render(&mut a, 80, 24).join("\n");
+    assert_eq!(body.matches("word").count(), 200, "{body}");
+    assert!(body.contains("the new one") && !body.contains("[cut:"), "{body}");
+    let body = render(&mut a, 80, 14).join("\n");
+    assert!(body.contains("[y/a/N]") && body.contains("[cut: enlarge the window or answer n]"), "{body}");
+}
+
 /// Build a guarded session over the approval fixture plus a second text
 /// response, a gated step script, and the TUI approver; run one turn.
 /// Returns (tempdir, final frame rows).

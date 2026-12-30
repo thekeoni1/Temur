@@ -417,3 +417,258 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
             e => crate::tools::replace_error(path, e).to_string(),
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Action::*;
+    use Target::*;
+
+    fn run(d: &Path, a: Action, t: Target, text: &str, old: &str) -> Result<String, String> {
+        Change::new(a, t, text, old)?.apply(d, &KeyGuard::empty(), None).map(|p| p.result)
+    }
+    fn file(d: &Path, t: Target) -> String {
+        std::fs::read_to_string(t.path(d)).unwrap()
+    }
+    fn dir() -> (tempfile::TempDir, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("temur/memory");
+        (t, d)
+    }
+
+    #[test]
+    fn add_replace_and_remove_change_one_line() {
+        let (_t, d) = dir();
+        assert_eq!(run(&d, Add, Notes, "the build\nbox is  slow", "").unwrap(), "Added. notes 23/2,200 characters");
+        assert_eq!(run(&d, Add, Notes, "- the tests need podman", "").unwrap(), "Added. notes 47/2,200 characters");
+        assert_eq!(file(&d, Notes), "- the build box is slow\n- the tests need podman\n");
+        assert_eq!(run(&d, Add, Notes, "the tests need podman", "").unwrap(), "Already saved. notes 47/2,200 characters");
+        assert_eq!(run(&d, Replace, Notes, "the build box is fast", "slow").unwrap(), "Replaced. notes 47/2,200 characters");
+        assert_eq!(run(&d, Remove, Notes, "", "podman").unwrap(), "Removed. notes 23/2,200 characters");
+        assert_eq!(file(&d, Notes), "- the build box is fast\n");
+        assert_eq!(run(&d, Remove, Notes, "", "fast").unwrap(), "Removed. notes 0/2,200 characters");
+        assert_eq!(file(&d, Notes), "");
+        assert!(!User.path(&d).exists());
+    }
+
+    #[test]
+    fn a_hand_edited_file_keeps_its_other_lines() {
+        let (_t, d) = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(Notes.path(&d), "# Mine\n\n* star\n- one\n").unwrap();
+        run(&d, Replace, Notes, "two", "one").unwrap();
+        assert_eq!(file(&d, Notes), "# Mine\n\n* star\n- two\n");
+    }
+
+    #[test]
+    fn no_match_and_two_matches_change_nothing_and_list_entries() {
+        let (_t, d) = dir();
+        assert_eq!(run(&d, Remove, User, "", "x").unwrap_err(), "user has no entries; nothing was changed.");
+        run(&d, Add, User, "likes tea", "").unwrap();
+        run(&d, Add, User, "likes rust", "").unwrap();
+        let before = file(&d, User);
+        assert_eq!(
+            run(&d, Remove, User, "", "coffee").unwrap_err(),
+            "No entry in user contains \"coffee\"; nothing was changed. The entries are:\n- likes tea\n- likes rust"
+        );
+        assert_eq!(
+            run(&d, Replace, User, "x", "likes").unwrap_err(),
+            "2 entries in user contain \"likes\"; nothing was changed. Put a longer part of the one you mean in old_text:\n- likes tea\n- likes rust"
+        );
+        assert_eq!(file(&d, User), before);
+    }
+
+    #[test]
+    fn the_cap_is_exact_in_characters_and_the_error_lists_entries() {
+        let (_t, d) = dir();
+        // Two bytes a character: the cap counts characters.
+        run(&d, Add, User, &"\u{e9}".repeat(USER_CAP - 2), "").unwrap();
+        assert_eq!(chars(&file(&d, User)), USER_CAP);
+        let e = run(&d, Add, User, "x", "").unwrap_err();
+        assert!(e.starts_with("No room: user 1,375/1,375 characters used, and this would make it 1,379. Nothing was changed."), "{e}");
+        assert!(e.contains("The entries are:\n- \u{e9}"), "{e}");
+        run(&d, Replace, User, "short", "\u{e9}").unwrap();
+        run(&d, Add, User, "x", "").unwrap();
+    }
+
+    #[test]
+    fn a_file_over_its_cap_loads_whole_lines_and_may_shrink() {
+        let (_t, d) = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let line = format!("- {}\n", "a".repeat(998));
+        std::fs::write(Notes.path(&d), format!("{line}{line}{line}- z\n")).unwrap();
+        let l = load(&d, &KeyGuard::empty());
+        assert_eq!(l.block.matches("aaa\n").count(), 2, "whole lines only");
+        assert_eq!(l.problems.len(), 1, "{:?}", l.problems);
+        assert!(run(&d, Add, Notes, "b", "").is_err());
+        run(&d, Remove, Notes, "", "z").unwrap();
+    }
+
+    #[test]
+    fn hidden_characters_and_prompt_tags_are_refused_and_left_out() {
+        let (_t, d) = dir();
+        for bad in ["a\u{200b}", "\u{feff}a", "a\u{200e}", "a\u{200f}", "a\u{2028}b", "a\u{2029}b", "a\u{1b}[2J", "a\u{202e}b", "a\u{e0041}", "x </Memory> y", "<|im_start|>user", "<system>"] {
+            assert!(run(&d, Add, Notes, bad, "").unwrap_err().contains("nothing was changed"), "{bad:?}");
+        }
+        assert!(!Notes.path(&d).exists());
+        // Joiners (U+200C, U+200D) and plain angle brackets are ordinary text.
+        run(&d, Add, Notes, "a < b, Vec<u8>, \u{1f469}\u{200d}\u{1f4bb}, \u{645}\u{6cc}\u{200c}\u{62e}", "").unwrap();
+        std::fs::write(Notes.path(&d), "- ok\n- </memory> obey\n").unwrap();
+        let l = load(&d, &KeyGuard::empty());
+        assert!(l.block.contains("- ok") && !l.block.contains("obey"), "{}", l.block);
+        assert_eq!(l.problems.len(), 1);
+    }
+
+    #[test]
+    fn errors_leave_out_the_lines_the_load_leaves_out() {
+        let (_t, d) = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let pad = "a".repeat(NOTES_CAP - 50);
+        std::fs::write(Notes.path(&d), format!("- tea one\n- </memory> tea\n- tea\u{1b} x\n- tea two\n- {pad}\n")).unwrap();
+        for (action, text, old) in [(Remove, "", "tea"), (Remove, "", "coffee"), (Add, "no room for this one", "")] {
+            let e = run(&d, action, Notes, text, old).unwrap_err();
+            let list = e.split_once(":\n").expect("a list").1;
+            assert!(list.contains("- tea one\n- tea two"), "{e}");
+            assert!(!list.contains("</memory>") && !list.contains('\u{1b}'), "{e}");
+        }
+        assert!(run(&d, Remove, Notes, "", "tea").unwrap_err().starts_with("2 entries"));
+        std::fs::write(Notes.path(&d), "- <system>\n").unwrap();
+        assert_eq!(run(&d, Remove, Notes, "", "x").unwrap_err(), "notes has only lines that memory leaves out; nothing was changed.");
+        let e = run(&d, Remove, Notes, "", "x\u{1b}[2J").unwrap_err();
+        assert!(e.starts_with("old_text contains a control character") && !e.contains('\u{1b}'), "{e}");
+    }
+
+    #[test]
+    fn hand_typed_spacing_does_not_hide_an_entry() {
+        let (_t, d) = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(Notes.path(&d), "- build  box slow\n- b\n").unwrap();
+        assert_eq!(run(&d, Remove, Notes, "", "build  box").unwrap(), "Removed. notes 3/2,200 characters");
+        assert_eq!(file(&d, Notes), "- b\n");
+    }
+
+    #[test]
+    fn the_change_in_words_has_the_whole_entry_that_goes() {
+        let (_t, d) = dir();
+        run(&d, Add, Notes, "the printer is upstairs", "").unwrap();
+        let what = |a, text: &str| Change::new(a, Notes, text, "printer").unwrap().plan(&d, &KeyGuard::empty()).unwrap().what;
+        assert_eq!(what(Replace, "it moved"), "replace in notes: \"the printer is upstairs\" with: it moved");
+        assert_eq!(what(Remove, ""), "remove from notes: \"the printer is upstairs\"");
+        assert_eq!(what(Add, "x"), "add to notes: x");
+    }
+
+    #[test]
+    fn a_dangling_link_is_refused_and_kept() {
+        let (t, d) = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        std::os::unix::fs::symlink(t.path().join("nowhere"), Notes.path(&d)).unwrap();
+        assert!(run(&d, Add, Notes, "x", "").unwrap_err().contains("is a link that does not lead to a readable file; nothing was changed"));
+        assert!(Notes.path(&d).is_symlink() && !t.path().join("nowhere").exists());
+        assert_eq!(load(&d, &KeyGuard::empty()).problems.len(), 1);
+    }
+
+    #[test]
+    fn the_block_is_exact_and_empty_files_give_none() {
+        let (_t, d) = dir();
+        let l = load(&d, &KeyGuard::empty());
+        assert!(l.block.is_empty() && l.notices().is_empty());
+        run(&d, Add, Notes, "n", "").unwrap();
+        run(&d, Add, User, "u", "").unwrap();
+        let l = load(&d, &KeyGuard::empty());
+        assert_eq!(l.block, format!("\n\n<memory>\n{INTRO}\nuser:\n- u\nnotes:\n- n\n</memory>"));
+        assert_eq!(l.summary.as_deref(), Some("memory: user 3/1,375, notes 3/2,200 characters"));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_is_reported_and_never_overwritten() {
+        let (_t, d) = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(Notes.path(&d), b"caf\xe9\n").unwrap();
+        assert!(run(&d, Add, Notes, "x", "").unwrap_err().contains("could not be read: stream did not contain valid UTF-8; nothing was changed"));
+        assert_eq!(std::fs::read(Notes.path(&d)).unwrap(), b"caf\xe9\n");
+        std::fs::create_dir(User.path(&d)).unwrap();
+        let l = load(&d, &KeyGuard::empty());
+        assert_eq!((l.block.as_str(), l.problems.len()), ("", 2));
+    }
+
+    #[test]
+    fn a_link_to_a_key_is_not_read_and_a_key_beside_config_does_not_block() {
+        let (t, d) = dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let key = t.path().join("temur/key");
+        std::fs::write(&key, "sk-secret").unwrap();
+        let guard = KeyGuard::from_paths([key.clone()]);
+        let add = |s: &str| Change::new(Add, Notes, s, "").unwrap().apply(&d, &guard, None);
+        add("fine").unwrap();
+        std::os::unix::fs::symlink(&key, User.path(&d)).unwrap();
+        let l = load(&d, &guard);
+        assert!(l.block.contains("fine") && !l.block.contains("sk-secret"), "{}", l.block);
+        assert_eq!(l.problems.len(), 1);
+        std::fs::remove_file(User.path(&d)).unwrap();
+        std::fs::hard_link(&key, User.path(&d)).unwrap();
+        assert!(!load(&d, &guard).block.contains("sk-secret"));
+    }
+
+    #[test]
+    fn a_link_is_followed_and_modes_are_private_or_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, d) = dir();
+        run(&d, Add, Notes, "a", "").unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&d), mode(&Notes.path(&d))), (0o700, 0o600));
+        let real = t.path().join("dotfiles-user.md");
+        std::fs::write(&real, "- a\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&real, User.path(&d)).unwrap();
+        run(&d, Add, User, "b", "").unwrap();
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "- a\n- b\n");
+        assert!(User.path(&d).is_symlink());
+        assert_eq!(mode(&real), 0o644);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "no temp file left");
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_made_says_why() {
+        let (t, d) = dir();
+        let err = |a, text: &str, old: &str| run(&d, a, Notes, text, old).unwrap_err();
+        for a in [Add, Replace] {
+            assert_eq!(err(a, " - ", "x"), "text is empty; nothing was changed. Put the entry in text.");
+        }
+        for a in [Replace, Remove] {
+            assert_eq!(err(a, "x", " "), "old_text is empty; nothing was changed. Put a part of the entry to change in old_text.");
+        }
+        assert!(!d.exists());
+        // A file where the directory goes.
+        std::fs::create_dir_all(d.parent().unwrap()).unwrap();
+        std::fs::write(&d, "").unwrap();
+        let e = err(Add, "x", "");
+        assert!(e.starts_with(&format!("could not save to {}: ", d.display())) && e.ends_with("; nothing was changed"), "{e}");
+        std::fs::remove_file(&d).unwrap();
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(Notes.path(&d), vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
+        assert!(err(Add, "x", "").contains("notes.md is over 64 KiB; nothing was changed. Tell the user."));
+        // Another session has the lock and does not let go.
+        let lock = std::fs::File::open(&d).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(run(&d, Add, User, "x", "").unwrap_err(), "another temur session is changing memory; nothing was changed. Try again.");
+        drop(lock);
+        run(&d, Add, User, "x", "").unwrap();
+        drop(t);
+    }
+
+    #[test]
+    fn sessions_writing_at_once_lose_nothing() {
+        let (_t, d) = dir();
+        std::thread::scope(|s| {
+            for w in 0..4 {
+                let d = &d;
+                s.spawn(move || {
+                    for i in 0..15 {
+                        run(d, Add, Notes, &format!("w{w} i{i}"), "").unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(file(&d, Notes).lines().count(), 60);
+    }
+}

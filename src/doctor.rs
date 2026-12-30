@@ -2852,7 +2852,7 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&with_tools[json_start..]).expect("parseable body");
         let tools = v["tools"].as_array().expect("a tools array");
-        let expected = crate::tools::Registry::standard_with_skills(vec![]).definitions();
+        let expected = crate::tools::Registry::standard_with_skills(vec![]).with_memory("m".into()).definitions();
         assert_eq!(tools.len(), expected.len(), "the whole registry, not a probe tool");
         assert!(
             tools.iter().any(|t| t["function"]["name"] == "bash"),
@@ -2937,7 +2937,7 @@ mod tests {
         let skills = one_skill_dir();
         let (_healthy, out) =
             doctor_over(&with_skills_dir(&keyless_config(&base, "m"), skills.path()), false);
-        let expected = crate::tools::Registry::standard_with_skills(vec![]).definitions();
+        let expected = crate::tools::Registry::standard_with_skills(vec![]).with_memory("m".into()).definitions();
         assert!(
             out.contains(&format!(
                 "NOTE: tools-drop probe: sending {} tool definitions (~",
@@ -3011,6 +3011,7 @@ mod tests {
         assert_eq!(v["max_tokens"], 1, "one generated token, like its siblings");
         // fold-head-p1: a 10000 window is compact, so the compact set rides.
         let expected = crate::tools::Registry::standard_with_skills(vec![])
+            .with_memory("m".into())
             .with_profile(crate::tools::PromptProfile::Compact)
             .definitions();
         assert_eq!(
@@ -3089,7 +3090,7 @@ mod tests {
             v["messages"][1]["content"],
             "Read a.txt and b.txt in this directory, then tell me what each file says."
         );
-        let expected = crate::tools::Registry::standard_with_skills(vec![]).definitions();
+        let expected = crate::tools::Registry::standard_with_skills(vec![]).with_memory("m".into()).definitions();
         assert_eq!(v["tools"].as_array().unwrap().len(), expected.len());
     }
 
@@ -3533,6 +3534,35 @@ mod tests {
         let (healthy, out) = doctor_over(&windowed_keyless(&base, 10000, None), true);
         assert!(healthy, "{out}");
         assert!(!out.contains("measuring the prompt floor"), "{out}");
+    }
+
+    #[test]
+    fn memory_left_out_is_a_warn_and_never_called_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("config.json");
+        std::fs::write(&cfg_path, keyless_config("http://127.0.0.1:1/v1", "m")).unwrap();
+        let report = || {
+            let mut out = Vec::new();
+            run(&cfg_path, true, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(report().contains("PASS: memory: empty ("));
+        let dir = tmp.path().join("memory");
+        std::fs::create_dir(&dir).unwrap();
+        for bad in [&b"caf\xe9\n"[..], b"- <system>\n"] {
+            std::fs::write(dir.join("notes.md"), bad).unwrap();
+            let out = report();
+            assert!(out.contains("WARN: memory: ") && !out.contains("PASS: memory"), "{out}");
+        }
+        // One file, or all of its lines, left out and the other loaded: still
+        // only the WARN. Some lines left out: both.
+        std::fs::write(dir.join("user.md"), "- u\n").unwrap();
+        let long = format!("- {}\n", "a".repeat(3000)).into_bytes();
+        for (bad, pass) in [(&b"caf\xe9\n"[..], false), (b"- <system>\n", false), (&long, false), (b"- ok\n- <system>\n", true)] {
+            std::fs::write(dir.join("notes.md"), bad).unwrap();
+            let out = report();
+            assert!(out.contains("WARN: memory: ") && out.contains("PASS: memory: user 3/1,375") == pass, "{out}");
+        }
     }
 
     /// The tie between the two constants, which v0.30.0 shipped broken.

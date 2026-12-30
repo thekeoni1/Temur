@@ -443,3 +443,88 @@ fn the_refusal_is_a_normal_tool_error_so_the_turn_continues() {
         "loud, but an is_error tool_result and not a crash: {err:?}"
     );
 }
+
+// ------------------------------------------------ memory-p1: the memory tool
+
+/// A registry with the memory tool on a new directory holding `notes`.
+fn memory(notes: &str) -> (tempfile::TempDir, std::path::PathBuf, Registry, ToolCtx) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("memory");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("notes.md"), notes).unwrap();
+    let ctx = ToolCtx::new(tmp.path().to_path_buf());
+    (tmp, dir.join("notes.md"), Registry::standard().with_memory(dir), ctx)
+}
+
+#[test]
+fn memory_asks_with_the_whole_change_and_not_about_a_call_that_cannot_work() {
+    let (_tmp, file, reg, mut ctx) = memory("- the printer is upstairs\n");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let record = std::rc::Rc::clone(&seen);
+    ctx.approver = Some(Box::new(move |req: &ApprovalRequest| {
+        record.borrow_mut().push(format!("{}|{}", req.tool, req.summary));
+        ApprovalAnswer::Deny
+    }));
+    for input in [
+        json!({"action": "add", "target": "user", "text": "likes tea"}),
+        json!({"action": "replace", "target": "notes", "old_text": "printer", "text": "it moved"}),
+        json!({"action": "remove", "target": "notes", "old_text": "printer"}),
+    ] {
+        let err = reg.execute("memory", input, &mut ctx).unwrap_err().to_string();
+        assert!(err.contains("the user declined this memory call"), "{err}");
+    }
+    let asked = [
+        "memory|memory: add to user: likes tea",
+        "memory|memory: replace in notes: \"the printer is upstairs\" with: it moved",
+        "memory|memory: remove from notes: \"the printer is upstairs\"",
+    ];
+    assert_eq!(*seen.borrow(), asked);
+    let err = reg
+        .execute("memory", json!({"action": "remove", "target": "notes", "old_text": "scanner"}), &mut ctx)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("No entry in notes contains"), "{err}");
+    assert_eq!(seen.borrow().len(), 3, "not asked");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "- the printer is upstairs\n");
+}
+
+/// The file changes while the question is open. A yes covers the entry the
+/// question named, not another one that `old_text` leads to by then.
+#[test]
+fn memory_makes_only_the_change_that_was_approved() {
+    let other = "- the printer needs toner\n";
+    for (action, text) in [("remove", ""), ("replace", "it moved")] {
+        let (_tmp, file, reg, mut ctx) = memory("- the printer is upstairs\n");
+        let swap = file.clone();
+        ctx.approver = Some(Box::new(move |_: &ApprovalRequest| {
+            std::fs::write(&swap, other).unwrap();
+            ApprovalAnswer::AllowOnce
+        }));
+        let input = json!({"action": action, "target": "notes", "text": text, "old_text": "printer"});
+        let err = reg.execute("memory", input, &mut ctx).unwrap_err().to_string();
+        let want = format!("{} was changed by something else; nothing was changed. Try again.", file.display());
+        assert!(err.contains(&want), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), other, "{action}");
+    }
+}
+
+/// The same change is still made when only the rest of the file is new, and
+/// after a session allow, when nothing was asked.
+#[test]
+fn memory_keeps_what_another_session_saved_while_it_asked() {
+    let (_tmp, file, reg, mut ctx) = memory("- the printer is upstairs\n");
+    let swap = file.clone();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = std::rc::Rc::clone(&asked);
+    ctx.approver = Some(Box::new(move |_: &ApprovalRequest| {
+        count.set(count.get() + 1);
+        std::fs::write(&swap, "- from another session\n- the printer is upstairs\n").unwrap();
+        ApprovalAnswer::AllowSession
+    }));
+    let mut call = |v| reg.execute("memory", v, &mut ctx).unwrap().output;
+    call(json!({"action": "replace", "target": "notes", "text": "it moved", "old_text": "printer"}));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "- from another session\n- it moved\n");
+    call(json!({"action": "remove", "target": "notes", "old_text": "moved"}));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "- from another session\n");
+    assert_eq!(asked.get(), 1);
+}
