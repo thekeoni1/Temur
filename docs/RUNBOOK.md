@@ -23152,3 +23152,198 @@ i686 asset is 47,956 bytes under the 9,000,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.49.2 ship record
+
+2026-12-29. **Text writes and `edit` that hold on to the file they
+checked, shipped at tag `v0.49.2`.** A PATCH release: no new option. No
+system prompt, tool description or schema changes. The range is
+`v0.49.1..70b0c5c`, 10 commits.
+
+7 of them were already on main, pushed in earlier steps:
+
+- the v0.49.1 ship record and its corrections: `bee569e`, `0dc2427`
+- the text-write fixes, with their tests and docs, 5 commits: `bb8d0fa`,
+  `e3d776b`, `498e9fa`, `cf2bf12`, `144460b`
+
+The last three were pushed together with the tag: the release docs
+(`d651d77`), the bump (`0c47441`) and a ROADMAP wording fix (`70b0c5c`).
+The tag is on the wording fix, one commit after the bump. The release
+branch was not pushed. Over the whole range 16 files changed, 1,248
+insertions and 397 deletions; under `src/`, 8 files, 1,032 insertions and
+372 deletions. Nothing changed under `tests/`.
+
+- **Text writes and `edit`:** `write` over an existing text file, and
+  `edit`, find the file once and hold it, check it, and replace it
+  through the held file and its directory. A link swapped into the path after that no
+  longer leads them to a different file. The key file check and the
+  permission rules are asked again about the file itself, also for a new
+  text file.
+- **`edit` refuses a replaced file:** if another program replaces the file
+  between `edit`'s own read and its last check, just before the write,
+  `edit` writes nothing and says so. Before, it overwrote the other program's version.
+- **Prompts:** `src/prompt.rs`, `src/tools/prompts` and every tool's name,
+  descriptions and schema are unchanged since v0.49.1, so the prompt floor
+  was not measured again. There is one new refusal text, "was changed by
+  something else while this edit ran", built in `src/tools/mod.rs`. The
+  matching text for `write` existed for documents and now also covers text
+  files.
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **CHANGELOG:** two bullets.
+- **ROADMAP:** "Write checks the file it read" was added to the queue,
+  in place of the finished item on swapped links.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 2372 s; the nine took 984 s (2471 s and
+917 s in v0.49.1's run). Outside the nine:
+
+- resume-feedback (D22) passed in 580 s (152 s in v0.49.1's run).
+- memo-docx passed in 170 s (85 s).
+- summary-pdf passed in 308 s. It failed in v0.49.1's run, which made it a
+  watch item for this one.
+- pdf-section (T62, task 13) passed in 303 s. It timed out at 1200 s in
+  v0.49.1's run.
+- T59 find-needle printed `glob=none none` (informational).
+
+A search of the transcripts and the eval log for the permission, key
+guard, input-check and changed-file refusal texts found none. The
+transcripts show 2 `edit` and 7 `write` calls that ran, and no failed
+call. A transcript prints a failed call's error, but only the title of a
+successful one.
+
+Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's own
+server in a `--network none` pod
+(`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+`--reasoning off --cache-ram 0`), on CPU, with 1 slot. The eval ran on a
+copy of the staged asset, same sha256 (`b9098bdb...`). No llama-server
+process, no temur-llama container and nothing on :8080 before or after.
+
+### Sizes
+
+| asset | bytes | MB | v0.49.1 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,958,284 | 8.96 | 8,952,044 | +6,240 | 1,041,716 under |
+| x86_64 | 10,588,488 | 10.59 | 10,579,528 | +8,960 | 588,488 over |
+| aarch64 | 8,612,200 | 8.61 | 8,604,640 | +7,560 | 1,387,800 under |
+| armv7 | 8,286,984 | 8.29 | 8,281,736 | +5,248 | 1,713,016 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 41,716 bytes under the 9,000,000 check.
+
+### Gates
+
+- **release.sh at `70b0c5c`:** in a pty, exited 0. It printed "OK: 20
+  suites", with 63 test-result lines summing to 3,987 passed and 0
+  failed (3,975 in v0.49.1). No compiler warnings; the only warning lines
+  are podman's expected linux/386 platform line (48). 4/4 artifacts were
+  gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Final release.sh at the tag:** the second attempt exited 0 with the
+  same counts (the first is under Corrections). temur itself was
+  compiled again for all four targets (dependencies were reused), and the `SHA256SUMS` made from them is
+  byte-identical to the gate's (sha256 `43dc8461...`), so the shipped
+  binaries are the gated and evaluated ones.
+- **Nothing on :8080** in any sample taken during the two gates.
+- **Memory:** lowest samples 11,587 MiB (size build), 12,256 MiB (gate),
+  8,425 MiB (final gate) and 9,158 MiB (eval).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.49.2` points at `70b0c5c`, tag object
+  `a084d0cb916f286228439e3d53f57c2062e05e79`. The message, passed from a
+  file, is:
+
+      temur v0.49.2 - edit, and write over a text file, hold on to the file they checked
+
+- **Push:** main moved `144460b..70b0c5c` and the tag was added in the
+  same push. The remote carries 84 tags.
+- **CI:** run 52637563618 on `70b0c5c` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.49.2`, release id
+  503219446.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.49.2 section body (515 bytes); the
+    body GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG, the gate, the tag and the release are all
+  2026-12-29 local time (UTC-8); GitHub gives the publication time as
+  2026-12-30T00:24:34Z.
+- **Installer:** the script the README one-liner names, fetched from the
+  tag and byte-identical to the repository's copy, was run into a fresh
+  HOME. It downloaded the x86_64 asset and printed "checksum verified.",
+  the installed `temur --version` read `temur 0.49.2`, and the binary is
+  byte-identical to the staged one.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `b9098bdbb36599b2a2f5c6420a1b96fbef03dad819601d8d1a14aded9994ee0d` |
+| x86_64-unknown-linux-musl | `28f3f3f9802037ed049dbb3f61a2db006b06f53e875b67d92fd9f1b9de3e4a78` |
+| aarch64-unknown-linux-musl | `fca43d4c62684a03f9ce54f460ee0fbd2b05a34c5675509b87d328bdb8ff362e` |
+| armv7-unknown-linux-musleabihf | `81265a56b5231742e7ec6a3668641cd75e921d998c79a02a78aa56802d0b8f84` |
+| SHA256SUMS (428 bytes) | `43dc8461cd2477d500cc416fc0e08b5acde8dcf8f18d353557ebd4b9832b538a` |
+
+### Rulings
+
+- **Before the gate:** planning ruled that the ROADMAP sentence be fixed
+  in a third commit, with the gate, the eval and the tag on it.
+- **STOP 2:** planning verified the report, accepted the tag message and
+  kept the first CHANGELOG bullet as written. The operator's word for the
+  tag, push and release was relayed by planning.
+- **Final gate:** planning approved one rerun.
+
+### Corrections
+
+- **ROADMAP wording:** the new queue item first said that `edit` already
+  refuses when a file is replaced after an earlier `read`. The wrong
+  assumption was that `edit`'s check covers that earlier call; it covers
+  only the read `edit` makes itself while it runs.
+- **Final gate, first attempt:** it stopped at once, before any build or
+  test. A cleanup step had removed the empty temporary directory it needs.
+- **A comparison that proved nothing:** the final gate's script compares
+  the staged `SHA256SUMS` with a copy of itself when no build has run, so
+  that line said "byte-identical" after the failed attempt. release.sh's
+  nonzero exit stopped the release. Rerunning release.sh alone would also have reused
+  binaries cargo already had. For the second attempt the staged files were
+  moved away and the times of `src/lib.rs` and `src/main.rs` updated, and
+  the hashes were taken from binaries linked after that.
+- **Order of publication:** the push came about 52 minutes before the
+  release: two waits for a quiet machine (about 16 and 7 minutes), a
+  failed attempt between them, and the final gate itself (about 27
+  minutes). In that time the README one-liner on main named a version with no assets to
+  download.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run. No task switches a name or a
+  directory during a write; the gate's tests and the race runs made before
+  this release cover that. The change in times and results is not
+  attributed to anything. Whether other builds ran during the eval was
+  checked only at its start.
+- **`write` after a read:** `write` remembers that a path was read, not
+  which file, so it still replaces a different file moved onto that path
+  after the read. The ROADMAP queues that fix.
+- **Links swapped earlier:** a link swapped in before temur finds the file
+  is followed. The rules are then asked about the file it leads to.
+- **Remaining gaps:** a file put under the target's name between the last
+  check and the rename is lost. `edit` does not notice a program that
+  rewrites the same file in place. If a real directory is moved during the
+  check, the rules can be asked about its old path. Missing parent
+  directories are created before the second check. Removing a failed new
+  file has the gap described for v0.49.1, and an empty new file can be
+  left behind.
+- **File systems:** the fixes were not tested on network or FUSE file
+  systems, or on kernels before 3.6.
+- **Assets:** no dogfood or soak of the published v0.49.2 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
