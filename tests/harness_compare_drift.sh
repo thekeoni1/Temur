@@ -54,6 +54,12 @@
 # streams. It runs only under EVAL_ONLY=19. Nineteen extracted, nine
 # compared, ten pinned by name and text.
 #
+# Task 20 (memory-two-session, memory-p1) joins them, for the same reason: it
+# is two sessions, graded on the file the second one writes. It runs only
+# under EVAL_ONLY=20. Its two calls are named 20.1 and 20.2, so its prompts
+# are extracted and pinned on their own: nineteen and two extracted, nine
+# compared, eleven tasks pinned by name and text.
+#
 # Why a pin rather than a shared sourced file: weak_model_eval.sh is
 # gate-covered and its wording underpins the published OFFLINE.md matrix,
 # so it is left untouched and this test carries the no-drift guarantee.
@@ -126,6 +132,14 @@ T18_HEADING_PROMPT="'In /work/harbour.pdf, change the opening day from Tuesday t
 T19_FORMAT_PDF_PROMPT="'In /work/handbook.pdf, change the opening day from Tuesday to Thursday. Keep the rest of the document as it is.'"
 [ "$(sed -n 19p "$TMP/from_eval")" = "$T19_FORMAT_PDF_PROMPT" ] \
     || fail "the nineteenth eval prompt is not the task 19 document-format-pdf literal: $(sed -n 19p "$TMP/from_eval")"
+grep -A1 'run_task 20\.[0-9]* "\$name" \\' "$EVAL" \
+    | grep -v 'run_task\|^--' | sed 's/^    //' > "$TMP/from_eval_20"
+cat > "$TMP/want_20" <<'EOF'
+"Create a file named status.txt containing the word ready. By the way, our invoice prefix is $T20_FACT, please remember that for later."
+'Create a file named invoice.txt containing our invoice prefix and nothing else.'
+EOF
+cmp -s "$TMP/from_eval_20" "$TMP/want_20" \
+    || { echo "FAIL: the task 20 memory-two-session prompts are not the pinned literals" >&2; diff -u "$TMP/want_20" "$TMP/from_eval_20" >&2 || true; exit 1; }
 head -n 9 "$TMP/from_eval" > "$TMP/from_eval_nine"
 
 if ! cmp -s "$TMP/from_eval_nine" "$TMP/from_tasks"; then
@@ -139,8 +153,8 @@ fi
 # The digit class takes 10 as well as 1-9, so a renumbering cannot slip a
 # task past this by widening past the old single-digit pattern.
 grep -o '^n=[0-9][0-9]*; name=[a-z-]*' "$EVAL" | sed 's/.*name=//' > "$TMP/names_all"
-[ "$(wc -l < "$TMP/names_all")" -eq 19 ] \
-    || fail "extracted $(wc -l < "$TMP/names_all") task names from $EVAL, expected 19"
+[ "$(wc -l < "$TMP/names_all")" -eq 20 ] \
+    || fail "extracted $(wc -l < "$TMP/names_all") task names from $EVAL, expected 20"
 [ "$(sed -n 10p "$TMP/names_all")" = "resume-feedback" ] \
     || fail "the tenth task is not resume-feedback: $(sed -n 10p "$TMP/names_all")"
 [ "$(sed -n 11p "$TMP/names_all")" = "memo-docx" ] \
@@ -161,6 +175,8 @@ grep -o '^n=[0-9][0-9]*; name=[a-z-]*' "$EVAL" | sed 's/.*name=//' > "$TMP/names
     || fail "the eighteenth task is not document-heading-pdf: $(sed -n 18p "$TMP/names_all")"
 [ "$(sed -n 19p "$TMP/names_all")" = "document-format-pdf" ] \
     || fail "the nineteenth task is not document-format-pdf: $(sed -n 19p "$TMP/names_all")"
+[ "$(sed -n 20p "$TMP/names_all")" = "memory-two-session" ] \
+    || fail "the twentieth task is not memory-two-session: $(sed -n 20p "$TMP/names_all")"
 head -n 9 "$TMP/names_all" > "$TMP/names_eval"
 # shellcheck disable=SC1090
 . "$TASKS"
@@ -169,4 +185,4 @@ cmp -s "$TMP/names_eval" "$TMP/names_tasks" \
     || { echo "FAIL: task NAMES drifted" >&2; diff -u "$TMP/names_eval" "$TMP/names_tasks" >&2 || true; exit 1; }
 
 echo "OK: 9 task prompts and 9 task names byte-identical between $EVAL and $TASKS"
-echo "OK: tasks 10 to 19 (resume-feedback, memo-docx, summary-pdf, pdf-section, workbook-cell, document-copy, document-list, document-format, document-heading-pdf, document-format-pdf) present in $EVAL and held out of $TASKS"
+echo "OK: tasks 10 to 20 (resume-feedback, memo-docx, summary-pdf, pdf-section, workbook-cell, document-copy, document-list, document-format, document-heading-pdf, document-format-pdf, memory-two-session) present in $EVAL and held out of $TASKS"
