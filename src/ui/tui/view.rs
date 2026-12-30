@@ -26,7 +26,7 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     let [header, transcript, input, status, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(approval_height(app, frame.area().width)),
+        Constraint::Length(approval_height(app, frame.area())),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -227,12 +227,15 @@ fn draw_transcript(app: &mut App, frame: &mut Frame, area: Rect) {
 
 /// Rows the input area needs (T21): 1 normally; question line + the exact
 /// wrapped command while an approval prompt is open, capped so a giant
-/// command cannot squeeze the transcript out.
-fn approval_height(app: &App, width: u16) -> u16 {
+/// command cannot squeeze the transcript out. The memory tool's question is
+/// the whole entry that goes and the new one, so it may take all but one row
+/// of the transcript.
+fn approval_height(app: &App, screen: Rect) -> u16 {
     match &app.approval {
         None => 1,
         Some(prompt) => {
-            let budget = (width as usize).saturating_sub(2 + 4);
+            let margin = if prompt.tool == "memory" { 2 } else { 0 };
+            let budget = (screen.width as usize).saturating_sub(2 + 4 + margin);
             let mut rows: usize = 1;
             for raw in prompt.summary.lines() {
                 rows += wrap(raw, budget.max(1)).len();
@@ -240,7 +243,8 @@ fn approval_height(app: &App, width: u16) -> u16 {
             if let Some(rule) = &prompt.rule {
                 rows += wrap(&asked_by(rule), budget.max(1)).len();
             }
-            (rows as u16).clamp(2, 8)
+            let max = if prompt.tool == "memory" { screen.height.saturating_sub(4).max(8) } else { 8 };
+            (rows as u16).clamp(2, max)
         }
     }
 }
@@ -289,6 +293,10 @@ fn draw_approval(prompt: &ApprovalPrompt, frame: &mut Frame, area: Rect) {
     'outer: for raw in prompt.summary.lines() {
         for l in wrap(raw, budget.max(1)) {
             if lines.len() >= area.height as usize {
+                if prompt.tool == "memory" {
+                    lines.pop();
+                    lines.push(Line::from(Span::styled("    [cut: enlarge the window or answer n]", yellow)));
+                }
                 break 'outer;
             }
             lines.push(Line::from(Span::styled(format!("    {l}"), yellow)));

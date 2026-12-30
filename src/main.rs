@@ -700,6 +700,19 @@ fn repl(
         pending_notices.push(line.clone());
     }
 
+    // Off under --mock: a fixture must never touch the user's files.
+    let memory_dir = (cfg.memory && mock.is_none()).then(|| temur::memory::dir(&temur::config::config_path()));
+    let read_memory = || {
+        memory_dir
+            .as_deref()
+            .map(|d| temur::memory::load(d, &key_guard))
+            .unwrap_or_default()
+    };
+    // The snapshot: read here, and again only where a command starts another
+    // session (the driver loop below).
+    let memory = std::cell::RefCell::new(read_memory());
+    pending_notices.extend(memory.borrow().notices());
+
     let rebuild_system = |profile: temur::tools::PromptProfile| -> String {
         let base_system = cfg.system_prompt.clone().unwrap_or_else(|| {
             temur::prompt::render(
@@ -714,7 +727,7 @@ fn repl(
         temur::prompt::assemble(
             &base_system,
             temur::skills::system_prompt_section(&installed_skills).as_deref(),
-            &project.block,
+            &format!("{}{}", project.block, memory.borrow().block),
         )
     };
     let system = rebuild_system(current_prompt_profile);
@@ -768,8 +781,11 @@ fn repl(
     // the plain fact; only the nudge reads this.
     session_cfg.unattended_nudge = cfg.unattended_nudge_enabled();
     session_cfg.system = Some(system);
-    let registry =
+    let mut registry =
         Registry::for_session(skill_dirs, &installed_skills).with_profile(current_prompt_profile);
+    if let Some(d) = &memory_dir {
+        registry = registry.with_memory(d.clone());
+    }
     let mut session = match seed {
         Some(seed) => Session::resume(provider, registry, session_cfg, seed),
         None => Session::new(provider, registry, session_cfg),
@@ -1027,7 +1043,8 @@ fn repl(
             if !use_tui && !replay_mode && temur::commands::calls_the_provider(&cmd) {
                 println!("  {}", temur::commands::COMPACTING);
             }
-            let events = {
+            let memory_line = memory.borrow().summary.clone();
+            let mut events = {
                 let mut cctx = temur::commands::CommandCtx {
                     session: &mut session,
                     profiles: &profiles,
@@ -1041,6 +1058,7 @@ fn repl(
                     cwd: &cwd,
                     cwd_display: &cwd_display,
                     project_instructions: project.summary.as_deref(),
+                    memory: memory_line.as_deref(),
                     session_name: &mut session_name,
                     replay_mode,
                     now: std::time::SystemTime::now(),
@@ -1054,6 +1072,22 @@ fn repl(
                 };
                 temur::commands::run(cmd, &mut cctx)
             };
+            // /new, /clear and /resume start another session, so it gets its
+            // own snapshot; the history the old prompt was cached with is gone.
+            if memory_dir.is_some()
+                && events.iter().any(|e| {
+                    matches!(e, AgentEvent::SessionCleared | AgentEvent::SessionLoaded { .. })
+                })
+            {
+                let fresh = read_memory();
+                let lines = fresh.notices();
+                let same = fresh.block == memory.borrow().block && lines == memory.borrow().notices();
+                if !same {
+                    events.extend(lines.into_iter().map(AgentEvent::Notice));
+                    memory.replace(fresh);
+                    session.set_prompt(rebuild_system(current_prompt_profile), current_prompt_profile);
+                }
+            }
             // T18: a switch that built a provider re-registers that build's
             // key (the LAST build wins, which is the one now active; the
             // T16 hop builds twice and the second, when it succeeds, is the

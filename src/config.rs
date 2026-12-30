@@ -48,18 +48,18 @@ pub const DEFAULT_COST_ADVISORY_STEP_USD: f64 = 5.0;
 /// for roundness: it is the smallest power-of-2-ish window at which the
 /// FULL floor sits under `PROMPT_FLOOR_WARN_PERCENT` (40%) by both the
 /// count and the estimate: 34% and 35% at 20480 when this was derived
-/// (2026-08, 6,991 tokens), 35% and 36% at the 2026-12-22 re-measure
-/// (7,264 counted, 7,441 estimated). At 18432 the re-measure is 39.4%
-/// counted, under the line, and 40.4% estimated, over it. v0.30.0 shipped
+/// (2026-08, 6,991 tokens), 37.1% and 37.9% at the 2026-12-30 re-measure
+/// (7,606 counted, 7,755 estimated, nothing saved in memory). At 18432 the
+/// re-measure is over the line by both, 41.3% and 42.1%. v0.30.0 shipped
 /// 16384, where the two disagreed by construction (16384 * 40% = 6,554,
 /// below the 6,991 the full profile actually costs): auto chose full and
 /// `doctor` then WARNed that the same selection should be compact, on the
 /// very window `temur init` writes from a 16k llama.cpp server. The tie is
 /// pinned by a test in `doctor`, so changing either constant, or the
 /// prompts, fails loudly instead of shipping the contradiction again.
-/// Compact is the better choice at 16384 anyway: it leaves 13.7k tokens for
-/// the task where full leaves 9.1k (re-measured 2026-12-22, after the
-/// compact profile dropped todowrite and todoread).
+/// Compact is the better choice at 16384 anyway: it leaves 13.5k tokens for
+/// the task where full leaves 8.8k (re-measured 2026-12-30, with the memory
+/// tool).
 ///
 /// It stays a threshold rather than a ratio because a threshold is
 /// something a user can read off their own config and predict.
@@ -370,6 +370,9 @@ pub struct Config {
     /// `--no-project-instructions`, which wins) is the refusal for a
     /// repository whose file you have not read yet.
     pub project_instructions: bool,
+    /// `false` turns memory off: no `memory` tool, and the files under
+    /// `memory/` beside this config are not read ([`crate::memory`]).
+    pub memory: bool,
     /// T19 P3 (a recorded amendment to T4's "prose is never executed"
     /// policy): execute a tool call the model wrote as plain text when it
     /// is UNAMBIGUOUS: exactly one candidate in a known shape, inner JSON
@@ -694,6 +697,7 @@ impl Default for Config {
             allow_bash_without_key_sandbox: false,
             prose_tool_calls: true,
             project_instructions: true,
+            memory: true,
             cost_advisory_step_usd: None,
             auto_compact: None,
             unattended_nudge: None,

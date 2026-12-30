@@ -10,14 +10,16 @@ mod glob;
 pub(crate) mod office;
 mod grep;
 pub mod guard;
+mod memory;
 mod read;
-mod safe_write;
+pub(crate) mod safe_write;
 mod skill;
 mod spreadsheet;
 #[cfg(test)]
 mod swap_tests;
 mod todo;
 mod write;
+pub(crate) use write::replace_error;
 
 use crate::cancel::CancelToken;
 use crate::permission::{PermissionSet, Rule, Verdict};
@@ -231,6 +233,9 @@ struct CallPermission {
     verdict: Verdict,
     /// The `ask` rules the user approved for this call.
     approved: Vec<usize>,
+    /// The tool's own question ([`Tool::question`]), if the user was asked
+    /// it: the tool then does what the user read, or nothing.
+    asked: Option<String>,
 }
 
 /// Mutable per-session state tools may use.
@@ -1016,6 +1021,11 @@ pub trait Tool {
     fn refusal_before_ask(&self, _input: &Value, _ctx: &mut ToolCtx) -> Option<ToolError> {
         None
     }
+    /// The approval question's one line, for a tool whose input alone does
+    /// not say what would change. Default: [`summarize`]'s.
+    fn question(&self, _input: &Value, _ctx: &mut ToolCtx) -> Option<String> {
+        None
+    }
 }
 
 /// Parse a tool's input `Value` into its typed params, mapping serde errors
@@ -1058,6 +1068,7 @@ fn approve_or_deny(tool: &dyn Tool, input: &Value, ctx: &mut ToolCtx) -> Option<
     if let Some(refused) = tool.refusal_before_ask(input, ctx) {
         return Some(refused);
     }
+    ctx.call.asked = tool.question(input, ctx);
     let req = ApprovalRequest {
         tool: name.to_string(),
         summary: match name {
@@ -1065,7 +1076,7 @@ fn approve_or_deny(tool: &dyn Tool, input: &Value, ctx: &mut ToolCtx) -> Option<
             "glob" | "grep" if !input.get("path").is_some_and(Value::is_string) => {
                 format!("{name} {}", ctx.cwd.display())
             }
-            _ => summarize(name, input),
+            _ => ctx.call.asked.clone().unwrap_or_else(|| summarize(name, input)),
         },
         no_key_sandbox: false,
         danger: None,
@@ -1301,6 +1312,14 @@ impl Registry {
         }
     }
 
+    /// Adds the `memory` tool, editing the files in `dir`. After the skill
+    /// tool, so nothing before it in the request moves.
+    #[inline(never)]
+    pub fn with_memory(mut self, dir: PathBuf) -> Self {
+        self.tools.push(Box::new(memory::MemoryTool(dir)));
+        self
+    }
+
     /// Does the active profile offer this tool? Every registered tool,
     /// except [`COMPACT_PROFILE_DROPS`] under the compact profile.
     pub fn offers(&self, name: &str) -> bool {
@@ -1342,9 +1361,11 @@ impl Registry {
     /// something from a turn that only looked. bash (`ApprovalSite::Tool`)
     /// is not counted: it cannot be told apart from a read (grep, python3
     /// summing a file) without parsing the command. An unregistered name
-    /// writes nothing, having run nothing.
+    /// writes nothing, having run nothing. The memory tool asks here too,
+    /// but there is no work in a saved fact to go back and verify.
     pub fn writes_file(&self, name: &str) -> bool {
         self.offered(name)
+            .filter(|t| t.name() != "memory")
             .is_some_and(|t| t.approval_site() == ApprovalSite::Registry)
     }
 
@@ -1393,7 +1414,7 @@ impl Registry {
         // ends the call here, before any prompt, session allow or flag is
         // looked at; the rest travels in `ctx` to whoever asks.
         let verdict = ctx.permissions.judge(name, &input, &ctx.cwd);
-        ctx.call = CallPermission { tool: tool.name(), verdict, approved: Vec::new() };
+        ctx.call = CallPermission { tool: tool.name(), verdict, approved: Vec::new(), asked: None };
         if let Verdict::Deny(_) = ctx.call.verdict {
             if let Some(denied) = ctx.rule_refusal(&ctx.call.verdict) {
                 return Err(denied);

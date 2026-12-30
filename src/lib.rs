@@ -6,6 +6,7 @@ pub mod cost;
 pub mod doctor;
 pub mod error;
 pub mod init;
+pub mod memory;
 pub mod permission;
 pub mod project;
 pub mod prompt;

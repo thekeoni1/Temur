@@ -135,6 +135,8 @@ pub struct CommandCtx<'a> {
     /// TEMUR.md / AGENTS.md was loaded. `/status` repeats startup's line
     /// verbatim, so what the model was given stays legible mid-session.
     pub project_instructions: Option<&'a str>,
+    /// What this session was given from memory, the startup line again.
+    pub memory: Option<&'a str>,
     /// The live session's name (T10); `None` = the default session. What
     /// the NEXT save records, like `provider_name`/`model` above.
     pub session_name: &'a mut Option<String>,
@@ -402,7 +404,7 @@ fn status(ctx: &mut CommandCtx) -> Vec<AgentEvent> {
     }
     out.extend(cost_line);
     // Absent means absent, no placeholder: the same rule the cost line uses.
-    if let Some(line) = ctx.project_instructions {
+    for line in [ctx.project_instructions, ctx.memory].into_iter().flatten() {
         out.push(notice(line.to_string()));
     }
     out.extend(ctx.session.permissions().status_lines().into_iter().map(notice));

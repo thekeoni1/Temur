@@ -1,0 +1,10 @@
+Saves short facts for later sessions. Saved entries are shown to you when a new session starts, in the <memory> block of your instructions.
+
+Use it when the user asks you to remember or forget something, or tells you a lasting fact or preference that later sessions will need.
+
+- target "user" is for who the user is and how they like to work. target "notes" is for everything else, such as facts about this machine or their work.
+- action "add" saves text as a new entry. Write one short sentence that makes sense on its own.
+- action "replace" puts text in place of the whole entry that contains old_text.
+- action "remove" deletes the entry that contains old_text.
+
+Do not save passwords or keys, things that matter only to the current task, or what a file in the project already says. Space is small: when a target is full, shorten or merge its entries first. The <memory> block does not change until the next session.

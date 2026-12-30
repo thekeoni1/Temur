@@ -110,7 +110,7 @@ fn find_in(dir: &Path, where_: &'static str, guard: &KeyGuard) -> Option<Found> 
 }
 
 /// Digits with thousands separators, for the banner line.
-fn commas(n: u64) -> String {
+pub(crate) fn commas(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

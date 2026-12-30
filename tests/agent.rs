@@ -2653,6 +2653,7 @@ impl CmdHarness {
             cwd: &self.cwd,
             cwd_display: &self.cwd_display,
             project_instructions: None,
+            memory: None,
             session_name: &mut self.session_name,
             replay_mode: self.replay,
             now: self.now,

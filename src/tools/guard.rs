@@ -110,6 +110,22 @@ impl KeyGuard {
         self.snapshot().check(candidate)
     }
 
+    /// Whether `path`, a file in `dir`, leads to a key. A file that is
+    /// really in `dir` is judged by itself, so a key kept beside the config
+    /// does not take the rest of that directory with it.
+    pub(crate) fn denies_beside(&self, path: &Path, dir: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        if self.is_empty() {
+            return false;
+        }
+        let real = canonicalize_lenient(path);
+        if real.parent() != Some(canonicalize_lenient(dir).as_path()) {
+            return self.snapshot().denies(path);
+        }
+        self.protected.contains(&real)
+            || std::fs::metadata(path).is_ok_and(|m| self.snapshot().ids.contains(&(m.dev(), m.ino())))
+    }
+
     /// [`KeyGuard::check`] for a file found and held open.
     pub(crate) fn check_held(&self, real: &Path, m: &std::fs::Metadata) -> Result<(), ToolError> {
         if !self.is_empty() && self.snapshot().denies_real(real, Some(m)) {

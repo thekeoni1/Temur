@@ -272,7 +272,6 @@ pub(crate) fn saved_beside(original: &std::path::Path, new: &std::path::Path, co
 /// should replace directly.
 fn write_text(ctx: &mut ToolCtx, path: &std::path::Path, existed: bool, is_document: bool, bytes: &[u8]) -> Result<(), ToolError> {
     use super::safe_write::{self, WriteError};
-    let shown = path.display();
     let mut fill = |w: &mut dyn std::io::Write| w.write_all(bytes);
     if !existed {
         // Asked about once it is open too, before it has any content, as a
@@ -289,16 +288,21 @@ fn write_text(ctx: &mut ToolCtx, path: &std::path::Path, existed: bool, is_docum
     if result.is_ok() || (is_document && matches!(result, Err(WriteError::Incomplete { .. }))) {
         ctx.record_held(&target.real, target.id(), target.metadata().ok().filter(|_| is_document));
     }
-    result.map_err(|e| {
-        ToolError::failed(match e {
-            WriteError::Changed => return super::changed_text(path, "write"),
-            WriteError::Untouched(r) => format!("{shown}: writing the new content failed ({r}); the file is unchanged."),
-            WriteError::Incomplete { error, temp } => format!(
-                "{shown}: writing the new content failed ({error}), so {shown} may be incomplete; the new content is kept at {}.",
-                temp.display()
-            ),
-            WriteError::Direct(r) => r,
-        })
+    result.map_err(|e| replace_error(path, e))
+}
+
+/// Why a file was not replaced, for write and memory.
+pub(crate) fn replace_error(path: &std::path::Path, e: super::safe_write::WriteError) -> ToolError {
+    use super::safe_write::WriteError;
+    let shown = path.display();
+    ToolError::failed(match e {
+        WriteError::Changed => return super::changed_text(path, "write"),
+        WriteError::Untouched(r) => format!("{shown}: writing the new content failed ({r}); the file is unchanged."),
+        WriteError::Incomplete { error, temp } => format!(
+            "{shown}: writing the new content failed ({error}), so {shown} may be incomplete; the new content is kept at {}.",
+            temp.display()
+        ),
+        WriteError::Direct(r) => r,
     })
 }
 

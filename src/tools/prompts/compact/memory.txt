@@ -1,0 +1,1 @@
+Saves short facts for later sessions, which see them in <memory>. Use it when the user asks you to remember or forget something. target: "user" for facts about the user, "notes" for anything else. add saves text as one entry; replace puts text in place of the whole entry containing old_text; remove deletes the entry containing old_text. Never save passwords or keys.

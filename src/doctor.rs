@@ -330,7 +330,8 @@ fn run_with_sandbox_probe(
     // D22); `session_system_prompt` enumerates them again for its skills
     // section each time it is called, so a doctor run enumerates more
     // than once.
-    let defs = session_tool_definitions(&cfg, &active);
+    let memory_dir = cfg.memory.then(|| crate::memory::dir(cfg_path));
+    let defs = session_tool_definitions(&cfg, &active, memory_dir.as_deref());
 
     // Prompt floor (T41). The ACTIVE selection only, same reason as the
     // tools-drop probe below: the offline half is cheap, but the measured
@@ -355,7 +356,21 @@ fn run_with_sandbox_probe(
             )?,
         }
     }
-    prompt_floor_check(&mut r, &cfg, &active, &defs, no_network, &guard)?;
+    let mut memory = crate::memory::Loaded::default();
+    if let Some(dir) = &memory_dir {
+        memory = crate::memory::load(dir, &guard);
+        for problem in &memory.problems {
+            r.warn(problem)?;
+        }
+        // The WARN stands alone when a whole file, or every line, was left out.
+        if !memory.skipped && (memory.summary.is_some() || memory.problems.is_empty()) {
+            let line = memory.summary.as_deref().unwrap_or("memory: empty");
+            r.pass(&crate::memory::cat(&[line, " (", &dir.to_string_lossy(), ")"]))?;
+        }
+    } else {
+        r.pass("memory: disabled by config (memory: false)")?;
+    }
+    prompt_floor_check(&mut r, &cfg, &active, &defs, no_network, &guard, &memory.block)?;
 
     // Tools-drop probe (T31). The ACTIVE selection only, because unlike
     // the checks above this one POSTs, and two requests per configured
@@ -366,7 +381,7 @@ fn run_with_sandbox_probe(
     // found the tools rendered: a template that drops them has no tool
     // call to shape, and that WARN already says so.
     if rendered {
-        tool_call_shape_check(&mut r, &cfg, &active, &defs, &guard)?;
+        tool_call_shape_check(&mut r, &cfg, &active, &defs, &guard, &memory.block)?;
     }
 
     finish(r)
@@ -525,6 +540,7 @@ fn max_tokens_check(
 fn session_tool_definitions(
     cfg: &Config,
     p: &crate::config::ResolvedProfile,
+    memory_dir: Option<&Path>,
 ) -> Vec<crate::provider::ToolDef> {
     let skill_override = std::env::var("TEMUR_SKILLS_DIR")
         .or_else(|_| std::env::var("OPENCODE_SKILLS_DIR"))
@@ -535,9 +551,12 @@ fn session_tool_definitions(
     let skill_dirs =
         crate::skills::skill_dirs(skill_override.as_deref(), &cwd, home.as_deref());
     let installed = crate::skills::enumerate(&skill_dirs);
-    crate::tools::Registry::for_session(skill_dirs, &installed)
-        .with_profile(p.prompt_profile)
-        .definitions()
+    let mut registry =
+        crate::tools::Registry::for_session(skill_dirs, &installed).with_profile(p.prompt_profile);
+    if let Some(dir) = memory_dir {
+        registry = registry.with_memory(dir.to_path_buf());
+    }
+    registry.definitions()
 }
 
 /// The system prompt a session would send for this selection, assembled
@@ -551,6 +570,7 @@ fn session_system_prompt(
     cfg: &Config,
     p: &crate::config::ResolvedProfile,
     guard: &crate::tools::KeyGuard,
+    memory: &str,
 ) -> String {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let now = std::time::SystemTime::now()
@@ -586,7 +606,7 @@ fn session_system_prompt(
     crate::prompt::assemble(
         &base,
         crate::skills::system_prompt_section(&crate::skills::enumerate(&skill_dirs)).as_deref(),
-        &project.block,
+        &(project.block + memory),
     )
 }
 
@@ -627,13 +647,17 @@ fn floor_estimate(system: &str, defs: &[crate::provider::ToolDef]) -> u64 {
 /// direction. The calibration is re-measured whenever the prefix
 /// changes, because a stale reference is worse than none: T53's D22
 /// sentence moved both templates, and T54's `spreadsheet` definition
-/// moved both again, and T63's date line moved both a third time.
-/// Current figures (2026-12-22, Qwen3-4B-Instruct-2507 Q4_K_M,
+/// moved both again, T63's date line moved both a third time, and the
+/// `memory` tool a fourth.
+/// Current figures (2026-12-30, Qwen3-4B-Instruct-2507 Q4_K_M,
 /// `context_window` 12288, cwd /home/dev/temur-desktop, no skills
-/// installed): 7,264 counted tokens for the full profile and 2,650 for the
-/// compact one (both on llama.cpp `server-b10438` on a CPU; the full
-/// prefill took 294 s there, just inside the 300 s probe bound, so a
-/// slower CPU server may not answer it in time). On 2026-10-27 they were
+/// installed, nothing saved in memory): 7,606 counted tokens for the full
+/// profile and 2,859 for the compact one, both the request rendered by
+/// llama.cpp `server-b10438` (`/apply-template`) and counted by its
+/// `/tokenize`. On 2026-12-22 they were 7,264 and 2,650, which that method
+/// gives again for v0.49.3; a full prefill then took 294 s on a CPU, just
+/// inside the 300 s probe bound, so a slower CPU server may not answer the
+/// measured line in time. On 2026-10-27 they were
 /// 7,501 and 3,267; since then the skill tool is offered only when a skill
 /// is installed, some tool texts grew, and the compact profile dropped
 /// todowrite and todoread (562 tokens). On 2026-09-14 they were 7,448
@@ -646,14 +670,14 @@ fn floor_estimate(system: &str, defs: &[crate::provider::ToolDef]) -> u64 {
 /// number twice because the compact profile then trimmed DESCRIPTIONS and
 /// did not drop tools. The full profile's definitions are pinned by
 /// tests/full_profile_bytes.rs. Against the current full figure this
-/// estimator reads 7,441 with the same binary and cwd, i.e. 2.4% HIGH, and
-/// against the compact one 2,365, i.e. 10.8% low: the
+/// estimator reads 7,755 with the same binary and cwd, i.e. 2.0% HIGH, and
+/// against the compact one 2,540, i.e. 11.2% low: the
 /// estimate and the count weigh the same bytes but chars/4 is not
 /// tokenization, and a different cwd path or skill set moves both.
 /// Anyone who wants the real number can have it, from the measured
 /// line, for one request.
 const PROMPT_FLOOR_ESTIMATE_NOTE: &str =
-    "NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-22, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,264 tokens for the full profile, 2,650 for the compact one.";
+    "NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-30, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,606 tokens for the full profile, 2,859 for the compact one.";
 
 /// What moves the number, printed with every floor line, measured or not.
 /// Both ingredients are things the reader can change and neither is
@@ -692,9 +716,10 @@ fn prompt_floor_check(
     defs: &[crate::provider::ToolDef],
     no_network: bool,
     guard: &crate::tools::KeyGuard,
+    memory: &str,
 ) -> std::io::Result<()> {
     use crate::provider::ProbeOutcome;
-    let system = session_system_prompt(cfg, p, guard);
+    let system = session_system_prompt(cfg, p, guard, memory);
     let estimate = floor_estimate(&system, defs);
 
     // The measured half, under the tools-drop gate. Anything short of a
@@ -1068,6 +1093,7 @@ fn tool_call_shape_check(
     p: &crate::config::ResolvedProfile,
     defs: &[crate::provider::ToolDef],
     guard: &crate::tools::KeyGuard,
+    memory: &str,
 ) -> std::io::Result<()> {
     use crate::provider::{ContentBlock, Provider, RequestMessage, Role, StreamEvent};
     writeln!(
@@ -1097,7 +1123,7 @@ fn tool_call_shape_check(
     let req = crate::provider::ChatRequest {
         model: p.model.clone(),
         max_tokens: TOOL_CALL_PROBE_MAX_TOKENS,
-        system: Some(session_system_prompt(cfg, p, guard)),
+        system: Some(session_system_prompt(cfg, p, guard, memory)),
         thinking: false,
         temperature: None,
         top_p: None,

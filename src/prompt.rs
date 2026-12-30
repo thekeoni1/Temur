@@ -52,7 +52,8 @@ Working directory: {cwd}";
 ///
 /// Order is the contract: the base (a config `system_prompt` override, or
 /// the profile template with `{cwd}` substituted), then the skills
-/// section, then the project-instructions block. `main`'s `rebuild_system`
+/// section, then the project-instructions block, which the callers end with
+/// the memory block, since that changes most often between sessions. `main`'s `rebuild_system`
 /// and `doctor`'s floor both call this, so the prompt doctor weighs is the
 /// prompt a session sends; before this existed the two assembled the same
 /// ingredients separately and could drift.
