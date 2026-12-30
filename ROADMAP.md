@@ -3459,13 +3459,6 @@ v0.35.0 item; the ROADMAP text below lands with the next docs commit
 after the v0.35.0 cut. Each is measured on the twelve-task eval where
 model-facing behaviour changes; the rest are gate-only.
 
-- **Capped memory files (from Hermes).** Two files under the config
-  dir, notes and user profile, with hard character caps in the low
-  thousands (Hermes: 2,200 and 1,375), injected as a frozen snapshot at
-  session start, edited through ONE tool with add, replace and remove,
-  and an error at capacity that makes the model consolidate before it
-  can add. The caps are what make it fit an 8192 window. Measure: a
-  two-session eval task where session 2 needs a fact from session 1.
 - **Skill staging and progressive disclosure (from Hermes).** Skills
   advertise metadata only and load in full on demand (already the shape
   of temur's skill tool; confirm the listing cost); an agent-authored or

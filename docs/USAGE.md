@@ -1177,31 +1177,29 @@ date line unless you write one. The line costs 18 tokens in each profile.
 
 ### The prompt floor
 
-The floor is what a turn costs before the conversation starts. Measured
-live on 2026-12-22 (Qwen3-4B-Instruct-2507 Q4_K_M, `context_window`
-12288, cwd `/home/dev/temur-desktop`, no skills installed, one request
-per profile, the reported input-token count). Both figures came from
-llama.cpp `server-b10438` on a CPU, where the full prefill finished just
-inside doctor's 300-second bound; the token count does not depend on the
-device.
+The floor is what a turn costs before the conversation starts. Counted
+on 2026-12-30 (Qwen3-4B-Instruct-2507 Q4_K_M, `context_window` 12288, cwd
+`/home/dev/temur-desktop`, no skills installed, nothing saved in memory):
+one request per profile, rendered with the model's chat template by
+llama.cpp `server-b10438` and counted by its tokenizer.
 
 | Prompt profile | Floor | Left of a 12288 window |
 | --- | --- | --- |
-| `full` | 7,264 tokens | ~5,024 |
-| `compact` | 2,650 tokens | ~9,638 |
+| `full` | 7,606 tokens | ~4,682 |
+| `compact` | 2,859 tokens | ~9,429 |
 
 That is the reason auto-selection exists: on the full profile a 12288
-window is 59% spent before the model reads the task, and at a
+window is 61% spent before the model reads the task, and at a
 `context_window` of 4096 the floor exceeds the whole window.
 
 Your own number will differ. The floor moves with the length of your
-cwd path and the number of installed skills, both of which ride in the
-system prompt, so `temur doctor` reports it for the ACTIVE selection
-rather than quoting the table above:
+cwd path, the number of installed skills and what is saved in memory, all
+of which ride in the system prompt, so `temur doctor` reports it for the
+ACTIVE selection rather than quoting the table above:
 
 ```
-PASS: prompt floor (estimate): ~2365 tokens; window 12288; 19% of the window
-NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-22, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,264 tokens for the full profile, 2,650 for the compact one.
+PASS: prompt floor (estimate): ~2540 tokens; window 12288; 20% of the window
+NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-30, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,606 tokens for the full profile, 2,859 for the compact one.
 NOTE: the prompt floor moves with the length of the cwd path and the number of installed skills, both of which ride in the system prompt
 ```
 
@@ -1233,7 +1231,7 @@ The verdict is on whichever number is in hand: PASS below 40% of the
 window, WARN at or above it, never a FAIL.
 
 ```
-WARN: prompt floor (estimate): ~7441 tokens; window 12288; 60% of the window is spent before the task starts; set prompt_profile to "compact" or raise context_window
+WARN: prompt floor (estimate): ~7755 tokens; window 12288; 63% of the window is spent before the task starts; set prompt_profile to "compact" or raise context_window
 ```
 
 If the active profile is already compact and the floor is still over
@@ -1245,9 +1243,9 @@ number alone.
 A WARN at exactly 20480 with no `prompt_profile` set is possible: the
 auto threshold keeps temur's own full-profile floor under the WARN
 line on a baseline install, but your floor also carries your installed
-skills, any `system_prompt` override and your real cwd. A skills-heavy
-install can get `full` from the rule and still be told to make it
-compact; set `"prompt_profile": "compact"` there.
+skills, what is saved in memory, any `system_prompt` override and your
+real cwd. A skills-heavy install can get `full` from the rule and still
+be told to make it compact; set `"prompt_profile": "compact"` there.
 
 ### Cost estimate
 
@@ -1676,7 +1674,8 @@ used `bash` to look (a `grep`, a script that sums a file): temur cannot
 tell such a command from one that changes something, so `bash` does not
 count. A turn whose only change went through `bash` (`sed -i`, a
 compiler, `mv`) and that ends in prose gets no nudge either. A write
-that failed or was refused changed nothing and does not count.
+that failed or was refused changed nothing and does not count, and
+neither does a save in memory.
 
 It fires at most once per session. The latch survives `/clear`,
 compaction and a provider switch, because the model has already been
@@ -2022,6 +2021,80 @@ or `"project_instructions": false` in the config, top-level next to
 
 There is no way to load, reload, or edit project instructions from
 inside a session.
+
+## Memory
+
+temur can keep a few facts from one session to the next: who you are and
+what you prefer, how a machine is set up, what a project is called. The
+model saves them with the `memory` tool, when you ask it to remember
+something or when it learns something worth keeping. They go into the
+system prompt of every later session, in every project.
+
+Two text files hold them, in `memory/` beside `config.json` (normally
+`~/.config/temur/memory/`):
+
+| File | Holds | Limit |
+|---|---|---|
+| `user.md` | who you are and what you prefer | 1,375 characters |
+| `notes.md` | everything else | 2,200 characters |
+
+Each line is one entry, written as `- text`. You can edit the files
+yourself: the tool changes only the line it was asked to change. When a
+file is full, the tool refuses to add and tells the model to shorten,
+merge or remove entries first. The limits are the same in both prompt
+profiles. With both files full, a `context_window` of 20480 and the full
+profile, `temur doctor` warns that the prompt floor is over 40% of the
+window.
+
+The files are read when a session starts: when temur starts, and at
+`/new`, `/clear` and `/resume`. A fact saved during a session is in the
+file at once, but joins the prompt only in the next session. At startup,
+and in `/status`, one line says how full they were when they were read:
+
+```
+memory: user 43/1,375, notes 512/2,200 characters
+```
+
+The tool asks first, as `write` does, and shows the whole change:
+
+```
+memory: replace in notes: "the printer is upstairs" with: the printer is downstairs
+```
+
+Answering `a` allows every later memory call of the session, removals
+too. If the entry changes while the question is open, nothing is written
+and the model is told to try again. In a one-shot `-p` or a piped run
+nobody can be asked, so nothing is saved without `--allow-mutations` or
+`"approve_mutations": "allow"`. Permission rules cannot name this tool.
+
+Because the text reaches every later session, some of it is refused, and
+a line that has it is left out when the file is read, with a notice:
+
+- control characters and invisible formatting characters, such as a
+  zero-width space. In a file you edit, that includes a tab inside an
+  entry and a byte order mark at the start;
+- text that looks like a tag that marks a part of the prompt, such as
+  `<system>`, `</memory>` or `<|`.
+
+A line that is left out cannot be changed or removed by the tool; edit
+the file. A whole file is left out, with a notice, when it is not UTF-8
+text or a regular file, is over 64 KiB, is a link that leads nowhere, or
+leads to a configured key file. When a file is over its limit, only the
+lines up to the limit are loaded. The tool still lists the others and can
+change them.
+
+Saves replace the file in one step. The exception, as with `write`, is a
+file with a second hard link, another owner or group, or extended
+attributes: it is rewritten in place, so a crash at that moment can leave
+it incomplete.
+
+Do not save passwords or keys: the files are plain text, and the model's
+provider gets them with every request. The files temur makes are
+readable by your user only.
+
+Memory is on by default. To turn it off, set `"memory": false` in the
+config, top-level next to `provider`: there is no tool, and the files are
+not read. `temur doctor` reports what a session would load.
 
 ## Skills
 
@@ -2559,13 +2632,14 @@ and warns when bash would need approval or refuse.
 
 ## Approval mode
 
-By default temur asks before a tool changes anything. `write`, `edit`
-and `bash` ask; `read`, `glob`, `grep`, `skill` and the todo pair do
+By default temur asks before a tool changes anything. `write`, `edit`,
+`spreadsheet`, `memory` and `bash` ask; `read`, `glob`, `grep`, `skill` and the todo pair do
 not, because they change nothing. A permission rule can make `read`,
 `glob` and `grep` ask, and built-in ones do for `.env` files (see
 "Permission rules"). The prompt shows what is about to
 happen: the command for bash, `write <path> (<n> bytes)` for a write,
-and `edit <path> (replaces "<first line>"...)` for an edit.
+`edit <path> (replaces "<first line>"...)` for an edit, and the whole
+change for `memory` (see "Memory").
 
 A plain REPL whose stdin or stdout is not a terminal, such as a piped
 run, cannot ask, so it refuses, exactly as `-p` does and with the same

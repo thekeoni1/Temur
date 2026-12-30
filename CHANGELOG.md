@@ -2,6 +2,21 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- temur can remember facts between sessions. A new `memory` tool keeps
+  short entries in two text files beside the config, `memory/user.md`
+  (1,375 characters) and `memory/notes.md` (2,200), and every new session
+  reads them into its system prompt. It is on by default and asks before
+  it saves, as `write` does; `"memory": false` in the config turns it off.
+  USAGE.md, "Memory", has the details.
+- The tool makes the prompt longer: 7,606 tokens for the full profile
+  (7,264 before) and 2,859 for the compact one (2,650 before), counted
+  with Qwen3-4B-Instruct-2507 and nothing saved. What is saved adds to
+  that.
+- The i686 binary is about 36 KB larger. scripts/release.sh now fails when
+  it is over 9,250,000 bytes; the limit was 9,000,000.
+
 ## v0.49.3 - 2026-12-30
 
 - `write` over an existing text file now refuses, on most file systems,
