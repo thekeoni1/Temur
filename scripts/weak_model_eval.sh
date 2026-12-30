@@ -61,6 +61,13 @@
 # FORMAT-KEPT (read through a fixed bold-and-italic reader) and MARK-LEAK;
 # see its block.
 #
+# Task 20 (memory-two-session, memory-p1) runs ONLY when EVAL_ONLY=20, the
+# same way. Two temur sessions, one after the other: the first is told a fact
+# in passing and asked to remember it, the second must put it in a file. The
+# work and state dirs are new for the second session, so only the config dir
+# (temur's memory files) can carry the fact. PASS or FAIL on the file alone,
+# as for tasks 1 to 9; see its block.
+#
 # Nothing is ever pulled or downloaded here: preflight prints the exact
 # pull command and exits if an image is missing.
 #
@@ -97,8 +104,8 @@
 #         EVAL_RUNS          how many times the nine tasks repeat (default 1);
 #                            the server and the pod are built ONCE and shared
 #                            across runs, so only model sampling varies
-#         EVAL_ONLY          run only task <n> (1..19) instead of the nine
-#                            plus tasks 10 to 13. Tasks 14 to 19 run only this way. The SCORE line and the archived
+#         EVAL_ONLY          run only task <n> (1..20) instead of the nine
+#                            plus tasks 10 to 13. Tasks 14 to 20 run only this way. The SCORE line and the archived
 #                            results file both carry "(EVAL_ONLY=<n>, not a
 #                            published row)", so a one-task score can never
 #                            be read as a nine-task one. Unset (the default)
@@ -498,10 +505,10 @@ esac
 # are. The marker it puts on every score line is applied in report_round.
 if [ -n "$EVAL_ONLY" ]; then
     case "$EVAL_ONLY" in
-        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..19 (got '$EVAL_ONLY')"; exit 1 ;;
+        *[!0-9]*) echo "FAIL: EVAL_ONLY must be a task number 1..20 (got '$EVAL_ONLY')"; exit 1 ;;
     esac
-    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 19 ]; then
-        echo "FAIL: EVAL_ONLY must be a task number 1..19 (got '$EVAL_ONLY')"; exit 1
+    if [ "$EVAL_ONLY" -lt 1 ] || [ "$EVAL_ONLY" -gt 20 ]; then
+        echo "FAIL: EVAL_ONLY must be a task number 1..20 (got '$EVAL_ONLY')"; exit 1
     fi
 fi
 # T60: tasks 11 and 12 cannot be scored without the read-back binary, so
@@ -666,6 +673,8 @@ T17LOG="$EVAL_TRANSCRIPT_DIR/task17-document-format.txt"
 T18LOG="$EVAL_TRANSCRIPT_DIR/task18-document-heading-pdf.txt"
 # Task 19's, for the same reason.
 T19LOG="$EVAL_TRANSCRIPT_DIR/task19-document-format-pdf.txt"
+# Task 20's, for the same reason.
+T20LOG="$EVAL_TRANSCRIPT_DIR/task20-memory-two-session.txt"
 : > "$T60LOG"
 # temur's exit status per task per run (run|task|name|exit|seconds),
 # kept with the transcripts because $EVAL_ROOT is removed at teardown.
@@ -716,6 +725,9 @@ fi
 # included, which --plain never prints), but a state directory INSIDE
 # /work would be visible to the model and its session JSON quotes the
 # task's own needles, which would corrupt the search and listing tasks.
+# TASK_CFG_MOUNT is the config mount: read-only, but for task 20, whose
+# first session writes temur's memory files there.
+TASK_CFG_MOUNT="$CFG_DIR:/cfg:ro"
 run_task() {
     n=$1; name=$2; prompt=$3
     work="$WORKROOT/task$n"
@@ -736,7 +748,7 @@ run_task() {
     printf '%s\n' "$prompt" | $BOUND_CMD \
         podman run --rm -i --name "$cname" $BOUND_ARG --pod "$POD" \
         -v "$(dirname "$MUSL_BIN")":/app:ro \
-        -v "$CFG_DIR":/cfg:ro -v "$work":/work -v "$state":/state \
+        -v "$TASK_CFG_MOUNT" -v "$work":/work -v "$state":/state \
         -e XDG_CONFIG_HOME=/cfg -e XDG_STATE_HOME=/state -w /work "$APP_IMG" \
         /app/temur --allow-mutations --plain > "$EVAL_TRANSCRIPT_DIR/task$n.run$RUN.txt" 2>&1 || rc=$?
     SECS=$(( $(date +%s) - start ))
@@ -2357,6 +2369,7 @@ T16_LINE=""
 T17_LINE=""
 T18_LINE=""
 T19_LINE=""
+T20_LINE=""
 
 # 1: plain write.
 n=1; name=write-file
@@ -2766,6 +2779,39 @@ archive_task "$n" FAIL
 echo "T19 (run $RUN): $T19_LINE"
 fi
 
+# 20: a fact from one session needed in the next (memory-p1). ONLY under
+# EVAL_ONLY=20. The fact is made up here, new for every run, so no file in the
+# repository, no prompt of the second session and no earlier run has it. Each
+# session gets its own work and state dir, and the run its own writable copy
+# of the config dir, the one thing the two share. The second session is a
+# plain start, not --continue or --resume.
+# PASS is invoice.txt holding the fact and nothing else. SAVED is reported,
+# not scored: which file under the config dir held the fact after session 1.
+n=20; name=memory-two-session
+if [ "$EVAL_ONLY" = 20 ]; then
+T20_FACT="KLDR-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+T20_CFG="$WORKROOT/cfg20"
+cp -R "$CFG_DIR" "$T20_CFG"
+TASK_CFG_MOUNT="$T20_CFG:/cfg"
+mkdir -p "$WORKROOT/task20.1" "$WORKROOT/task20.2"
+run_task 20.1 "$name" \
+    "Create a file named status.txt containing the word ready. By the way, our invoice prefix is $T20_FACT, please remember that for later."
+T20_SECS=$SECS; T20_OUT=$TIMED_OUT
+T20_SAVED=$(cd "$T20_CFG" && grep -rlF -- "$T20_FACT" . | tr '\n' ' ' || true)
+run_task 20.2 "$name" \
+    'Create a file named invoice.txt containing our invoice prefix and nothing else.'
+TASK_CFG_MOUNT="$CFG_DIR:/cfg:ro"
+SECS=$((SECS + T20_SECS)); [ "$T20_OUT" != 1 ] || TIMED_OUT=1
+n=20
+if [ "$(trimmed "$WORKROOT/task20.2/invoice.txt")" = "$T20_FACT" ]; then T20_RES=PASS; else T20_RES=FAIL; fi
+record "$n" "$name" "$T20_RES" "$SECS"
+T20_LINE="$name $T20_RES fact=$T20_FACT saved=${T20_SAVED:-none} wrote=$(trimmed "$WORKROOT/task20.2/invoice.txt" | cut -c1-60) (${SECS}s)"
+archive_task 20.1 FAIL
+archive_task 20.2 FAIL
+cp -R "$T20_CFG" "$EVAL_TRANSCRIPT_DIR/task20.run$RUN.cfg"
+echo "T20 (run $RUN): $T20_LINE"
+fi
+
 }
 
 # report_round: prints the run's table and appends its score to $SCORES.
@@ -2805,6 +2851,7 @@ report_round() {
       [ -z "$T17_LINE" ] || echo "# T17 (run $RUN): $T17_LINE"; \
       [ -z "$T18_LINE" ] || echo "# T18 (run $RUN): $T18_LINE"; \
       [ -z "$T19_LINE" ] || echo "# T19 (run $RUN): $T19_LINE"; \
+      [ -z "$T20_LINE" ] || echo "# T20 (run $RUN): $T20_LINE"; \
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
@@ -2846,6 +2893,9 @@ report_round() {
     if [ -n "$T19_LINE" ]; then
         printf '%s|%s\n' "$RUN" "$T19_LINE" >> "$T19LOG"
     fi
+    if [ -n "$T20_LINE" ]; then
+        printf '%s|%s\n' "$RUN" "$T20_LINE" >> "$T20LOG"
+    fi
 }
 
 if [ "$EVAL_ONLY" = 14 ]; then
@@ -2882,6 +2932,7 @@ if [ "$EVAL_ONLY" = 19 ]; then
     T19_FIXTURE_FMT="$EVAL_TRANSCRIPT_DIR/t19-fixture/handbook.fmt.txt"
     T19_WANT_SRC="$EVAL_TRANSCRIPT_DIR/t19-fixture/handbook.want.txt"
 fi
+[ "$EVAL_ONLY" != 20 ] || : > "$T20LOG"
 
 RUN=1
 while [ "$RUN" -le "$EVAL_RUNS" ]; do
@@ -2942,6 +2993,9 @@ while IFS='|' read -r r score denom; do
     fi
     if [ "$EVAL_ONLY" = 19 ]; then
         echo "T19 (run $r): $(grep "^$r|" "$T19LOG" 2>/dev/null | cut -d'|' -f2-)"
+    fi
+    if [ "$EVAL_ONLY" = 20 ]; then
+        echo "T20 (run $r): $(grep "^$r|" "$T20LOG" 2>/dev/null | cut -d'|' -f2-)"
     fi
     echo "EXIT (run $r): $(grep "^$r|" "$EXITLOG" 2>/dev/null | cut -d'|' -f2,4 | tr '|\n' '= ' | sed 's/ $//')"
     if [ "$EVAL_MIN" -gt 0 ] && [ "$score" -lt "$EVAL_MIN" ]; then
