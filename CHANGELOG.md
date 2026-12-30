@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.49.3 - 2026-12-30
 
 - `write` over an existing text file now refuses, on most file systems,
   if the path no longer holds the file this session last read or wrote,

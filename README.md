@@ -35,7 +35,7 @@ and [docs/COMPARISON.md](docs/COMPARISON.md).
   shared libraries, so it loads on old x86 machines, armv7 industrial
   controllers, OpenWrt-class devices, `FROM scratch` containers, and
   rescue/initramfs environments. The v0.49.2 binaries measure
-  8,958,284 bytes on i686 and 10,588,488 bytes on x86_64: the PDF,
+  8,960,844 bytes on i686 and 10,592,776 bytes on x86_64: the PDF,
   spreadsheet and document parsers are compiled in, the price of
   reading documents with nothing installed.
 - Offline is a first-class mode. The OpenAI-compatible provider runs
