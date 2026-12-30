@@ -145,6 +145,7 @@ impl Tool for ReadTool {
         let max_bytes = MAX_BYTES.min(body_cap);
 
         let file = std::fs::File::open(&path).map_err(|e| ToolError::failed(e.to_string()))?;
+        let id = super::safe_write::FileId::of(&file);
         let reader = std::io::BufReader::new(file);
         let mut raw: Vec<String> = Vec::new();
         let mut bytes: u64 = 0;
@@ -272,7 +273,7 @@ impl Tool for ReadTool {
             output.insert_str(0, "[unchanged: identical to your previous read of this file]\n");
         }
         // T19: a successful file read arms write's read-first check.
-        ctx.record_read(&path);
+        ctx.record_read(&path, id);
         // redirect-wipe-p1: a document the model has now seen is watched by
         // later bash calls, which say if a command empties, changes or
         // removes it. Only documents: a .txt or .py overwritten by bash is

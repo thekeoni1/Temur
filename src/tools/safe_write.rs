@@ -102,6 +102,49 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
     (a.dev(), a.ino()) == (b.dev(), b.ino())
 }
 
+/// write-ident-p1: which file it is, not where it is. Kept for each file the
+/// session reads or writes, so `write` can tell when its path leads to
+/// another one. With the time the file was created, where that is known:
+/// ext4 gives a removed file's inode number to a next new one, so the
+/// second of two saves by rename can have the number of the file read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FileId {
+    dev: u64,
+    ino: u64,
+    born: [u32; 3],
+}
+
+impl FileId {
+    /// All zeros if fstat fails. Two such are equal, so the check would let
+    /// the write through; accepted, since fstat on a file that is open does
+    /// not fail in practice.
+    pub fn of(f: &File) -> FileId {
+        f.metadata().map(|m| FileId { dev: m.dev(), ino: m.ino(), born: born(f) }).unwrap_or_default()
+    }
+}
+
+/// When `f` was created. By system call: std has no creation time on musl,
+/// so the release would lack a check that the debug build has, and libc has
+/// statx for musl only when built with `musl_v1_2_3`.
+fn born(f: &File) -> [u32; 3] {
+    let mut buf = [0u32; 64];
+    // SAFETY: `f` is open, the path is empty and `buf` has the 256 bytes of
+    // the kernel's `struct statx`.
+    let got = unsafe {
+        libc::syscall(libc::SYS_statx, f.as_raw_fd(), c"".as_ptr(), libc::AT_EMPTY_PATH, STATX_BTIME, buf.as_mut_ptr())
+    };
+    birth_in(got == 0, &buf)
+}
+
+const STATX_BTIME: u32 = 0x800;
+
+/// `stx_btime` (byte 80: seconds, nanoseconds) of a `struct statx`. Zeros if
+/// the call failed (a kernel before statx, a sandbox) or `stx_mask` says that
+/// the file system has no creation time: then device and inode decide alone.
+fn birth_in(ok: bool, buf: &[u32; 64]) -> [u32; 3] {
+    if ok && buf[0] & STATX_BTIME != 0 { [buf[20], buf[21], buf[22]] } else { [0; 3] }
+}
+
 /// text-swap-p1: an existing file found once and held, so every later step
 /// is about that file and that directory, whatever the path leads to by
 /// then.
@@ -147,6 +190,10 @@ impl Target {
 
     pub fn metadata(&self) -> io::Result<Metadata> {
         self.held.metadata()
+    }
+
+    pub fn id(&self) -> FileId {
+        FileId::of(&self.held)
     }
 
     /// The held file, opened with `flags`; `None` when its name in its

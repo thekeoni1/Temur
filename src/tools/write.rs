@@ -65,10 +65,22 @@ pub(crate) fn refuse_broken_link(path: &std::path::Path, tool: &str) -> Result<(
 /// T19 read-first enforcement: the write prompt has always promised this
 /// failure; for weak models the promise must be real. New files are
 /// unaffected.
+///
+/// write-ident-p1: a path that was read may hold another file by now, moved
+/// or renamed there by something else; that one has not been read. Not asked
+/// for a document: only temur's own last write of one is ever replaced.
 fn read_first(path: &std::path::Path, existed: bool, ctx: &ToolCtx) -> Result<(), ToolError> {
     if existed && !ctx.was_read(path) {
         return Err(ToolError::failed(format!(
             "{} exists but has not been read in this session. Read it first, or use edit for targeted changes.",
+            path.display()
+        )));
+    }
+    let is_document = path.extension().and_then(|e| e.to_str()).is_some_and(super::office::is_document);
+    // A path that cannot be held is left to `write_text`, which says why.
+    if existed && !is_document && super::safe_write::Target::find(path).is_ok_and(|t| !ctx.may_replace_held(&t, false)) {
+        return Err(ToolError::failed(format!(
+            "{} is not the file this session last read or wrote; nothing was written. Read it, then write again.",
             path.display()
         )));
     }
@@ -266,7 +278,7 @@ fn write_text(ctx: &mut ToolCtx, path: &std::path::Path, existed: bool, is_docum
         // Asked about once it is open too, before it has any content, as a
         // new document is.
         let (real, f) = create_checked(ctx, path, &mut |f| fill(f).map(Ok))?;
-        ctx.record_held(&real, f.metadata().ok().filter(|_| is_document));
+        ctx.record_held(&real, safe_write::FileId::of(&f), f.metadata().ok().filter(|_| is_document));
         return Ok(());
     }
     let mut target = ctx.hold(path, "write")?;
@@ -275,7 +287,7 @@ fn write_text(ctx: &mut ToolCtx, path: &std::path::Path, existed: bool, is_docum
     }
     let result = safe_write::replace_existing(&mut target, "write", &mut fill);
     if result.is_ok() || (is_document && matches!(result, Err(WriteError::Incomplete { .. }))) {
-        ctx.record_held(&target.real, target.metadata().ok().filter(|_| is_document));
+        ctx.record_held(&target.real, target.id(), target.metadata().ok().filter(|_| is_document));
     }
     result.map_err(|e| {
         ToolError::failed(match e {
@@ -329,7 +341,7 @@ pub(crate) fn save_document(
     // failed) partial, so the next write replaces it directly.
     let m = file.metadata().map_err(|e| ToolError::failed(e.to_string()))?;
     let len = m.len();
-    ctx.record_held(&real, Some(m));
+    ctx.record_held(&real, super::safe_write::FileId::of(&file), Some(m));
     result.map(|()| len)
 }
 

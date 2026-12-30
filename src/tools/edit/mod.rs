@@ -156,7 +156,7 @@ impl Tool for EditTool {
         // ambiguous, block-anchor on an unread file) says nothing about what
         // the model has seen, and recording it let the refused block-anchor
         // edit apply on its resend (bypass probe, 2026-10-01).
-        ctx.record_held(&target.real, None);
+        ctx.record_held(&target.real, target.id(), None);
         Ok(ToolOutput {
             title: p.file_path,
             output: format!("Edited {} ({count} replacement(s))", path.display()),
@@ -307,7 +307,7 @@ impl EditTool {
                 new_content.push_str(&replacement);
                 new_content.push_str(&content[range.end..]);
                 write_edited(path, target, new_content.as_bytes())?;
-                ctx.record_held(&target.real, None); // T19/F27: see execute
+                ctx.record_held(&target.real, target.id(), None); // T19/F27: see execute
                 let note = match matcher {
                     matchers::Matcher::LineTrimmed => "whitespace-tolerant match",
                     matchers::Matcher::BlockAnchor => {

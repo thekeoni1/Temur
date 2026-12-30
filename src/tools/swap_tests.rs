@@ -79,7 +79,7 @@ impl Tree {
     fn read_both(&mut self) {
         for d in ["a", "z"] {
             let p = self.at(d);
-            self.ctx.record_read(&p);
+            self.ctx.record_read(&p, id(&p));
         }
     }
 
@@ -103,6 +103,10 @@ impl Tree {
         let input = json!({"filePath": self.at("cur"), "oldString": "alpha", "newString": "beta"});
         done(EditTool.execute(input, &mut self.ctx))
     }
+}
+
+fn id(p: &Path) -> super::safe_write::FileId {
+    super::safe_write::FileId::of(&std::fs::File::open(p).unwrap())
 }
 
 fn done(r: Result<super::ToolOutput, super::ToolError>) -> Result<String, String> {
@@ -171,7 +175,7 @@ fn a_text_write_switched_after_its_checks_replaces_no_other_file() {
         let (switch, mine) = switch(how);
         let mut t = Tree::new("txt");
         let (root, p) = (t.root.clone(), t.at("a"));
-        t.ctx.record_read(&p);
+        t.ctx.record_read(&p, id(&p));
         at("checked", move || switch(&root));
         let r = t.write("new");
         assert_eq!(std::fs::read_to_string(t.at("z")).unwrap(), OLDER);

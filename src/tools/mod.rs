@@ -320,7 +320,9 @@ pub struct ToolCtx {
     /// session read it, so a resumed session must re-read before
     /// overwriting. This set answers write's "may overwrite"; edit's
     /// approximate match asks `shown` instead (F28).
-    read_paths: std::collections::HashSet<PathBuf>,
+    /// write-ident-p1: with each path, which file was there, so a different
+    /// file put there since is not taken for the one read.
+    read_paths: std::collections::HashMap<PathBuf, safe_write::FileId>,
     /// T63 P2b: per canonical path, the identity of the last successful file
     /// read ([`ReadKey`]), so an identical read of an unchanged file can say
     /// so. Starts empty, like `read_paths`, and for the same reason.
@@ -402,7 +404,7 @@ impl ToolCtx {
             output_cap: MAX_OUTPUT_CHARS,
             redact_key: None,
             walk_limits: None,
-            read_paths: std::collections::HashSet::new(),
+            read_paths: std::collections::HashMap::new(),
             last_reads: std::collections::HashMap::new(),
             own_document_writes: std::collections::HashMap::new(),
             document_redirects: std::collections::HashMap::new(),
@@ -644,16 +646,20 @@ impl ToolCtx {
 
     /// Record that this session has seen `path`'s current content.
     /// Canonicalized so `./a.txt`, `a.txt`, and a symlinked spelling agree;
-    /// the fallback (path as resolved) only matters in a delete race.
-    pub fn record_read(&mut self, path: &std::path::Path) {
+    /// the fallback (path as resolved) only matters in a delete race. `id`
+    /// is the file `read` opened at that path. A text's content came from
+    /// it. A document's did not (its text is extracted by path, before), and
+    /// nothing asks about a document's `id`.
+    pub(crate) fn record_read(&mut self, path: &std::path::Path, id: safe_write::FileId) {
         self.read_paths
-            .insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+            .insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()), id);
     }
 
-    /// Whether [`ToolCtx::record_read`] has seen this path.
+    /// Whether [`ToolCtx::record_read`] has seen this path, whichever file
+    /// is there now.
     pub fn was_read(&self, path: &std::path::Path) -> bool {
         self.read_paths
-            .contains(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+            .contains_key(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
     }
 
     /// T63 P2b: record this file read and say whether it repeats the
@@ -748,21 +754,23 @@ impl ToolCtx {
         self.rule_refusal(&verdict).map_or(Ok(target), Err)
     }
 
-    /// Whether the held file may be overwritten: [`ToolCtx::was_read`], and
-    /// for a document that it is temur's own last write.
+    /// Whether the held file may be overwritten: it is the one this session
+    /// last read or wrote at that path, or, for a document, temur's own last
+    /// write there.
     pub(crate) fn may_replace_held(&self, target: &safe_write::Target, is_document: bool) -> bool {
-        self.read_paths.contains(&target.real)
-            && (!is_document || target.metadata().is_ok_and(|m| self.is_own(&target.real, &m)))
+        self.read_paths.get(&target.real).is_some_and(|id| {
+            if is_document { target.metadata().is_ok_and(|m| self.is_own(&target.real, &m)) } else { *id == target.id() }
+        })
     }
 
     /// Record the file temur has just written at `real`, a path with no link
     /// in it, as read, and as temur's own document when given `own`, its
-    /// metadata.
-    pub(crate) fn record_held(&mut self, real: &std::path::Path, own: Option<std::fs::Metadata>) {
+    /// metadata. `id` is the file as it is after temur's own rename.
+    pub(crate) fn record_held(&mut self, real: &std::path::Path, id: safe_write::FileId, own: Option<std::fs::Metadata>) {
         if let Some(m) = own {
             self.own_document_writes.insert(real.to_path_buf(), DocumentStamp::of(&m));
         }
-        self.read_paths.insert(real.to_path_buf());
+        self.read_paths.insert(real.to_path_buf(), id);
     }
 
     /// F28: record that a read showed lines `first..=last` of `path`, which
@@ -2097,7 +2105,7 @@ mod tests {
         std::fs::write(&p, "one").unwrap();
         let mut ctx = ToolCtx::new(dir.path().to_path_buf());
         assert!(!ctx.is_own_document_write(&p));
-        ctx.record_held(&p.canonicalize().unwrap(), std::fs::metadata(&p).ok());
+        ctx.record_held(&p.canonicalize().unwrap(), Default::default(), std::fs::metadata(&p).ok());
         assert!(ctx.is_own_document_write(&p));
         std::fs::write(&p, "one and more").unwrap();
         assert!(!ctx.is_own_document_write(&p));

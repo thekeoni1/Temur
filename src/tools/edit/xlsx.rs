@@ -185,7 +185,7 @@ pub(super) fn edit(ctx: &mut ToolCtx, p: &Params, path: &Path) -> Result<ToolOut
     })?;
 
     // As a text edit: an applied edit arms write's read-first check.
-    ctx.record_held(&target.real, None);
+    ctx.record_held(&target.real, target.id(), None);
     let mut output = format!(
         "Edited {} in place: {} cell(s) changed ({}).",
         path.display(),
