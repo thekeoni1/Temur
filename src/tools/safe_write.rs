@@ -592,6 +592,42 @@ mod tests {
         assert!(names_need_through(b"security.selinux\0trusted.y\0"));
     }
 
+    /// write-ident-p1: no creation time where the call failed or the file
+    /// system has none; device and inode are compared all the same.
+    #[test]
+    fn a_file_without_a_creation_time_is_told_by_device_and_inode() {
+        let mut buf = [7u32; 64];
+        (buf[0], buf[20], buf[21], buf[22]) = (STATX_BTIME | 1, 1, 2, 3);
+        assert_eq!(birth_in(true, &buf), [1, 2, 3]);
+        assert_eq!(birth_in(false, &buf), [0; 3]);
+        buf[0] = !STATX_BTIME;
+        assert_eq!(birth_in(true, &buf), [0; 3]);
+        // procfs has none.
+        let (a, b) = (File::open("/proc/self/stat").unwrap(), File::open("/proc/self/status").unwrap());
+        assert_eq!(born(&a), [0; 3]);
+        assert_eq!(FileId::of(&a), FileId::of(&a));
+        assert_ne!(FileId::of(&a), FileId::of(&b));
+    }
+
+    /// write-ident-p1: the kernel's answer is read from the right place: the
+    /// creation time stays when the file changes, and std, where it has one
+    /// (not on musl), gives the same.
+    #[test]
+    fn the_creation_time_is_the_kernels() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a");
+        std::fs::write(&p, "one").unwrap();
+        let id = FileId::of(&File::open(&p).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&p, "two, in place").unwrap();
+        let f = File::open(&p).unwrap();
+        assert_eq!(FileId::of(&f), id);
+        if let Ok(t) = f.metadata().unwrap().created() {
+            let t = t.duration_since(std::time::UNIX_EPOCH).unwrap();
+            assert_eq!(id.born, [t.as_secs() as u32, (t.as_secs() >> 32) as u32, t.subsec_nanos()]);
+        }
+    }
+
     /// A writer that fails after a few bytes on chosen passes.
     struct Flaky<'a> {
         out: &'a std::cell::RefCell<Vec<u8>>,

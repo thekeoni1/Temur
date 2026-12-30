@@ -7800,3 +7800,162 @@ fn each_document_is_created_and_rewritten_through_a_directory_link() {
         assert_eq!(std::fs::read_dir(dir.path().join("real")).unwrap().count(), 1, "{name}");
     }
 }
+
+// --- write-ident-p1: write replaces the file it read ------------------------
+
+/// What another program does to `p` after this session read or wrote it.
+fn outside(how: &str, p: &std::path::Path) {
+    let new = p.with_file_name("save.tmp");
+    let save = |text: &str| {
+        std::fs::write(&new, text).unwrap();
+        std::fs::rename(&new, p).unwrap();
+    };
+    match how {
+        "nothing" => {}
+        "rewrite in place" => std::fs::write(p, "theirs, longer").unwrap(),
+        "move away and back" => {
+            std::fs::rename(p, &new).unwrap();
+            std::fs::rename(&new, p).unwrap();
+        }
+        "rename over" => save("theirs"),
+        // ext4 gives the number of the file read to the second new one here,
+        // and to the new file below.
+        "rename over twice" => {
+            save("between");
+            save("theirs");
+        }
+        "delete and create" => {
+            std::fs::remove_file(p).unwrap();
+            std::fs::write(p, "theirs").unwrap();
+        }
+        _ => panic!("{how}"),
+    }
+}
+
+/// `r.txt`, last seen by this session's `last` call, then changed as `how`.
+fn seen_then_changed(last: &str, how: &str) -> (tempfile::TempDir, Registry, ToolCtx, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = Registry::standard();
+    let mut ctx = ctx_in(dir.path());
+    let p = dir.path().join("r.txt");
+    std::fs::write(&p, "older text").unwrap();
+    run(&reg, &mut ctx, "read", json!({"filePath": p})).unwrap();
+    match last {
+        "read" => {}
+        "write" => drop(run(&reg, &mut ctx, "write", json!({"filePath": p, "content": "first"})).unwrap()),
+        "edit" => drop(run(&reg, &mut ctx, "edit", json!({"filePath": p, "oldString": "older", "newString": "new"})).unwrap()),
+        _ => panic!("{last}"),
+    }
+    // Longer than the clock step a creation time is rounded to.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    outside(how, &p);
+    (dir, reg, ctx, p)
+}
+
+/// `write` says so, changes nothing, and works after a new read.
+fn refused_until_read(last: &str, how: &str) {
+    let (dir, reg, mut ctx, p) = seen_then_changed(last, how);
+    let input = json!({"filePath": p, "content": "mine"});
+    let err = run(&reg, &mut ctx, "write", input.clone()).map(|o| o.output).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        format!("{} is not the file this session last read or wrote; nothing was written. Read it, then write again.", p.display()),
+        "{last}, {how}"
+    );
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs", "{last}, {how}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "{last}, {how}");
+    run(&reg, &mut ctx, "read", json!({"filePath": p})).unwrap();
+    run(&reg, &mut ctx, "write", input).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine", "{last}, {how}");
+}
+
+#[test]
+fn write_refuses_another_file_renamed_onto_the_path() {
+    for last in ["read", "write", "edit"] {
+        refused_until_read(last, "rename over");
+    }
+}
+
+/// The inode number of the file read is often in use again. Ten tries, as
+/// it is not on every file system or every time.
+#[test]
+fn write_refuses_a_second_save_by_rename() {
+    (0..10).for_each(|_| refused_until_read("read", "rename over twice"));
+}
+
+/// As above.
+#[test]
+fn write_refuses_a_file_deleted_and_created_anew() {
+    (0..10).for_each(|_| refused_until_read("read", "delete and create"));
+}
+
+/// The same file, whatever is in it now, is replaced as before.
+#[test]
+fn write_still_replaces_the_file_it_read_wrote_or_edited() {
+    for last in ["read", "write", "edit"] {
+        for how in ["nothing", "rewrite in place", "move away and back"] {
+            let (_dir, reg, mut ctx, p) = seen_then_changed(last, how);
+            if let Err(e) = run(&reg, &mut ctx, "write", json!({"filePath": p, "content": "mine"})) {
+                panic!("{last}, {how}: {e}");
+            }
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "mine", "{last}, {how}");
+        }
+    }
+}
+
+/// A read by one name counts for a write by another, through a link.
+#[test]
+fn write_asks_about_the_file_behind_a_link() {
+    for (read, write) in [("link.txt", "r.txt"), ("r.txt", "link.txt")] {
+        for how in ["nothing", "rename over"] {
+            let dir = tempfile::tempdir().unwrap();
+            let reg = Registry::standard();
+            let mut ctx = ctx_in(dir.path());
+            let p = dir.path().join("r.txt");
+            std::fs::write(&p, "older").unwrap();
+            std::os::unix::fs::symlink("r.txt", dir.path().join("link.txt")).unwrap();
+            run(&reg, &mut ctx, "read", json!({"filePath": read})).unwrap();
+            outside(how, &p);
+            let done = run(&reg, &mut ctx, "write", json!({"filePath": write, "content": "mine"}));
+            let want = if how == "nothing" { "mine" } else { "theirs" };
+            assert_eq!(done.is_ok(), how == "nothing", "{read}, {write}, {how}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), want, "{read}, {write}, {how}");
+            assert!(dir.path().join("link.txt").is_symlink());
+        }
+    }
+}
+
+/// A document is never refused for this: another program's is left as it is
+/// and the new one goes beside it, as before.
+#[test]
+fn a_document_renamed_onto_the_path_is_kept_and_the_new_one_saved_beside() {
+    for (tool, name) in [("write", "r.xlsx"), ("write", "r.docx"), ("spreadsheet", "r.xlsx")] {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = Registry::standard();
+        let mut ctx = ctx_in(dir.path());
+        let (p, other) = (dir.path().join(name), dir.path().join(format!("other-{name}")));
+        for f in [&p, &other] {
+            run(&reg, &mut ctx_in(dir.path()), "write", json!({"filePath": f, "content": "a,7\n"})).unwrap();
+        }
+        run(&reg, &mut ctx, "read", json!({"filePath": p})).unwrap();
+        let theirs = std::fs::read(&other).unwrap();
+        std::fs::rename(&other, &p).unwrap();
+        let input = match tool {
+            "spreadsheet" => json!({"filePath": p, "sheets": [{"name": "S", "rows": [["b"]]}]}),
+            _ => json!({"filePath": p, "content": "b,8\n"}),
+        };
+        let out = run(&reg, &mut ctx, tool, input).unwrap_or_else(|e| panic!("{tool} {name}: {e}")).output;
+        assert!(out.contains("saved as a new file"), "{out}");
+        assert!(std::fs::read(&p).unwrap() == theirs, "{tool} {name}: their document was changed");
+    }
+}
+
+/// Refused before the user is asked, as an unread file is.
+#[test]
+fn write_does_not_ask_before_refusing_another_file() {
+    let (_dir, reg, mut ctx, p) = seen_then_changed("read", "rename over");
+    let (asked, _answer) = counting_approver(&mut ctx);
+    run(&reg, &mut ctx, "write", json!({"filePath": p, "content": "mine"})).unwrap_err();
+    assert_eq!(asked.get(), 0);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "theirs");
+}

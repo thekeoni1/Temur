@@ -184,6 +184,23 @@ fn a_text_write_switched_after_its_checks_replaces_no_other_file() {
     });
 }
 
+/// Another program saved its own version by a rename after `write`'s checks:
+/// that version stays, and `write` says that it happened while it ran.
+#[test]
+fn a_file_replaced_while_write_runs_is_not_overwritten() {
+    let mut t = Tree::new("txt");
+    let p = t.at("a");
+    t.ctx.record_read(&p, id(&p));
+    at("checked", move || {
+        std::fs::write(p.with_extension("save"), "theirs").unwrap();
+        std::fs::rename(p.with_extension("save"), &p).unwrap();
+    });
+    let r = t.write("new");
+    assert_eq!(std::fs::read_to_string(t.at("a")).unwrap(), "theirs");
+    is_changed(&r.unwrap_err(), "write");
+    no_temps(&t.root);
+}
+
 /// The same for a document written as text: read, but not temur's own.
 #[test]
 fn a_document_written_as_text_replaces_no_document_of_the_users() {
