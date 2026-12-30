@@ -2210,12 +2210,13 @@ For a text file, it must still be the same file:
 
 This happens when something else put a new file at the path: many editors
 when they save, and `sed -i`, `patch` or `git checkout`, also when the
-model runs them through bash. Reading the file again is enough. On a file
-system that keeps no creation time, a new file can get the old file's
-inode number, and then `write` does not notice it. A program that rewrites
-the same file in place is not detected, and `write` then replaces what it
-wrote. In a container, the first change to a file that came with the image
-can cause this refusal although it is the same file.
+model runs them through bash. Reading the file again is enough. Where the
+file system keeps no creation time, or the kernel or a sandbox does not
+report it, a new file can get the old file's inode number, and then
+`write` does not notice it. A program that rewrites the same file in place
+is not detected, and `write` then replaces what it wrote. In a container,
+the first change to a file that came with the image can cause this refusal
+although it is the same file.
 Edit's approximate block-anchor match (oldString's first and last lines
 found in the file, its middle differing) is held to a stricter rule
 since v0.38.3: it splices only inside lines a `read` showed in this
