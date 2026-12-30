@@ -84,7 +84,7 @@ codegen-units = 1
 # tools/edit/xlsx.rs, so a slower document read or write is the whole
 # runtime cost, and it was measured before adopting this. Together they save
 # about 330 KB of the i686 binary, which scripts/release.sh holds under
-# 9,000,000 bytes. A bare name matches every version in the tree (quick-xml
+# 9,250,000 bytes. A bare name matches every version in the tree (quick-xml
 # is there twice, both under document code). Opt-level s and z for
 # everything build smaller still, but are not adopted until their runtime
 # cost is measured.
