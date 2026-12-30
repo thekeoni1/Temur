@@ -23347,3 +23347,189 @@ i686 asset is 41,716 bytes under the 9,000,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.49.3 ship record
+
+2026-12-30. **`write` checks that a text file is the one it knows, shipped
+at tag `v0.49.3`.** A PATCH release: no new option. No system prompt, tool
+description or schema changes. The range is `v0.49.2..d906ae9`, 7 commits.
+
+5 of them were already on main, pushed in earlier steps:
+
+- the v0.49.2 ship record: `906c0e6`
+- the write check, with its tests and docs, 4 commits: `dab476b`,
+  `a2b74a5`, `3ac6941`, `18ffc13`
+
+The last two were pushed together with the tag: the release docs
+(`621edbc`) and the bump (`d906ae9`), which the tag is on. The release
+branch was not pushed. Over the whole range 16 files changed, 542
+insertions and 46 deletions; under `src/`, 7 files, 149 insertions and 24
+deletions; under `tests/`, 1 file, 159 insertions.
+
+- **`write` refuses another file:** for each file it reads or writes,
+  the session now remembers the device, the inode number and the
+  creation time. `write` over an existing text file compares them before
+  it asks for approval, and again on the file it holds, before it writes
+  the new content. If they differ, it writes nothing. On some file
+  systems another file can go unnoticed; see the end of this record.
+  Before, `write` remembered only the path, and replaced the other file
+  without a word.
+- **Prompts:** `src/prompt.rs`, `src/tools/prompts` and every tool's name,
+  descriptions and schema are unchanged since v0.49.2, so the prompt floor
+  was not measured again. There is one new refusal text, "is not the file
+  this session last read or wrote", in `src/tools/write.rs`.
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only
+  the version.
+- **CHANGELOG:** one bullet.
+- **ROADMAP:** the finished item, "Write checks the file it read", was
+  removed from the queue.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 2466 s; the nine took 918 s (2372 s and
+984 s in v0.49.2's run). Outside the nine:
+
+- resume-feedback (D22) passed in 164 s (580 s in v0.49.2's run).
+- memo-docx passed in 261 s (170 s).
+- summary-pdf passed in 342 s (308 s).
+- pdf-section (T62, task 13) failed after 755 s; it passed in 303 s in
+  v0.49.2's run. The model searched the compressed PDF with `grep` through
+  bash and answered that the section does not exist. It called no `write`
+  or `edit`.
+- T59 find-needle printed `glob=none none` (informational).
+
+A search of the transcripts and the eval log for the new `write` refusal
+and for the permission, key guard, input-check and changed-file refusal
+texts found none. The transcripts show 2 `edit` and 6 `write` calls that
+ran, and no failed call. A transcript prints a failed call's error, but
+only the title of a successful one.
+
+Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's own
+server in a `--network none` pod
+(`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+`--reasoning off --cache-ram 0`), on CPU, with 1 slot. The eval ran on a
+copy of the staged asset, same sha256 (`e1943e08...`). No llama-server
+process, no temur-llama container and nothing on :8080 before or after.
+
+### Sizes
+
+| asset | bytes | MB | v0.49.2 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,960,844 | 8.96 | 8,958,284 | +2,560 | 1,039,156 under |
+| x86_64 | 10,592,776 | 10.59 | 10,588,488 | +4,288 | 592,776 over |
+| aarch64 | 8,615,144 | 8.62 | 8,612,200 | +2,944 | 1,384,856 under |
+| armv7 | 8,288,392 | 8.29 | 8,286,984 | +1,408 | 1,711,608 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 39,156 bytes under the 9,000,000 check.
+
+### Gates
+
+- **release.sh at `d906ae9`:** in a pty, exited 0. It printed "OK: 20
+  suites", with 63 test-result lines summing to 4,011 passed and 0
+  failed (3,987 in v0.49.2). No compiler warnings; the only warning lines
+  are podman's expected linux/386 platform line (48). 4/4 artifacts were
+  gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Final release.sh at the tag:** exited 0 at the first attempt with the
+  same counts. The `SHA256SUMS` made from its binaries is byte-identical
+  to the gate's (sha256 `907462dc...`), so the shipped binaries are the
+  gated and evaluated ones.
+- **Fresh builds:** before each of the two runs the times of `src/lib.rs`
+  and `src/main.rs` were updated. The i686 debug binary and the four
+  release binaries were all linked after that, and the hashes were taken
+  from the build output.
+- **Nothing on :8080** in any sample taken during the two gates.
+- **Memory:** lowest samples 11,941 MiB (size build), 12,154 MiB (gate),
+  12,024 MiB (final gate) and 12,088 MiB (eval).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.49.3` points at `d906ae9`, tag object
+  `43ccff31b8a6e632d9ab62936c95a578e365b705`. The message, passed from a
+  file, is:
+
+      temur v0.49.3 - write over a text file checks that it is the file last read or written
+
+- **Push:** main moved `18ffc13..d906ae9` and the tag was added in the
+  same push. The remote carries 85 tags.
+- **CI:** run 52808008438 on `d906ae9` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.49.3`, release id
+  504339167.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.49.3 section body (375 bytes); the
+    body GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG, the gate, the tag and the release are all
+  2026-12-30; GitHub gives the publication time as 2026-12-30T18:16:33Z.
+- **Order of publication:** the push came about 17 minutes before the
+  release, while CI and the final gate ran. In that time the README
+  one-liner on main named a version with no assets to download.
+- **Installer:** the script the README one-liner names, fetched from the
+  tag and byte-identical to the repository's copy, was run into a fresh
+  HOME. It downloaded the x86_64 asset and printed "checksum verified.",
+  the installed `temur --version` read `temur 0.49.3`, and the binary is
+  byte-identical to the staged one.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `e1943e0874ca724b26e40334f138f582349b0b5f1fcb5570769a4a4229785fce` |
+| x86_64-unknown-linux-musl | `7f60f03437b1fae41bbb9231f3d50cd1d48b476850d02a14a23de193c5bb280e` |
+| aarch64-unknown-linux-musl | `e6e3f34e6e575aa01e510a422088f94ecf55d513dac95dd31f9cb107e0d8f04c` |
+| armv7-unknown-linux-musleabihf | `002db8c092e860b17deaf7bd68374d31f24edcf6938e833d711203c3cba84ee5` |
+| SHA256SUMS (428 bytes) | `907462dc635c93a1751b8b6339b076176307a945ff0945d33330462e269f005e` |
+
+### Rulings
+
+- **The new refusal:** the operator accepted the behavior change,
+  measured on a prototype, before it was committed.
+- **STOP 2:** planning verified the report, approved the tag message as
+  written and accepted the task 13 failure without a rerun. The operator's
+  word for the tag, push and release was relayed by planning.
+
+### Corrections
+
+- **Inode reuse:** the first wording proposed for USAGE said that a second
+  change can go unnoticed on a file system that keeps no creation time.
+  The wrong assumption was that a freed inode number is used again only
+  after a second change. One delete and create is enough. The text that
+  shipped says so.
+
+### What this release does NOT establish
+
+- **Eval:** the figure is one CPU run. No task replaces a file between a
+  read and a write; the gate's tests and the runs made before this release
+  cover that. The change in times and results is not attributed to
+  anything. Whether other builds ran during the eval was checked only at
+  its start.
+- **No creation time:** where the file system keeps none, or the kernel
+  or a sandbox does not provide the `statx` call, only device and inode
+  number are compared. A new file can get the old file's inode number,
+  and then `write` does not notice it. Network and FUSE file systems and
+  old kernels were not tested.
+- **Same clock tick:** two files with the same inode number, created
+  within one tick of the file system's clock, could look the same.
+- **Changes in place:** a program that rewrites the same file in place is
+  not detected, and `write` then replaces what it wrote.
+- **Containers:** the first change to a file that came with the image can
+  cause a refusal although it is the same file. That case was not run with
+  temur.
+- **Documents:** the check is for text files. For an existing document
+  that is not its own last write, `write` still saves beside it.
+- **Remaining gaps:** those listed for v0.49.2 on links swapped earlier,
+  the last check before the rename, moved directories and new files
+  still apply. `edit` still does not notice a program that rewrites the
+  same file in place.
+- **Assets:** no dogfood or soak of the published v0.49.3 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
