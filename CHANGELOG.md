@@ -2,6 +2,14 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- `write` over an existing text file now refuses if the path no longer
+  holds the file this session last read or wrote, for example because
+  another program saved a new file there. That includes `sed -i`, `patch`
+  or `git checkout` run through bash. Read the file again and `write`
+  works. Before, `write` replaced the other file without a word.
+
 ## v0.49.2 - 2026-12-29
 
 - `write` over an existing text file, and `edit`, no longer go through a

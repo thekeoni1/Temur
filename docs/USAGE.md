@@ -2202,6 +2202,18 @@ not seen fails with:
 
 Reading the file, an edit that applied, or having successfully written it
 earlier in the session all count as "seen". New files are unaffected.
+For a text file, it must still be the same file:
+
+```
+<path> is not the file this session last read or wrote; nothing was written. Read it, then write again.
+```
+
+This happens when something else put a new file at the path: many editors
+when they save, and `sed -i`, `patch` or `git checkout`, also when the
+model runs them through bash. Reading the file again is enough. A program
+that rewrites the same file in place is not detected, and `write` then
+replaces what it wrote. In a container, the first change to a file that
+came with the image can cause this refusal although it is the same file.
 Edit's approximate block-anchor match (oldString's first and last lines
 found in the file, its middle differing) is held to a stricter rule
 since v0.38.3: it splices only inside lines a `read` showed in this
@@ -2268,9 +2280,10 @@ content is not kept. A file the user cannot write is refused.
 Right before it changes the file, `edit` checks that no other program has
 replaced it since `edit` read it, as many editors do when they save. If one
 has, `edit` changes nothing and says to read the file again. It does not
-detect another program that rewrites the same file in place. `write` has no
-such check for a text file: once a path has been read, `write` replaces
-whatever file is at that path. `write`
+detect another program that rewrites the same file in place. `write`
+checks an existing text file in the same way, against the file this
+session last read or wrote at that path; see "write is read-first" above.
+`write`
 and `spreadsheet` refuse a symlink whose target does not exist, and a
 new file is removed again if its write fails. A FIFO or a device is written
 directly, as before. `edit` refuses a text file over 4 MiB, or an edit

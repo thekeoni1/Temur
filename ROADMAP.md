@@ -3457,15 +3457,8 @@ AnythingLLM on 2026-09-13 and kept the eight items that fit a static,
 offline, weak-model agent. Ordered by planning's preference. None is a
 v0.35.0 item; the ROADMAP text below lands with the next docs commit
 after the v0.35.0 cut. Each is measured on the twelve-task eval where
-model-facing behaviour changes; the rest are gate-only. One item below,
-"Write checks the file it read", did not come from the survey: it was
-added on 2026-12-29, after the link-swap fixes.
+model-facing behaviour changes; the rest are gate-only.
 
-- **Write checks the file it read.** `write` remembers that a path was
-  read, not which file. If another program renames or moves a different
-  file onto that same path after the read, `write` replaces it. `edit`
-  already refuses if that happens while it runs. Give `write` the same
-  check for an existing file. Gate-only.
 - **Capped memory files (from Hermes).** Two files under the config
   dir, notes and user profile, with hard character caps in the low
   thousands (Hermes: 2,200 and 1,375), injected as a frozen snapshot at
