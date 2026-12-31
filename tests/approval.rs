@@ -509,6 +509,38 @@ fn memory_makes_only_the_change_that_was_approved() {
     }
 }
 
+/// Runs `input` with a yes, after the file became `other` while the question
+/// was open, and expects the refusal that says so and an untouched file.
+fn memory_is_refused_when_the_file_becomes(other: &str, input: serde_json::Value) {
+    let (_tmp, file, reg, mut ctx) = memory("- the printer is upstairs\n");
+    let (swap, text) = (file.clone(), other.to_string());
+    ctx.approver = Some(Box::new(move |_: &ApprovalRequest| {
+        std::fs::write(&swap, &text).unwrap();
+        ApprovalAnswer::AllowOnce
+    }));
+    let err = reg.execute("memory", input, &mut ctx).unwrap_err().to_string();
+    let want = format!("{} was changed by something else; nothing was changed. Try again.", file.display());
+    assert!(err.contains(&want), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+}
+
+#[test]
+fn memory_replace_is_refused_when_its_entry_went_while_it_asked() {
+    memory_is_refused_when_the_file_becomes(
+        "- the scanner is upstairs\n",
+        json!({"action": "replace", "target": "notes", "text": "it moved", "old_text": "printer"}),
+    );
+}
+
+#[test]
+fn memory_add_is_refused_when_the_room_went_while_it_asked() {
+    // 2,192 of the 2,200 characters.
+    memory_is_refused_when_the_file_becomes(
+        &format!("- {}\n", "y".repeat(2190)),
+        json!({"action": "add", "target": "notes", "text": "the scanner is downstairs"}),
+    );
+}
+
 /// The same change is still made when only the rest of the file is new, and
 /// after a session allow, when nothing was asked.
 #[test]
