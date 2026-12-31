@@ -23533,3 +23533,272 @@ i686 asset is 39,156 bytes under the 9,000,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.50.0 ship record
+
+2026-12-31. **A `memory` tool keeps facts between sessions, shipped at tag
+`v0.50.0`.** A MINOR release: a new tool, two new files in the config
+directory and a new config key, `memory`. The range is `v0.49.3..a11927d`,
+19 commits.
+
+17 of them were already on main, pushed in earlier steps:
+
+- the v0.49.3 ship record: `934b43a`
+- a USAGE note on `write` and creation times: `ad60884`
+- the memory tool, with its tests, docs, eval task and ROADMAP items, 15
+  commits, `5f868a2` to `944603a`
+
+The last two were pushed together with the tag: the release docs
+(`a8bfe30`) and the bump (`a11927d`), which the tag is on. The release
+branch was not pushed. Over the whole range 31 files changed, 1,705
+insertions and 134 deletions; under `src/`, 15 files, 1,002 insertions and
+59 deletions; under `tests/`, 5 files, 293 insertions and 3 deletions.
+
+- **Memory:** the model saves short entries in `memory/user.md` (1,375
+  characters) and `memory/notes.md` (2,200) beside the config, and every
+  new session reads them into its system prompt. The tool can add, replace
+  and remove. It asks first, with the whole change in the question (a
+  small TUI window can cut it, and says so), and is on by default; `"memory": false` turns it off.
+- **Prompts:** the new tool's name, descriptions and schema, and the
+  `<memory>` block, which is empty when nothing is saved, are the only
+  changes to the prompt and the tool definitions. The tool also has its own
+  result and refusal texts, in `src/memory.rs` and `src/tools/memory.rs`. The other tools' names, descriptions
+  and schemas are unchanged since v0.49.3. The floor was counted again
+  with Qwen3-4B-Instruct-2507 and nothing saved: 7,630 tokens for the full profile (7,264 before) and
+  2,876 for the compact one (2,650 before).
+- **Size check:** the i686 limit in `scripts/release.sh` was raised from
+  9,000,000 to 9,250,000 bytes.
+- **Dependencies:** none added; Cargo.toml changes the version and one
+  comment, and Cargo.lock only the version.
+- **CHANGELOG:** three bullets.
+- **ROADMAP:** the finished item, "Capped memory files", was removed from
+  the queue, and "Memory save guard" was added.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 3648 s; the nine took 958 s (2466 s and
+918 s in v0.49.3's run). Outside the nine:
+
+- resume-feedback (D22) passed in 117 s (164 s in v0.49.3's run).
+- memo-docx passed in 145 s (261 s).
+- summary-pdf (task 12) failed at the 1,200 s limit; it passed in 342 s in
+  v0.49.3's run. The model looked for `pdflatex`, saved a .docx instead of
+  the PDF and said so. After the unattended nudge it tried to install or
+  find PDF tools through bash, with no network. It then began a `write`
+  call, and the limit came first.
+- pdf-section (T62, task 13) failed at the 1,200 s limit; it failed after
+  755 s in v0.49.3's run. The model read the PDF twice, then tried to
+  unpack it, and looked for tools to do so, through bash.
+- T59 find-needle printed `glob=none none` (informational).
+- memory-two-session (task 20), new in this release, run once on its own
+  on the same asset: passed in 236 s.
+
+No memory call was made in tasks 1 to 13. A search of the transcripts and
+the eval log for the permission, key guard, input-check and changed-file
+refusal texts found none. The transcripts of tasks 1 to 13 show 2 `edit`
+and 6 `write` calls that ran, and no failed call. A transcript prints a
+failed call's error, but only the title of a successful one.
+
+Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's own
+server in a `--network none` pod
+(`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+`--reasoning off --cache-ram 0`), on CPU, with 1 slot. The evals ran on a
+copy of the staged asset, same sha256 (`98e09fb5...`). No llama-server
+process, no running temur-llama container and nothing on :8080 before or
+after the default run.
+
+### Evals before the version bump
+
+Three earlier builds with the memory tool were evaluated, named here by the
+sha256 of the i686 binary: `39f6f29e` (commit `396689e`), `0aeddf0e`
+(commit `54639f7`) and the last, `fbc5b5df` (commit `f5f0422`,
+8,998,796 bytes). The first
+two send the same requests; the last adds one sentence to the `memory`
+tool's description. The control is v0.49.3, `e1943e08`. The version bump
+makes a new binary, so none of them is the released asset. Same model,
+window and profile as above.
+
+- The nine scored tasks: 9/9 on `fbc5b5df`, each run once on its own with
+  `EVAL_ONLY`, and 9/9 on `39f6f29e` in one default run. No memory call in
+  either.
+- Tasks 10 to 13 were not run on `fbc5b5df`. In the default run on
+  `39f6f29e`, resume-feedback and memo-docx passed; summary-pdf and
+  pdf-section hit the 1,200 s limit.
+- Task 20: session 1 is asked outright to remember a fact, and session 2
+  needs it.
+
+  | build | task 20 |
+  | --- | --- |
+  | the released asset | 1 of 1 |
+  | `fbc5b5df`, with the added sentence | 7 of 10 |
+  | `0aeddf0e`, one smoke run and ten runs | 6 of 11 |
+  | `39f6f29e` | 5 of 5 |
+  | v0.49.3, no memory tool | 0 of 5 |
+
+  In all 8 failures of the builds with the tool, session 1 never called
+  `memory` but told the user that the fact was noted or remembered. In all
+  19 passes the fact was saved and session 2 used it. The added sentence
+  forbids that claim, but is not shown to help: 7 of 10 on `fbc5b5df`, 11
+  of 16 without it, and the false claim still came in every run without a
+  call. Unattended runs get a nudge at the end of the turn; in the 8
+  failures it led to no save.
+
+  In 3 of the 10 runs on `fbc5b5df` the model also made an invalid memory
+  call after the save, trying to read the notes back. In one of them it
+  then said that the fact is not kept across sessions, which is false, and
+  wrote a file nobody asked for. One of the five runs on `39f6f29e` also
+  had an invalid call.
+- Task 12 (summary-pdf, not one of the nine) is a watch item. The clean
+  comparison is ten ordered runs a side, alternating: **9 of 10** on
+  `0aeddf0e` against **10 of 10** on v0.49.3. All runs before this release's
+  own eval give 12 of 16 against 15 of 16, but they are not alike: 3 of 6
+  on `39f6f29e` (the default run, then five more made because it had
+  failed) and 9 of 10 on `0aeddf0e`; the control's 15 include one pass from
+  the v0.49.3 release eval. With this release's failed run the count is 12
+  of 17. Both default runs made with the memory tool failed the task at the
+  time limit. The ten release evals before it, v0.46.12 to v0.49.3, each
+  a default run of a different binary without the tool, passed it 9 of 10
+  times. The eight releases before those also passed it. The comparison of
+  default runs was chosen after the result was seen. Taken alone it gives
+  p = 0.045 (Fisher's exact test, two-sided), so it is a reason to look,
+  not a finding. No task 12
+  run had a memory call. The difference between 12
+  of 17 and 15 of 16 is within chance, but so few runs cannot rule out a
+  real loss.
+- Another build ran on the machine during four of the `fbc5b5df` runs
+  (tasks 2, 3 and 7, and the first run of task 20). All four passed.
+
+### Sizes
+
+| asset | bytes | MB | v0.49.3 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 8,998,796 | 9.00 | 8,960,844 | +37,952 | 1,001,204 under |
+| x86_64 | 10,638,120 | 10.64 | 10,592,776 | +45,344 | 638,120 over |
+| aarch64 | 8,649,416 | 8.65 | 8,615,144 | +34,272 | 1,350,584 under |
+| armv7 | 8,322,088 | 8.32 | 8,288,392 | +33,696 | 1,677,912 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 251,204 bytes under the 9,250,000 check.
+
+### Gates
+
+- **release.sh at `a11927d`:** in a pty, exited 0. It printed "OK: 20
+  suites", with 63 test-result lines summing to 4,057 passed and 0
+  failed (4,011 in v0.49.3). No compiler warnings; the only warning lines
+  are podman's expected linux/386 platform line (48). 4/4 artifacts were
+  gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Final release.sh at the tag:** exited 0 at the first attempt with the
+  same counts. The `SHA256SUMS` made from its binaries is byte-identical
+  to the gate's (sha256 `76c660e5...`), so the shipped binaries are the
+  gated and evaluated ones.
+- **Fresh builds:** before each of the two runs the times of `src/lib.rs`
+  and `src/main.rs` were updated. The i686 debug binary and the four
+  release binaries were all linked after that, and the hashes were taken
+  from the build output.
+- **Nothing on :8080** in any sample taken during the two gates.
+- **Memory:** lowest samples 11,597 MiB (size build), 12,239 MiB (gate),
+  12,431 MiB (final gate) and 12,009 MiB (eval).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.50.0` points at `a11927d`, tag object
+  `b05b704cc915c6bf01ecbb5a7bc26419085231d9`. The message, passed from a
+  file, is:
+
+      temur v0.50.0 - a memory tool keeps facts between sessions
+
+- **Earlier push:** the memory commits went to main first,
+  `ad60884..944603a`; CI run 52997535881 on `944603a` passed in one
+  attempt, with both jobs (test, release-gate) successful.
+- **Push:** main moved `944603a..a11927d` and the tag was added in the
+  same push. The remote carries 86 tags.
+- **CI:** run 53012681773 on `a11927d` passed in one attempt, with both
+  jobs (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.50.0`, release id
+  505694023.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.50.0 section body (752 bytes); the
+    body GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG, the gate, the tag and the release are all
+  2026-12-31; GitHub gives the publication time as 2026-12-31T18:15:26Z.
+- **Order of publication:** the push came about 18 minutes before the
+  release, while CI and the final gate ran. In that time the README
+  one-liner on main named a version with no assets to download.
+- **Installer:** the script the README one-liner names, fetched from the
+  tag and byte-identical to the repository's copy, was run into a fresh
+  HOME. It downloaded the x86_64 asset and printed "checksum verified.",
+  the installed `temur --version` read `temur 0.50.0`, and the binary is
+  byte-identical to the staged one.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical
+  to the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `98e09fb549c83d46d36e95a557462d204ea0ac518907123e5018f2594184f798` |
+| x86_64-unknown-linux-musl | `ab6b5dfc22b7ca06e11229bbc4467dff1579f202d7e38a14cfee9ed57299050b` |
+| aarch64-unknown-linux-musl | `dfe2b7b82c0707ddd1ba95f5503c4412cc7dd94e50f2a5c5171e288896d4326f` |
+| armv7-unknown-linux-musleabihf | `10ef441144ea62489138941fcdb95c5da62dad408621ceef9277028cde0dee94` |
+| SHA256SUMS (428 bytes) | `76c660e5dcf9985e52cb0c1e841da66b7934a6435cb6aebed4e4c42fbe81375e` |
+
+### Rulings
+
+- **Task 12:** before this release's own eval, the operator accepted 12 of
+  16 against 15 of 16 and asked for no more runs of it. After that eval, shown 12 of 17
+  against 15 of 16 and the default runs apart, the operator accepted the
+  result. The task stays a watch item.
+- **The added sentence:** the operator chose to try it in the tool's
+  description after task 20 failed in some runs.
+- **STOP 2:** planning verified the report and approved the tag message as
+  written. The operator's word for the tag, push and release was relayed by
+  planning.
+
+### Corrections
+
+- **Save marks:** a proposed USAGE text named the check mark as the sign of
+  a save. The wrong assumption was that the marks of the plain and REPL
+  interfaces hold for the TUI, which shows a gear. The text that shipped
+  names both.
+- **Failed memory line:** USAGE first said that a failed memory line means
+  that nothing was saved. That did not allow for an earlier call that had
+  saved the fact. The text that shipped says that this call failed.
+- **Prompt check, first stop:** the script that compares the tools' names,
+  descriptions and schemas with the last release found seven new functions
+  where four were expected. The wrong assumption was that it counted only
+  tool code; three were in a test stub.
+- **Prompt check, second stop:** the first fix cut each file at the first
+  `#[cfg(test)]`. The wrong assumption was that this attribute starts the
+  test module; in six files it is on a single item in shipped code. The
+  fix had not been tried before it was proposed and approved. The check
+  now cuts at the test module itself, and passed.
+
+### What this release does NOT establish
+
+- **A small model may not save what it is asked to.** It can say that it
+  noted a fact without calling the tool, and temur does not notice. USAGE
+  says which line shows a save. A guard is queued in the ROADMAP.
+- **Task 20 covers one model and the compact profile, unattended.** The
+  full profile's tool text was not tested with a model. Interactive use,
+  which has no nudge, was not evaluated.
+- **Eval:** the figures for the released asset are one CPU run. The change
+  in times and results is not attributed to anything. Whether other builds
+  ran during the eval was checked only at its start.
+- **Duplicates:** a replace can make an entry equal to another one, and two
+  entries that differ only in spacing can both be saved.
+- **"Already saved"** is also the answer for a line past the limit, which
+  the prompt does not have.
+- **A failed first save** can leave an empty file.
+- **A failed save in place:** a memory file with a second hard link,
+  another owner or group, or extended attributes is rewritten in place, and
+  a failure then can leave it changed or incomplete.
+- **Assets:** no dogfood or soak of the published v0.50.0 asset has run
+  yet. ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
+  it.
