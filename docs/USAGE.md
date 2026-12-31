@@ -2028,9 +2028,11 @@ temur can keep a few facts from one session to the next: who you are and
 what you prefer, how a machine is set up, what a project is called. The
 model saves them with the `memory` tool, when you ask it to remember
 something or when it learns something worth keeping. A model, a small one
-above all, can still say it noted a fact without saving it. A
-`memory: add` line shows that it did save. They go into the system prompt
-of every later session, in every project.
+above all, can still say it noted a fact without saving it. Only the
+memory result line shows that the fact is saved: it starts with
+`✓ memory:`, or `⚙ memory:` in the TUI. The approval question before it
+does not, and `✗ memory` means that nothing was saved. They go into the
+system prompt of every later session, in every project.
 
 Two text files hold them, in `memory/` beside `config.json` (normally
 `~/.config/temur/memory/`):
