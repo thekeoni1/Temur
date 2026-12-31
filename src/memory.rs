@@ -666,11 +666,23 @@ mod tests {
                 let d = &d;
                 s.spawn(move || {
                     for i in 0..15 {
-                        run(d, Add, Notes, &format!("w{w} i{i}"), "").unwrap();
+                        // The wait for the lock has a limit and no order, so on
+                        // a slow machine a save can be refused: it tries again.
+                        let mut refused = 0;
+                        while let Err(e) = run(d, Add, Notes, &format!("w{w} i{i}"), "") {
+                            assert_eq!(e, "another temur session is changing memory; nothing was changed. Try again.");
+                            refused += 1;
+                            assert!(refused < 100, "w{w} i{i} was refused {refused} times");
+                        }
                     }
                 });
             }
         });
-        assert_eq!(file(&d, Notes).lines().count(), 60);
+        let saved = file(&d, Notes);
+        assert_eq!(saved.lines().count(), 60);
+        for (w, i) in (0..4).flat_map(|w| (0..15).map(move |i| (w, i))) {
+            let entry = format!("- w{w} i{i}");
+            assert_eq!(saved.lines().filter(|l| *l == entry).count(), 1, "{entry}");
+        }
     }
 }
