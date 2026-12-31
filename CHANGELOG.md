@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.50.0 - 2026-12-31
 
 - temur can remember facts between sessions. A new `memory` tool keeps
   short entries in two text files beside the config, `memory/user.md`
