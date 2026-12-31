@@ -2031,7 +2031,7 @@ something or when it learns something worth keeping. A model, a small one
 above all, can still say it noted a fact without saving it. Only the
 memory result line shows that the fact is saved: it starts with
 `✓ memory:`, or `⚙ memory:` in the TUI. The approval question before it
-does not, and `✗ memory` means that nothing was saved. They go into the
+does not, and `✗ memory` means that this call failed. They go into the
 system prompt of every later session, in every project.
 
 Two text files hold them, in `memory/` beside `config.json` (normally
