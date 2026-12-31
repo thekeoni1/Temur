@@ -1153,8 +1153,8 @@ put it below temur's own full-profile floor: a 16384 window got `full`
 from the rule and then a `doctor` WARN telling you to make it compact.
 20480 is the smallest round window where the full floor stays under
 that WARN line by both the count and doctor's offline estimate
-(re-measured 2026-12-30, nothing saved in memory): 37.1% counted, 37.9%
-estimated. At 18432 both are over it, 41.3% and 42.1%. If your window is
+(re-measured 2026-12-30, nothing saved in memory): 37.3% counted, 38.0%
+estimated. At 18432 both are over it, 41.4% and 42.2%. If your window is
 between 16384 and 20479 and you have no `prompt_profile`, v0.30.1
 moves you from the full descriptions to the compact ones.
 
@@ -1185,11 +1185,11 @@ llama.cpp `server-b10438` and counted by its tokenizer.
 
 | Prompt profile | Floor | Left of a 12288 window |
 | --- | --- | --- |
-| `full` | 7,606 tokens | ~4,682 |
-| `compact` | 2,859 tokens | ~9,429 |
+| `full` | 7,630 tokens | ~4,658 |
+| `compact` | 2,876 tokens | ~9,412 |
 
 That is the reason auto-selection exists: on the full profile a 12288
-window is 61% spent before the model reads the task, and at a
+window is 62% spent before the model reads the task, and at a
 `context_window` of 4096 the floor exceeds the whole window.
 
 Your own number will differ. The floor moves with the length of your
@@ -1198,8 +1198,8 @@ of which ride in the system prompt, so `temur doctor` reports it for the
 ACTIVE selection rather than quoting the table above:
 
 ```
-PASS: prompt floor (estimate): ~2540 tokens; window 12288; 20% of the window
-NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-30, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,606 tokens for the full profile, 2,859 for the compact one.
+PASS: prompt floor (estimate): ~2562 tokens; window 12288; 20% of the window
+NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-30, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,630 tokens for the full profile, 2,876 for the compact one.
 NOTE: the prompt floor moves with the length of the cwd path and the number of installed skills, both of which ride in the system prompt
 ```
 
@@ -1231,7 +1231,7 @@ The verdict is on whichever number is in hand: PASS below 40% of the
 window, WARN at or above it, never a FAIL.
 
 ```
-WARN: prompt floor (estimate): ~7755 tokens; window 12288; 63% of the window is spent before the task starts; set prompt_profile to "compact" or raise context_window
+WARN: prompt floor (estimate): ~7785 tokens; window 12288; 63% of the window is spent before the task starts; set prompt_profile to "compact" or raise context_window
 ```
 
 If the active profile is already compact and the floor is still over
@@ -2027,8 +2027,10 @@ inside a session.
 temur can keep a few facts from one session to the next: who you are and
 what you prefer, how a machine is set up, what a project is called. The
 model saves them with the `memory` tool, when you ask it to remember
-something or when it learns something worth keeping. They go into the
-system prompt of every later session, in every project.
+something or when it learns something worth keeping. A model, a small one
+above all, can still say it noted a fact without saving it. A
+`memory: add` line shows that it did save. They go into the system prompt
+of every later session, in every project.
 
 Two text files hold them, in `memory/` beside `config.json` (normally
 `~/.config/temur/memory/`):

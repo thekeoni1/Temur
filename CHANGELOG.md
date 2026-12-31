@@ -10,8 +10,8 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   reads them into its system prompt. It is on by default and asks before
   it saves, as `write` does; `"memory": false` in the config turns it off.
   USAGE.md, "Memory", has the details.
-- The tool makes the prompt longer: 7,606 tokens for the full profile
-  (7,264 before) and 2,859 for the compact one (2,650 before), counted
+- The tool makes the prompt longer: 7,630 tokens for the full profile
+  (7,264 before) and 2,876 for the compact one (2,650 before), counted
   with Qwen3-4B-Instruct-2507 and nothing saved. What is saved adds to
   that.
 - The i686 binary is about 38 KB larger. scripts/release.sh now fails when

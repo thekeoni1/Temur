@@ -277,8 +277,8 @@ The stock tool descriptions are the OpenCode-ported prompts, sized for
 Claude-class context windows (~24 KB of tool text). On a small local
 window that is a tax before the conversation starts: measured with
 llama.cpp and Qwen3-4B-Instruct-2507 (2026-12-30, nothing saved
-in memory), the full profile spends 7,606 prompt tokens before the task
-is read, 61% of a 12288-token window. The compact profile spends 2,859,
+in memory), the full profile spends 7,630 prompt tokens before the task
+is read, 62% of a 12288-token window. The compact profile spends 2,876,
 23% of it.
 
 ```json
@@ -337,8 +337,8 @@ writes from a 16k llama.cpp server) got `full` from the rule and a
 `doctor` WARN against it in the same run. 20480 is the smallest round
 window where the full floor stays under that WARN line by both the count
 and doctor's offline estimate (re-measured 2026-12-30, nothing saved in
-memory): 37.1% counted, 37.9% estimated. At 18432 both are over it, 41.3%
-and 42.1%. Windows from 16384 to 20479 with no
+memory): 37.3% counted, 38.0% estimated. At 18432 both are over it, 41.4%
+and 42.2%. Windows from 16384 to 20479 with no
 `prompt_profile` move to compact in v0.30.1, the better trade there
 anyway (compact leaves 13.5k tokens of a 16384 window for the task where
 full leaves 8.8k).

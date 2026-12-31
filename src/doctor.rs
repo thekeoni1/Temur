@@ -651,8 +651,8 @@ fn floor_estimate(system: &str, defs: &[crate::provider::ToolDef]) -> u64 {
 /// `memory` tool a fourth.
 /// Current figures (2026-12-30, Qwen3-4B-Instruct-2507 Q4_K_M,
 /// `context_window` 12288, cwd /home/dev/temur-desktop, no skills
-/// installed, nothing saved in memory): 7,606 counted tokens for the full
-/// profile and 2,859 for the compact one, both the request rendered by
+/// installed, nothing saved in memory): 7,630 counted tokens for the full
+/// profile and 2,876 for the compact one, both the request rendered by
 /// llama.cpp `server-b10438` (`/apply-template`) and counted by its
 /// `/tokenize`. On 2026-12-22 they were 7,264 and 2,650, which that method
 /// gives again for v0.49.3; a full prefill then took 294 s on a CPU, just
@@ -670,14 +670,14 @@ fn floor_estimate(system: &str, defs: &[crate::provider::ToolDef]) -> u64 {
 /// number twice because the compact profile then trimmed DESCRIPTIONS and
 /// did not drop tools. The full profile's definitions are pinned by
 /// tests/full_profile_bytes.rs. Against the current full figure this
-/// estimator reads 7,755 with the same binary and cwd, i.e. 2.0% HIGH, and
-/// against the compact one 2,540, i.e. 11.2% low: the
+/// estimator reads 7,785 with the same binary and cwd, i.e. 2.0% HIGH, and
+/// against the compact one 2,562, i.e. 10.9% low: the
 /// estimate and the count weigh the same bytes but chars/4 is not
 /// tokenization, and a different cwd path or skill set moves both.
 /// Anyone who wants the real number can have it, from the measured
 /// line, for one request.
 const PROMPT_FLOOR_ESTIMATE_NOTE: &str =
-    "NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-30, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,606 tokens for the full profile, 2,859 for the compact one.";
+    "NOTE: that estimate is prompt bytes divided by 4, which is not tokenization: expect it to be off by some percent in either direction. A networked run against a keyless openai-compat server reports a measured figure instead. Reference measurement (2026-12-30, llama.cpp, Qwen3-4B-Instruct-2507, measured from a short working-directory path; a longer one raises both): 7,630 tokens for the full profile, 2,876 for the compact one.";
 
 /// What moves the number, printed with every floor line, measured or not.
 /// Both ingredients are things the reader can change and neither is
