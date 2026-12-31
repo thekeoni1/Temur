@@ -14,7 +14,7 @@ Newest first. Dates are release dates; "Unreleased" ships next.
   (7,264 before) and 2,859 for the compact one (2,650 before), counted
   with Qwen3-4B-Instruct-2507 and nothing saved. What is saved adds to
   that.
-- The i686 binary is about 36 KB larger. scripts/release.sh now fails when
+- The i686 binary is about 38 KB larger. scripts/release.sh now fails when
   it is over 9,250,000 bytes; the limit was 9,000,000.
 
 ## v0.49.3 - 2026-12-30

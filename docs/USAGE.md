@@ -2048,8 +2048,9 @@ window.
 
 The files are read when a session starts: when temur starts, and at
 `/new`, `/clear` and `/resume`. A fact saved during a session is in the
-file at once, but joins the prompt only in the next session. At startup,
-and in `/status`, one line says how full they were when they were read:
+file at once, but joins the prompt only in the next session. If something
+was loaded, one line at startup, and in `/status`, says how full they
+were when they were read:
 
 ```
 memory: user 43/1,375, notes 512/2,200 characters

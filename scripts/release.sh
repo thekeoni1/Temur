@@ -169,7 +169,7 @@ cargo build --quiet --release $(for T in $TARGETS; do printf -- '--target %s ' "
 
 # v0.45.3: keeps the 32-bit binary under a fixed size, leaving headroom under
 # the README's 10 MB line. It was 9,000,000 bytes until the memory tool added
-# about 36 KB (2026-12-30), and is 9,250,000 since. Checked before anything is staged. The
+# about 38 KB (2026-12-30), and is 9,250,000 since. Checked before anything is staged. The
 # limit is a literal on purpose: no environment variable raises or skips it.
 I686_MAX_BYTES=9250000
 scripts/size_check.sh "$TDIR/i686-unknown-linux-musl/release/temur" "$I686_MAX_BYTES" || exit 1
