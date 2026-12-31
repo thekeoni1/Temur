@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "temur"
-version = "0.49.3"
+version = "0.50.0"
 dependencies = [
  "calamine",
  "emend",
