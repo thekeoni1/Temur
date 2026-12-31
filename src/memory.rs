@@ -393,10 +393,12 @@ impl Change {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let plan = self.plan(dir, guard)?;
-        if asked.is_some_and(|q| q != plan.question()) {
-            return Err(changed(&self.target.path(dir)));
-        }
+        let plan = match (self.plan(dir, guard), asked) {
+            (Ok(p), Some(q)) if p.question() != q => return Err(changed(&self.target.path(dir))),
+            // It could be made when the user was asked.
+            (Err(_), Some(_)) => return Err(changed(&self.target.path(dir))),
+            (plan, _) => plan?,
+        };
         if let Some(text) = &plan.text {
             write(&self.target.path(dir), text)?;
         }

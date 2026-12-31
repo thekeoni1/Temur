@@ -72,4 +72,37 @@ mod tests {
         assert!(err(serde_json::json!({"action": "add", "target": "x", "text": "a"})).contains("target must be user or notes"));
         assert_eq!(MemoryTool(PathBuf::new()).input_schema()["required"], serde_json::json!(["action", "target"]));
     }
+
+    /// The file changed between the first look and the question, so the user
+    /// was asked without the change in words.
+    #[test]
+    fn a_question_without_the_change_saves_nothing() {
+        struct Late(MemoryTool);
+        impl Tool for Late {
+            fn name(&self) -> &'static str {
+                "memory"
+            }
+            fn description(&self) -> &'static str {
+                ""
+            }
+            fn approval_site(&self) -> crate::tools::ApprovalSite {
+                crate::tools::ApprovalSite::Registry
+            }
+            fn input_schema(&self) -> Value {
+                Value::Null
+            }
+            fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
+                self.0.execute(input, ctx)
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = ToolCtx::new(tmp.path().to_path_buf());
+        ctx.approver = Some(Box::new(|_: &crate::tools::ApprovalRequest| crate::tools::ApprovalAnswer::AllowOnce));
+        let tool = Late(MemoryTool(tmp.path().join("memory")));
+        let input = serde_json::json!({"action": "add", "target": "notes", "text": "x"});
+        assert!(super::super::approve_or_deny(&tool, &input, &mut ctx).is_none());
+        let err = tool.execute(input, &mut ctx).err().unwrap().to_string();
+        assert!(err.contains("was changed by something else; nothing was changed. Try again."), "{err}");
+        assert!(!tmp.path().join("memory/notes.md").exists());
+    }
 }

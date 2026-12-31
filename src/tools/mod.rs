@@ -233,8 +233,8 @@ struct CallPermission {
     verdict: Verdict,
     /// The `ask` rules the user approved for this call.
     approved: Vec<usize>,
-    /// The tool's own question ([`Tool::question`]), if the user was asked
-    /// it: the tool then does what the user read, or nothing.
+    /// The question the user was asked, if any. A tool that has its own
+    /// ([`Tool::question`]) then does what the user read, or nothing.
     asked: Option<String>,
 }
 
@@ -1068,16 +1068,17 @@ fn approve_or_deny(tool: &dyn Tool, input: &Value, ctx: &mut ToolCtx) -> Option<
     if let Some(refused) = tool.refusal_before_ask(input, ctx) {
         return Some(refused);
     }
-    ctx.call.asked = tool.question(input, ctx);
+    let summary = match name {
+        // Without a path these search the working directory.
+        "glob" | "grep" if !input.get("path").is_some_and(Value::is_string) => {
+            format!("{name} {}", ctx.cwd.display())
+        }
+        _ => tool.question(input, ctx).unwrap_or_else(|| summarize(name, input)),
+    };
+    ctx.call.asked = Some(summary.clone());
     let req = ApprovalRequest {
         tool: name.to_string(),
-        summary: match name {
-            // Without a path these search the working directory.
-            "glob" | "grep" if !input.get("path").is_some_and(Value::is_string) => {
-                format!("{name} {}", ctx.cwd.display())
-            }
-            _ => ctx.call.asked.clone().unwrap_or_else(|| summarize(name, input)),
-        },
+        summary,
         no_key_sandbox: false,
         danger: None,
         rule,

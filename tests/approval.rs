@@ -492,8 +492,9 @@ fn memory_asks_with_the_whole_change_and_not_about_a_call_that_cannot_work() {
 /// question named, not another one that `old_text` leads to by then.
 #[test]
 fn memory_makes_only_the_change_that_was_approved() {
-    let other = "- the printer needs toner\n";
-    for (action, text) in [("remove", ""), ("replace", "it moved")] {
+    // Another entry that matches, and none.
+    let others = ["- the printer needs toner\n", "- the scanner is upstairs\n"];
+    for (action, text, other) in [("remove", "", others[0]), ("replace", "it moved", others[0]), ("remove", "", others[1])] {
         let (_tmp, file, reg, mut ctx) = memory("- the printer is upstairs\n");
         let swap = file.clone();
         ctx.approver = Some(Box::new(move |_: &ApprovalRequest| {
