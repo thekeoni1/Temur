@@ -1701,8 +1701,9 @@ and the 8B sub-row below it.
 
 To turn the nudge off, set `"unattended_nudge": false` in the config,
 top-level next to `provider`. An unattended turn then ends where the
-model stops, as it did before the nudge existed. `temur doctor`
-accepts the key and runs no check for it.
+model stops, as it did before the nudge existed, except that a request to
+remember or forget something is still checked (see "Memory" below).
+`temur doctor` accepts the key and runs no check for it.
 
 ## Documents and spreadsheets
 
@@ -2034,6 +2035,28 @@ memory result line shows that the fact is saved: it starts with
 does not, and `✗ memory` means that this call failed. They go into the
 system prompt of every later session, in every project.
 
+When you ask temur to remember or forget something and the turn would end
+without a successful memory call, temur asks the model once more, and
+says so:
+
+```
+  [!] no memory call succeeded in this turn; asked the model once to make it
+```
+
+If that saves nothing either, the last notice of the turn is:
+
+```
+  [!] nothing was saved in this turn: your message looked like a request to remember or forget something, but no memory call succeeded. Do not rely on a reply that says it did.
+```
+
+The check goes by your message, not by the reply. It reads requests in
+English and can miss some wordings. It can also take a question about the
+past for a request, which costs one extra model call. Any memory call
+that succeeds in the turn ends the check, whatever it saved, and so does
+declining the approval question. In a run where memory calls are refused
+(see below), the model is not asked again and only the second notice
+appears.
+
 Two text files hold them, in `memory/` beside `config.json` (normally
 `~/.config/temur/memory/`):
 
@@ -2098,8 +2121,8 @@ provider gets them with every request. The files temur makes are
 readable by your user only.
 
 Memory is on by default. To turn it off, set `"memory": false` in the
-config, top-level next to `provider`: there is no tool, and the files are
-not read. `temur doctor` reports what a session would load.
+config, top-level next to `provider`: there is no tool, the files are not
+read, and requests to remember are not checked. `temur doctor` reports what a session would load.
 
 ## Skills
 

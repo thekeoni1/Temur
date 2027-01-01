@@ -3457,9 +3457,7 @@ AnythingLLM on 2026-09-13 and kept the eight items that fit a static,
 offline, weak-model agent. Ordered by planning's preference. None is a
 v0.35.0 item; the ROADMAP text below lands with the next docs commit
 after the v0.35.0 cut. Each is measured on the twelve-task eval where
-model-facing behaviour changes; the rest are gate-only. One item below,
-"Memory save guard", did not come from the survey: it was added on
-2026-12-31, with the memory tool.
+model-facing behaviour changes; the rest are gate-only.
 
 - **Skill staging and progressive disclosure (from Hermes).** Skills
   advertise metadata only and load in full on demand (already the shape
@@ -3495,11 +3493,6 @@ model-facing behaviour changes; the rest are gate-only. One item below,
   model can stop and ask one question instead of guessing; `-p` answers
   "no user present" and the turn ends. Cheapest to measure: the eval
   tasks with an ambiguous ask.
-- **Memory save guard.** When the user asks temur to remember or forget
-  something and the turn ends with no memory save, nudge the model once;
-  if it still saves nothing, tell the user that nothing was saved. The
-  small local model skipped the save in some eval runs while saying it
-  had noted the fact.
 
 Not carried over, on purpose: cron and messaging gateways (the OS
 scheduler over `temur -p`), remote terminal backends, MCP, a remote

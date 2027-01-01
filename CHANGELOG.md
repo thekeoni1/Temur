@@ -2,6 +2,16 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
+## Unreleased
+
+- When you ask temur to remember or forget something and the model ends
+  its turn without a successful `memory` call, temur now asks it once
+  more. If that saves nothing either, temur tells you that nothing was
+  saved. Before, a small model could say it had noted a fact when it had
+  not. This works for requests in English. `"memory": false` turns it off
+  together with the tool. USAGE.md, "Memory", has the details.
+- The i686 binary is about 4 KB larger.
+
 ## v0.50.0 - 2026-12-31
 
 - temur can remember facts between sessions. A new `memory` tool keeps
