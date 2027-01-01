@@ -286,6 +286,9 @@ pub struct ToolCtx {
     /// mutating call fails loud with [`mutation_refusal_text`], the sibling
     /// of `SANDBOX_REFUSAL`.
     pub refuse_mutations: bool,
+    /// This turn's message asks for a memory change that was neither made nor
+    /// declined yet (the save guard, [`crate::memory::guard_nudge`]).
+    pub memory_open: bool,
     /// The user approved mutations up front (`--allow-mutations` or
     /// `"approve_mutations": "allow"`), so only an `ask` permission rule
     /// uses the approver. Kept apart from `approver` because the key
@@ -403,6 +406,7 @@ impl ToolCtx {
             approver: None,
             session_allows: std::collections::HashSet::new(),
             refuse_mutations: false,
+            memory_open: false,
             mutations_preapproved: false,
             permissions: PermissionSet::default(),
             call: CallPermission::default(),
@@ -1089,6 +1093,7 @@ fn approve_or_deny(tool: &dyn Tool, input: &Value, ctx: &mut ToolCtx) -> Option<
         .map(|ask| ask(&req))
         .unwrap_or(ApprovalAnswer::Deny);
     if answer == ApprovalAnswer::Deny {
+        ctx.memory_open &= name != "memory";
         return Some(ToolError::failed(approval_denied_text(name)));
     }
     match &ctx.call.verdict {
@@ -1199,6 +1204,8 @@ fn summarize(tool: &str, input: &Value) -> String {
 }
 
 pub struct Registry {
+    /// The memory tool is among them. No profile drops it.
+    pub(crate) memory: bool,
     tools: Vec<Box<dyn Tool>>,
     profile: PromptProfile,
     /// T18 layer 3: the ACTIVE provider's credential, registered so every
@@ -1215,6 +1222,7 @@ pub struct Registry {
 impl Registry {
     pub fn standard() -> Self {
         Registry {
+            memory: false,
             tools: vec![
                 Box::new(read::ReadTool),
                 Box::new(write::WriteTool),
@@ -1234,6 +1242,7 @@ impl Registry {
 
     pub fn with_tools(tools: Vec<Box<dyn Tool>>) -> Self {
         Registry {
+            memory: false,
             tools,
             profile: PromptProfile::Full,
             redact_key: None,
@@ -1318,6 +1327,7 @@ impl Registry {
     #[inline(never)]
     pub fn with_memory(mut self, dir: PathBuf) -> Self {
         self.tools.push(Box::new(memory::MemoryTool(dir)));
+        self.memory = true;
         self
     }
 

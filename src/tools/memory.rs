@@ -57,6 +57,7 @@ impl Tool for MemoryTool {
     }
     fn execute(&self, input: Value, ctx: &mut ToolCtx) -> Result<ToolOutput, ToolError> {
         let done = change(&input)?.apply(&self.0, &ctx.guard, ctx.call.asked.as_deref()).map_err(ToolError::Failed)?;
+        ctx.memory_open = false;
         Ok(ToolOutput { title: done.what, output: done.result })
     }
 }

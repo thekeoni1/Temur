@@ -10,9 +10,11 @@
 //! starts (temur starting, `/new`, `/clear`, `/resume`) and not again, so an
 //! edit during the session leaves the prompt prefix alone (T28).
 
+use crate::agent::events::AgentEvent;
 use crate::project::commas;
+use crate::provider::{ContentBlock, RequestMessage, Role};
 use crate::tools::safe_write::{self, WriteError};
-use crate::tools::KeyGuard;
+use crate::tools::{KeyGuard, ToolCtx};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -418,6 +420,113 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
             WriteError::Changed => changed(path),
             e => crate::tools::replace_error(path, e).to_string(),
         })
+}
+
+/// To the model, as a user message.
+pub const GUARD_NUDGE: &str = "Nothing has been saved. The user's message asks you to remember or forget something, but no memory call has succeeded in this turn. Call the memory tool now: action \"add\" to remember it, or \"remove\" to forget it. If the message does not ask for that, call nothing and give your final answer. Never say that something is noted, saved or forgotten unless a memory call succeeded.";
+/// To the user, when [`GUARD_NUDGE`] is sent.
+pub const GUARD_NUDGED: &str = "no memory call succeeded in this turn; asked the model once to make it";
+/// To the user, when the turn is over and nothing was saved.
+pub const GUARD_NOTICE: &str = "nothing was saved in this turn: your message looked like a request to remember or forget something, but no memory call succeeded. Do not rely on a reply that says it did.";
+
+/// The save guard (memory-guard-p1). A small model can say it noted a fact
+/// without calling the tool, so a turn whose message asks to remember or
+/// forget something is checked where it would end: with no successful memory
+/// call the model is asked once more, and if that saves nothing either, the
+/// user is told. `ToolCtx::memory_open` holds the request. The memory tool
+/// closes it with any success (whether it was the right fact cannot be told
+/// here), and so does a user who declines the call.
+///
+/// The turn would end here: asks the model, once, and says whether it did.
+/// Where every memory call is refused, asking cannot help.
+// Out of line, as `guard_finish`: inlined, they grow the turn loop.
+#[inline(never)]
+pub fn guard_nudge(nudged: &mut bool, ctx: &ToolCtx, history: &mut Vec<RequestMessage>, ui: &mut dyn FnMut(AgentEvent)) -> bool {
+    if !ctx.memory_open || *nudged || ctx.refuse_mutations {
+        return false;
+    }
+    *nudged = true;
+    history.push(RequestMessage { role: Role::User, content: vec![ContentBlock::Text { text: cat(&[GUARD_NUDGE]) }] });
+    ui(AgentEvent::Notice(cat(&[GUARD_NUDGED])));
+    true
+}
+
+/// The turn is over: tells the user if nothing was saved. The line is not put
+/// in the history, so the model never sees it. A turn that was `cut` short,
+/// by the user or an error, says so itself, unless the nudge was out: then
+/// the reply with the claim is already on the screen.
+#[inline(never)]
+pub fn guard_finish(nudged: bool, cut: bool, ctx: &ToolCtx, ui: &mut dyn FnMut(AgentEvent)) {
+    if ctx.memory_open && (nudged || !cut) {
+        ui(AgentEvent::Notice(cat(&[GUARD_NOTICE])));
+    }
+}
+
+/// Is `word` in the space-separated `list`? One function in place of many
+/// `matches!`, which cost more code.
+#[inline(never)]
+fn has(list: &str, word: &[u8]) -> bool {
+    list.as_bytes().split(|b| *b == b' ').any(|w| w == word)
+}
+
+/// Does the message ask temur to remember or forget something? English only,
+/// and narrow on purpose: a miss leaves the turn as it was, while a false
+/// match costs a model call and invites an entry nobody asked for. So
+/// "remember to run the tests", "don't forget the docs", "can you remember
+/// what we did" and "forget it" do not match.
+#[inline(never)]
+pub fn asks_for_memory(message: &str) -> bool {
+    // Words apart by spaces; the end of a clause is a word of its own, "?" or
+    // ".", and words are compared only within their clause. No list below has
+    // an x, which stands for every letter that is not ASCII.
+    let mut text = b" . . ".to_vec();
+    for c in message.chars() {
+        let (end, b) = match c {
+            '?' => (true, b'?'),
+            '.' | ',' | ';' | ':' | '!' | '\n' | '(' | ')' | '"' | '`' | '\u{2013}' | '\u{2014}' => (true, b'.'),
+            '\'' | '\u{2019}' => (false, b'\''),
+            c if c == '-' || c.is_ascii_alphanumeric() => (false, c.to_ascii_lowercase() as u8),
+            c => (false, if c.is_alphanumeric() { b'x' } else { b' ' }),
+        };
+        let word = [b' ', b, b' '];
+        text.extend_from_slice(if end { &word } else { &word[1..2] });
+    }
+    // Backwards, so that how a clause ends is known before its words: `at`
+    // is the word looked at, with its neighbours.
+    let (mut after, mut next, mut at, mut last) = (&b"."[..], &b"."[..], &b"."[..], &b"."[..]);
+    let mut asks = false;
+    for second in text.rsplit(|b| *b == b' ') {
+        if has(" - -- --- ' '' -' '-", second) {
+            continue;
+        }
+        let forget = at == b"forget";
+        if forget || has("remember memorize memorise", at) {
+            let what = if forget {
+                has("my our", next) && !(next == b"my" && has("last previous", after))
+                    || has("that this", next) && !has(". ?", after)
+            } else {
+                // "Remember our trip?" and "remember?" ask, and do not tell.
+                !has("to me when how why if what where who which", next)
+                    && !(next == b"the" && after == b"last")
+                    && !(asks && (has(". ?", last) || next == b"?"))
+            };
+            // Who is asked, and to do it: "please remember", "can you
+            // remember", "I want you to remember".
+            if what
+                && (has(". ? please pls always just", last)
+                    || has("and also then but", last) && has("that this these it my our i i'm we we're", next)
+                    || last == b"you" && has("can could would will", second)
+                    || last == b"to" && second == b"you")
+            {
+                return true;
+            }
+        }
+        (after, next, at, last) = (next, at, last, second);
+        if has(". ?", at) {
+            asks = at == b"?";
+        }
+    }
+    false
 }
 
 #[cfg(test)]

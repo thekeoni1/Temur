@@ -1797,6 +1797,9 @@ impl Session {
         // U1: the unattended nudge quotes this turn's prompt. Held here, not
         // read back from history, so no compaction can reach it.
         let turn_prompt = user_input;
+        // memory-guard-p1: a request to remember or forget that saves nothing.
+        self.tool_ctx.memory_open = self.registry.memory && crate::memory::asks_for_memory(user_input);
+        let mut save_nudged = false;
         // T40: where this turn's prompt sits. Auto-compaction keeps exactly
         // this message verbatim and folds what follows, so the index is
         // captured at the one moment it is unambiguous.
@@ -2209,7 +2212,13 @@ impl Session {
                 self.land_interrupted(result, &mut turn_usage, ui);
                 break;
             }
-            let msg = result?;
+            let msg = match result {
+                Ok(m) => m,
+                Err(e) => {
+                    crate::memory::guard_finish(save_nudged, true, &self.tool_ctx, ui);
+                    return Err(e.into());
+                }
+            };
             // T69 (C1): one more round trip completed since the last fold.
             if let Some(n) = round_trips_since_fold.as_mut() {
                 *n += 1;
@@ -3086,6 +3095,14 @@ impl Session {
                         ));
                         continue;
                     }
+                    // memory-guard-p1: after every nudge above, so it judges
+                    // the turn where it would really end. Its own bound is
+                    // once per turn; it neither needs nor uses NUDGE_LIMIT.
+                    if matches!(other, Some(StopReason::EndTurn))
+                        && crate::memory::guard_nudge(&mut save_nudged, &self.tool_ctx, &mut self.history, ui)
+                    {
+                        continue;
+                    }
                     match other {
                         Some(StopReason::MaxTokens) => {
                             if let Some(notice) = truncation {
@@ -3136,6 +3153,8 @@ impl Session {
                 ui(AgentEvent::Notice(context_advisory_text(used, window)));
             }
         }
+
+        crate::memory::guard_finish(save_nudged, self.cancel.is_set(), &self.tool_ctx, ui);
 
         ui(AgentEvent::TurnComplete {
             turn_usage,
