@@ -2053,9 +2053,14 @@ The check goes by your message, not by the reply. It reads requests in
 English and can miss some wordings. It can also take a question about the
 past for a request, which costs one extra model call. Any memory call
 that succeeds in the turn ends the check, whatever it saved, and so does
-declining the approval question. In a run where memory calls are refused
-(see below), the model is not asked again and only the second notice
-appears.
+declining the approval question.
+
+The model is asked again only when it ended the turn itself. In a run
+where memory calls are refused (see below), or when the turn stopped for
+another reason, such as a reply cut off at the token limit, only the
+second notice appears. A turn that you interrupt or that ends in a
+provider error shows neither, unless the model had already been asked
+again: then the second notice appears.
 
 Two text files hold them, in `memory/` beside `config.json` (normally
 `~/.config/temur/memory/`):
