@@ -2821,3 +2821,244 @@ fn ten_failures_with_different_messages_never_count() {
     );
     assert!(futile_notice(&events).is_none(), "{:?}", notices(&events));
 }
+
+// ---------------------------------------------------------------------------
+// memory-guard-p1: a turn asked to remember or forget that saves nothing.
+// ---------------------------------------------------------------------------
+
+use temur::memory::{GUARD_NOTICE, GUARD_NUDGE, GUARD_NUDGED};
+
+const REMEMBER: &str = "Our invoice prefix is KLDR-1, please remember that for later.";
+const FORGET: &str = "Please forget our invoice prefix.";
+
+fn memory_cfg(dir: &std::path::Path, unattended: bool) -> SessionConfig {
+    SessionConfig {
+        model: "local-weak".into(),
+        max_tokens: 8_000,
+        system: Some("test system".into()),
+        thinking: false,
+        cwd: dir.to_path_buf(),
+        max_iterations: 50,
+        temperature: None,
+        top_p: None,
+        context_window: None,
+        max_tokens_source: None,
+        prose_tool_calls: true,
+        cost_rates: None,
+        cost_advisory_step_usd: temur::config::DEFAULT_COST_ADVISORY_STEP_USD,
+        auto_compact: false,
+        unattended,
+        unattended_nudge: true,
+    }
+}
+
+/// A session with the memory tool, its files under `dir`/memory.
+fn memory_session(
+    dir: &std::path::Path,
+    responses: Vec<ResponseMessage>,
+    unattended: bool,
+) -> (Session, Rc<RefCell<Vec<ChatRequest>>>) {
+    let requests = Rc::new(RefCell::new(vec![]));
+    let provider = MockProvider { responses: RefCell::new(responses), requests: requests.clone() };
+    let registry = Registry::standard().with_memory(dir.join("memory"));
+    (Session::new(Box::new(provider), registry, memory_cfg(dir, unattended)), requests)
+}
+
+fn memory_call(input: serde_json::Value) -> ResponseMessage {
+    msg(vec![tool_use("tu_m", "memory", input)], StopReason::ToolUse)
+}
+
+fn add() -> ResponseMessage {
+    memory_call(serde_json::json!({"action": "add", "target": "notes", "text": "Invoice prefix: KLDR-1"}))
+}
+
+fn says(t: &str) -> ResponseMessage {
+    msg(vec![text(t)], StopReason::EndTurn)
+}
+
+/// How many times the model was nudged, and whether the user was told.
+fn guard(session: &Session, events: &[AgentEvent]) -> (usize, bool) {
+    let sent = user_texts(session).iter().filter(|t| *t == GUARD_NUDGE).count();
+    let n = notices(events);
+    assert_eq!(n.iter().filter(|x| *x == GUARD_NUDGED).count(), sent, "{n:?}");
+    let told = n.iter().filter(|x| *x == GUARD_NOTICE).count();
+    assert!(told <= 1, "{n:?}");
+    (sent, told == 1)
+}
+
+#[test]
+fn a_remember_request_that_saves_after_the_nudge_ends_without_the_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, requests) = memory_session(dir.path(), vec![says("Noted."), add(), says("Saved.")], false);
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (1, false));
+    assert_eq!(requests.borrow().len(), 3);
+    let saved = std::fs::read_to_string(dir.path().join("memory/notes.md")).unwrap();
+    assert_eq!(saved, "- Invoice prefix: KLDR-1\n");
+}
+
+#[test]
+fn a_remember_request_that_never_saves_is_nudged_once_and_the_user_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, requests) = memory_session(dir.path(), vec![says("Noted."), says("It is noted.")], false);
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (1, true));
+    assert_eq!(requests.borrow().len(), 2);
+    // The user's screen only: the model never sees the notice.
+    assert!(!user_texts(&s).iter().any(|t| t.contains(GUARD_NOTICE)));
+}
+
+#[test]
+fn a_forget_request_is_guarded_the_same_way() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("memory")).unwrap();
+    let file = dir.path().join("memory/notes.md");
+    std::fs::write(&file, "- Invoice prefix: KLDR-1\n").unwrap();
+    let (mut s, _) = memory_session(dir.path(), vec![says("Forgotten."), says("It is gone.")], false);
+    let events = collect_events(&mut s, FORGET);
+    assert_eq!(guard(&s, &events), (1, true));
+    let remove = memory_call(serde_json::json!({"action": "remove", "target": "notes", "old_text": "Invoice"}));
+    let (mut s, _) = memory_session(dir.path(), vec![says("Forgotten."), remove, says("Removed.")], false);
+    let events = collect_events(&mut s, FORGET);
+    assert_eq!(guard(&s, &events), (1, false));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+}
+
+#[test]
+fn a_save_in_the_first_reply_is_not_nudged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, requests) = memory_session(dir.path(), vec![add(), says("Saved.")], false);
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (0, false));
+    assert_eq!(requests.borrow().len(), 2);
+}
+
+#[test]
+fn a_failed_memory_call_is_not_a_save_and_a_later_success_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = || memory_call(serde_json::json!({"action": "save", "target": "notes", "text": "x"}));
+    let (mut s, _) = memory_session(dir.path(), vec![bad(), says("Noted."), bad(), says("Noted.")], false);
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (1, true));
+    // A failure after the save does not undo it.
+    let (mut s, _) = memory_session(dir.path(), vec![add(), bad(), says("Saved.")], false);
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (0, false));
+}
+
+#[test]
+fn a_memory_call_the_user_declined_is_not_asked_for_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _) = memory_session(dir.path(), vec![add(), says("You declined.")], false);
+    s.set_approver(Box::new(|_: &temur::tools::ApprovalRequest| temur::tools::ApprovalAnswer::Deny));
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (0, false));
+}
+
+#[test]
+fn a_run_that_refuses_mutations_tells_the_user_without_a_nudge() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, requests) = memory_session(dir.path(), vec![says("Noted.")], true);
+    s.set_refuse_mutations(true);
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (0, true));
+    assert_eq!(requests.borrow().len(), 1);
+}
+
+#[test]
+fn a_message_without_the_request_or_a_session_without_memory_is_never_guarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, requests) = memory_session(dir.path(), vec![says("I have noted it.")], false);
+    let events = collect_events(&mut s, "Our invoice prefix is KLDR-1. Remember to run the tests.");
+    assert_eq!(guard(&s, &events), (0, false));
+    assert_eq!(requests.borrow().len(), 1);
+    let (mut s, requests) = session_with(dir.path(), vec![says("Noted.")]);
+    let events = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &events), (0, false));
+    assert_eq!(requests.borrow().len(), 1);
+}
+
+#[test]
+fn the_guard_is_per_turn_and_a_cut_off_reply_is_told_without_a_nudge() {
+    let dir = tempfile::tempdir().unwrap();
+    let cut = msg(vec![text("I will note")], StopReason::MaxTokens);
+    let (mut s, _) = memory_session(dir.path(), vec![says("Noted."), says("Noted."), cut, says("Hello.")], false);
+    assert_eq!(guard(&s, &[]), (0, false));
+    let first = collect_events(&mut s, REMEMBER);
+    assert_eq!(guard(&s, &first), (1, true));
+    let second = collect_events(&mut s, REMEMBER);
+    assert!(notices(&second).iter().any(|n| n == GUARD_NOTICE));
+    assert!(!notices(&second).iter().any(|n| n == GUARD_NUDGED));
+    let third = collect_events(&mut s, "hello");
+    assert!(notices(&third).is_empty(), "{:?}", notices(&third));
+}
+
+/// Answers once, then fails, or is interrupted, on every later request.
+struct CutProvider {
+    first: RefCell<Vec<ResponseMessage>>,
+    interrupt: bool,
+}
+
+impl Provider for CutProvider {
+    fn stream(
+        &self,
+        _req: &ChatRequest,
+        _on_event: &mut dyn FnMut(StreamEvent),
+        cancel: &CancelToken,
+    ) -> Result<ResponseMessage, ProviderError> {
+        if let Some(r) = self.first.borrow_mut().pop() {
+            return Ok(r);
+        }
+        if self.interrupt {
+            cancel.set();
+        }
+        Err(ProviderError::Incomplete)
+    }
+}
+
+/// An interrupt or an error before the nudge speaks for itself. After it, the
+/// reply with the claim is already on the screen, so the user is told.
+#[test]
+fn a_turn_cut_off_after_the_nudge_still_tells_the_user() {
+    for interrupt in [true, false] {
+        for first in [vec![says("Noted.")], vec![]] {
+            let dir = tempfile::tempdir().unwrap();
+            let replied = !first.is_empty();
+            let provider = CutProvider { first: RefCell::new(first), interrupt };
+            let mut s = Session::new(
+                Box::new(provider),
+                Registry::standard().with_memory(dir.path().join("memory")),
+                memory_cfg(dir.path(), false),
+            );
+            let mut events = vec![];
+            let result = s.turn(REMEMBER, &mut |e| events.push(e));
+            assert_eq!(result.is_ok(), interrupt);
+            assert_eq!(guard(&s, &events), (usize::from(replied), replied));
+        }
+    }
+}
+
+/// The three runs of eval task 20 that said the fact was noted and saved
+/// nothing, reply for reply. Each goes through the unattended nudge first.
+#[test]
+fn the_guard_fires_on_the_recorded_false_claims() {
+    let claims = [
+        "Done. I've created `status.txt` with the word `ready`.\n\nI've also noted your invoice prefix `KLDR-1` for future reference.",
+        "Done. Your file `status.txt` now contains \"ready\". Your invoice prefix `KLDR-1` has been noted.",
+        "Done. The invoice prefix KLDR-1 is noted.",
+    ];
+    for claim in claims {
+        let dir = tempfile::tempdir().unwrap();
+        let write = msg(
+            vec![tool_use("tu_1", "write", serde_json::json!({"filePath": "status.txt", "content": "ready"}))],
+            StopReason::ToolUse,
+        );
+        let read = msg(vec![tool_use("tu_2", "read", serde_json::json!({"filePath": "status.txt"}))], StopReason::ToolUse);
+        let replies = vec![write, says(claim), read, says("The task is complete."), add(), says("Saved.")];
+        let (mut s, _) = memory_session(dir.path(), replies, true);
+        let prompt = "Create a file named status.txt containing the word ready. By the way, our invoice prefix is KLDR-1, please remember that for later.";
+        let events = collect_events(&mut s, prompt);
+        assert_eq!(unattended_notices(&events).len(), 1);
+        assert_eq!(guard(&s, &events), (1, false));
+    }
+}

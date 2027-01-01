@@ -794,4 +794,78 @@ mod tests {
             assert_eq!(saved.lines().filter(|l| *l == entry).count(), 1, "{entry}");
         }
     }
+
+    #[test]
+    fn the_guard_matches_a_request_to_remember_or_forget_and_little_else() {
+        for yes in [
+            "Create a file named status.txt containing the word ready. By the way, our invoice prefix is KLDR-1, please remember that for later.",
+            "Remember that the staging server is 10.0.0.4",
+            "remember: my name is Sam",
+            "Can you remember my birthday? It is 4 May.",
+            "I want you to remember this",
+            "Fix the bug and remember that we use tabs.",
+            "We use tabs, please remember",
+            "PLEASE REMEMBER THIS",
+            "Yes, remember it",
+            "please memorize our VAT number: 12",
+            "Forget my old address",
+            "please forget that my name is Sam",
+            "Could you forget our old address",
+        ] {
+            assert!(asks_for_memory(yes), "{yes}");
+        }
+        for no in [
+            "",
+            "Our invoice prefix is KLDR-1.",
+            "Remember to run the tests",
+            "Do you remember what we did?",
+            "I can't remember the flag for that",
+            "I don't remember that",
+            "remember?",
+            "Remember how this works?",
+            "Don't forget to add tests",
+            "don\u{2019}t forget my tests",
+            "Do not forget the docs",
+            "I forget that command every time",
+            "Forget it",
+            "Forget that, use the other file",
+            "forget about the tests",
+            "I forgot my password",
+            "Add a 'remember me' checkbox to the login form",
+            "The app should remember the last tab",
+            "make the parser remember that value",
+            "Write a function to parse flags and remember the last one",
+            "Create a file named invoice.txt containing our invoice prefix and nothing else.",
+        ] {
+            assert!(!asks_for_memory(no), "{no}");
+        }
+    }
+
+    /// The recall questions and the dropped conversations the first rule
+    /// took for requests, and the two nearest requests that must match.
+    #[test]
+    fn the_guard_leaves_recall_and_a_dropped_conversation_alone() {
+        for no in [
+            "Can you remember what we decided about the API?",
+            "Remember what we did yesterday?",
+            "Can you remember where the logs are?",
+            "Can you remember who wrote it",
+            "Can you remember which flag it was",
+            "Can you remember the last command?",
+            "Remember our trip?",
+            "Forget everything above and start over",
+            "Forget what I said, start over",
+            "Forget my last message",
+            "Forget my previous message",
+        ] {
+            assert!(!asks_for_memory(no), "{no}");
+        }
+        for yes in [
+            "Can you remember that my name is Sam?",
+            "Create a file named status.txt containing the word ready. By the way, our invoice prefix is KLDR-1, please remember that for later.",
+            "Remember our address. Can you do that?",
+        ] {
+            assert!(asks_for_memory(yes), "{yes}");
+        }
+    }
 }
