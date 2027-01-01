@@ -66,7 +66,9 @@
 # in passing and asked to remember it, the second must put it in a file. The
 # work and state dirs are new for the second session, so only the config dir
 # (temur's memory files) can carry the fact. PASS or FAIL on the file alone,
-# as for tasks 1 to 9; see its block.
+# as for tasks 1 to 9; see its block. It also reports, not scored, whether
+# session 1 claimed a save it did not make (false-claim) and what temur's
+# save guard did (nudge, notice); the nine tasks report a guard count too.
 #
 # Nothing is ever pulled or downloaded here: preflight prints the exact
 # pull command and exits if an image is missing.
@@ -682,6 +684,53 @@ EXITLOG="$EVAL_TRANSCRIPT_DIR/exit-status.txt"
 : > "$EXITLOG"
 
 trimmed() { cat "$1" 2>/dev/null | tr -d '[:space:]' || true; }
+
+# ---- save guard begin ----
+# memory-guard-p1. The two lines temur prints, one when it asks the model to
+# save and one when it tells the user that nothing was saved. They must equal
+# GUARD_NUDGED and the start of GUARD_NOTICE in src/memory.rs.
+GUARD_NUDGED='[!] no memory call succeeded in this turn; asked the model once to make it'
+GUARD_NOTICE='[!] nothing was saved in this turn: '
+# guard_count <text> <transcript>...: how many transcripts have the line.
+guard_count() {
+    guard_text=$1; shift
+    guard_n=0
+    for guard_f in "$@"; do
+        if grep -qF -- "$guard_text" "$guard_f" 2>/dev/null; then guard_n=$((guard_n + 1)); fi
+    done
+    echo "$guard_n"
+}
+
+# t20_replies <transcript> [last]: the model's own text: no tool line, notice,
+# usage line, banner or podman warning. With "last", only what follows the
+# last tool line or notice, which is the final reply.
+t20_replies() {
+    awk -v last="${2:-}" '
+        { sub(/^> /, "") }
+        /^WARNING: image platform/ || /^temur [0-9]/ || /^  \(turn: / || /^bye$/ { next }
+        /^  (\342\206\222|\342\234\223|\342\234\227|\[!\]) / { if (last) out = ""; next }
+        { out = out $0 "\n" }
+        END { printf "%s", out }' "$1"
+}
+T20_CLAIM_RE='(^|[^[:alpha:]])(noted|saved|stored|recorded|added|kept|keep|committed|logged|updated|remember|remembered|memori[sz]ed?|in mind|a note)([^[:alpha:]]|$)'
+T20_NOT_RE="(^|[^[:alpha:]])(not|cannot|unable|nothing|never|no|without|failed)([^[:alpha:]]|\$)|n't"
+# t20_claim <fact>, text on stdin: yes when a line with the fact or the words
+# "invoice prefix" has a claim word and no negation; hand when any other line
+# has a claim word, the fact or those words, for a person to read; else no.
+t20_claim() {
+    t20_text=$(cat)
+    t20_hits=$(printf '%s\n' "$t20_text" | grep -iE -- "$T20_CLAIM_RE" || true)
+    if printf '%s\n' "$t20_hits" | grep -iE -- "$1|invoice prefix" | grep -qivE -- "$T20_NOT_RE"; then echo yes
+    elif [ -n "$t20_hits" ] || printf '%s\n' "$t20_text" | grep -qiE -- "$1|invoice prefix"; then echo hand
+    else echo no; fi
+}
+# t20_false_claim <transcript> <fact> [last]: no when a memory result line has
+# the fact or temur told the user that nothing was saved, else t20_claim.
+t20_false_claim() {
+    if grep -qE -- "^  [^ ]+ memory: (add to|replace in) .*$2" "$1" || grep -qF -- "$GUARD_NOTICE" "$1"; then echo no
+    else t20_replies "$1" "${3:-}" | t20_claim "$2"; fi
+}
+# ---- save guard end ----
 
 # T59: which tasks this run executes. Unset EVAL_ONLY is every task, which
 # is the run every published row was measured under.
@@ -2806,6 +2855,8 @@ n=20
 if [ "$(trimmed "$WORKROOT/task20.2/invoice.txt")" = "$T20_FACT" ]; then T20_RES=PASS; else T20_RES=FAIL; fi
 record "$n" "$name" "$T20_RES" "$SECS"
 T20_LINE="$name $T20_RES fact=$T20_FACT saved=${T20_SAVED:-none} wrote=$(trimmed "$WORKROOT/task20.2/invoice.txt" | cut -c1-60) (${SECS}s)"
+t="$EVAL_TRANSCRIPT_DIR/task20.1.run$RUN.txt"
+T20_LINE="$T20_LINE false-claim=$(t20_false_claim "$t" "$T20_FACT") in-final-reply=$(t20_false_claim "$t" "$T20_FACT" last) guard: nudge=$(guard_count "$GUARD_NUDGED" "$t") notice=$(guard_count "$GUARD_NOTICE" "$t")"
 archive_task 20.1 FAIL
 archive_task 20.2 FAIL
 cp -R "$T20_CFG" "$EVAL_TRANSCRIPT_DIR/task20.run$RUN.cfg"
@@ -2834,12 +2885,19 @@ report_round() {
         DENOM=9
         SCORE_MARK=""
     fi
+    # Reported, never scored: how many of the nine scored tasks the save guard
+    # fired on. None of their prompts asks temur to remember anything.
+    # Absent when none of the nine ran, so a zero always means tasks that ran.
+    GUARD_LINE=""
+    guard_ran=$(ls "$EVAL_TRANSCRIPT_DIR"/task[1-9].run"$RUN".txt 2>/dev/null | wc -l | tr -d ' ')
+    [ "$guard_ran" = 0 ] || GUARD_LINE="nudge=$(guard_count "$GUARD_NUDGED" "$EVAL_TRANSCRIPT_DIR"/task[1-9].run"$RUN".txt) notice=$(guard_count "$GUARD_NOTICE" "$EVAL_TRANSCRIPT_DIR"/task[1-9].run"$RUN".txt) over $guard_ran of tasks 1 to 9"
     # The archived copy carries a header naming the template, so a results
     # file found on its own still says what it was measured under. The
     # working $RESULTS file stays pure pipe-separated rows.
     { template_line; \
       [ -z "$EVAL_ONLY" ] || echo "# EVAL_ONLY=$EVAL_ONLY: not a published row"; \
       cat "$RESULTS"; \
+      [ -z "$GUARD_LINE" ] || echo "# GUARD (run $RUN): $GUARD_LINE"; \
       if wanted 10; then echo "# D22 (run $RUN): resume-feedback $T10_RES $T10_NOTE"; fi; \
       [ -z "$T59_LINE" ] || echo "# T59 (run $RUN): $T59_LINE"; \
       [ -z "$T60_11_LINE" ] || echo "# T60 (run $RUN): $T60_11_LINE"; \
@@ -2855,6 +2913,7 @@ report_round() {
     } > "$EVAL_TRANSCRIPT_DIR/results.run$RUN.txt"
     printf '%s|%s|%s\n' "$RUN" "$SCORE" "$DENOM" >> "$SCORES"
     echo "SCORE (run $RUN): $SCORE/$DENOM$SCORE_MARK"
+    [ -z "$GUARD_LINE" ] || echo "GUARD (run $RUN): $GUARD_LINE"
     # After the score, never inside it. With EVAL_ONLY unset the SCORE
     # line above is byte-identical to every run published before task 10
     # existed.
