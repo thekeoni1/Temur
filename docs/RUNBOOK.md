@@ -23802,3 +23802,234 @@ i686 asset is 251,204 bytes under the 9,250,000 check.
   yet. ARM is verified at build level only.
 - **x86_64:** it stays over 10,000,000 bytes; no size claim is made for
   it.
+
+## v0.50.1 ship record
+
+2027-01-01. **temur now asks again when it sees a request to remember that
+saved nothing, shipped at tag `v0.50.1`.** A PATCH release: no new tool,
+config key or default. The range is `v0.50.0..0065636`, 9 commits.
+
+7 of them were already on main:
+
+- the v0.50.0 ship record: `031e729`
+- a test that failed once in CI: `ae5eb45`
+- the save guard, with its tests, docs and eval counts, 5 commits,
+  `a289741` to `7398247`
+
+The last two were pushed together with the tag: the release docs (`9f801c1`)
+and the bump (`0065636`), which the tag is on. The release branch was not
+pushed. Over the whole range 14 files changed, 853 insertions and 27
+deletions; under `src/`, 4 files, 229 insertions and 4 deletions; under
+`tests/`, 1 file, 241 insertions.
+
+- **Save guard:** when the user's message asks to remember or forget
+  something and the model ends its turn without a successful `memory` call,
+  temur asks the model once more. If nothing is saved, the user is told.
+  Where memory calls are refused, or the turn stopped for another reason,
+  the user is told and the model is not asked. An interrupt or a provider
+  error shows nothing, unless the model had been asked again. Declining the
+  approval question ends the check, with no notice.
+  `"memory": false` turns it off with the tool.
+- **The rule** reads the user's message, in English, and is narrow on
+  purpose. It misses some requests and can take a question about the past
+  for one; USAGE says so. It also matches some instructions for the task at
+  hand, such as "Remember that the file is YAML", and "Forget this
+  conversation".
+- **Prompts:** no change to the system prompt or to any tool's name,
+  description or schema. The guard adds three texts, in `src/memory.rs`: one
+  message to the model and two notices to the user.
+- **Dependencies:** none added; Cargo.toml and Cargo.lock change only the
+  version.
+- **CHANGELOG:** two bullets.
+- **ROADMAP:** "Memory save guard" was removed from the queue.
+
+### The guard measured
+
+Before the version bump, on a GPU: eval task 20, 20 runs a side,
+alternating. Session 1 is asked to write a file and, by the way, to remember
+a fact; session 2 needs the fact. The build is the i686 binary of commit
+`e2c3d22` (sha256 `2813d173...`), with the same code as the release apart
+from the version. The control is the v0.50.0 asset.
+
+| | build | v0.50.0 |
+| --- | --- | --- |
+| session 1 saved the fact | 20 of 20 | 10 of 20 |
+| false claim of a save, any reply of session 1 | 0 | 9 |
+| model asked again | 14 | no guard |
+| user told that nothing was saved | 0 | no guard |
+| session 2 passed | 20 of 20 | 10 of 20 |
+| seconds per run, mean, without the server start | 26.9 | 24.6 |
+
+The Part C report labels its false-claim row "at the end of session 1". That
+is wrong: the count is over any reply of session 1, as in this table.
+
+- The rule set before the runs asked for 0 false claims, at least 19 saves,
+  and the nine scored tasks at 9/9 with the guard silent on them. All were
+  met.
+- 20 against 10 saves: p = 0.0004 (Fisher's exact test, two-sided).
+- **The model did not stop claiming.** In 13 of the 14 runs where it was
+  asked again it had already said that the fact was noted. The count above
+  leaves those out because the fact was then saved in the same turn. The
+  saves are the evidence that the guard works.
+- In 4 of the control's 9 false claims, the final reply repeats the claim.
+  The tenth control run without a save said that it could not store the
+  fact.
+- In three of the 14 runs the model saved the fact in both memory files.
+- Session 1 used 23,119 input tokens on average in the 14 runs, 13,550 in
+  the other 6 and 14,598 on the control, cached ones included.
+
+### Eval
+
+The nine-task CPU smoke eval on the staged i686 asset, one run: **9/9**.
+The whole run, tasks 1 to 13, took 1579 s; the nine took 921 s (3648 s and
+958 s in v0.50.0's run). Outside the nine:
+
+- resume-feedback (D22) passed in 159 s (117 s in v0.50.0's run).
+- memo-docx passed in 110 s (145 s).
+- summary-pdf (task 12) passed in 143 s; it hit the 1,200 s limit in
+  v0.50.0's run. It stays a watch item, now 13 of 18 with the memory tool.
+- pdf-section (T62, task 13) failed after 219 s; it hit the limit in
+  v0.50.0's run. The model said that the section does not exist.
+- T59 find-needle printed `glob=none none` (informational).
+- memory-two-session (task 20), once on its own on the same asset: passed in
+  237 s (236 s in v0.50.0's run). The model saved at once, so the guard did
+  not fire.
+
+Tasks 1 to 13 had no memory call and none of the guard's texts. A search of
+the transcripts and the eval log for the permission, key guard, input-check
+and changed-file refusal texts found none. One call failed, a `read` with a
+wrong path, which the model then corrected.
+
+Setup: Qwen3.5-4B Q4_K_M, window 8192, compact profile, the script's own
+server in a `--network none` pod
+(`ghcr.io/ggml-org/llama.cpp:server-b10438`, `--jinja`, server flags
+`--reasoning off --cache-ram 0`), on CPU, with 1 slot. The evals ran on a
+copy of the staged asset, same sha256 (`a780d839...`). The GPU runs used the
+same model, window and profile, the image `server-cuda-b10438` and
+`-ngl 99`.
+
+### Sizes
+
+| asset | bytes | MB | v0.50.0 | change | against 10,000,000 |
+| --- | --- | --- | --- | --- | --- |
+| i686 | 9,003,020 | 9.00 | 8,998,796 | +4,224 | 996,980 under |
+| x86_64 | 10,645,320 | 10.65 | 10,638,120 | +7,200 | 645,320 over |
+| aarch64 | 8,656,616 | 8.66 | 8,649,416 | +7,200 | 1,343,384 under |
+| armv7 | 8,326,472 | 8.33 | 8,322,088 | +4,384 | 1,673,528 under |
+
+The README's exact sizes for i686 and x86_64 equal the gated assets. The
+i686 asset is 246,980 bytes under the 9,250,000 check.
+
+### Gates
+
+- **release.sh at `0065636`:** in a pty, exited 0. It printed "OK: 20
+  suites", with 63 test-result lines summing to 4,092 passed and 0 failed
+  (4,057 in v0.50.0). No compiler warnings; the only warning lines are
+  podman's expected linux/386 platform line (48). 4/4 artifacts were gated.
+- `scripts/metadata_drift.sh` matched all 4 profiles, and
+  `scripts/install_test.sh` passed 6/6.
+- **Final release.sh at the tag:** exited 0 at the first attempt with the
+  same counts. The `SHA256SUMS` made from its binaries is byte-identical to
+  the gate's (sha256 `abd5744c...`), so the shipped binaries are the gated
+  and evaluated ones.
+- **Fresh builds:** before each of the two runs the times of `src/lib.rs` and
+  `src/main.rs` were updated. The i686 debug binary and the
+  four release binaries were all linked after that, and the hashes were
+  taken from the build output.
+- **Nothing on :8080** in any sample taken during the two gates.
+- **Memory:** lowest samples 10,721 MiB (size build), 11,783 MiB (gate),
+  11,528 MiB (final gate) and 12,035 MiB (eval, tasks 1 to 13; task 20 was
+  not sampled).
+
+### Tag, publication and live verification
+
+- **Tag:** annotated tag `v0.50.1` points at `0065636`, tag object
+  `aa65ae8ba3deb4fa4684a809fafe2487de8699ac`. The message, passed from a
+  file, is:
+
+      temur v0.50.1 - asks again when a request to remember saves nothing
+
+- **Earlier push:** main moved `ae5eb45..7398247` first; CI run 53222830093
+  on `7398247` passed in one attempt, with both jobs (test, release-gate)
+  successful.
+- **Push:** main moved `7398247..0065636` and the tag was added in the same
+  push. The remote carries 87 tags.
+- **CI:** run 53229864131 on `0065636` passed in one attempt, with both jobs
+  (test, release-gate) successful.
+- **Release:** created as a draft with one `gh release upload` per file,
+  then published, its title equal to the tag message:
+  `https://github.com/thekeoni1/Temur/releases/tag/v0.50.1`, release id
+  507133476.
+  - It is not a draft and not a prerelease, and it is the latest release.
+  - It has five assets. The REST API's sha256 digest of each equals the
+    staged file's.
+  - The notes are the CHANGELOG v0.50.1 section body (481 bytes); the body
+    GitHub returns equals the file sent, compared with surrounding
+    whitespace stripped.
+- **Dates:** the CHANGELOG, the gate, the tag and the release are all
+  2027-01-01 in local time (UTC-8). GitHub gives the publication time as
+  2027-01-02T02:00:43Z, 18:00:43 on 2027-01-01 local time.
+- **Order of publication:** the push came about half an hour before the
+  release, while CI and the final gate ran. In that time the README
+  one-liner on main named a version with no assets to download.
+- **Installer:** the script the README one-liner names, fetched from the tag
+  and byte-identical to the repository's copy, was run into a fresh HOME. It
+  downloaded the x86_64 asset and printed "checksum verified.", the
+  installed `temur --version` read `temur 0.50.1`, and the binary is
+  byte-identical to the staged one.
+- **SHA256SUMS:** the file downloaded from the release is byte-identical to
+  the staged one.
+
+| asset | sha256 |
+| --- | --- |
+| i686-unknown-linux-musl | `a780d839d7698d5be242a3545d85b80afa5dd06de0e544b116050060bbfa1550` |
+| x86_64-unknown-linux-musl | `56c5b3d0eab1bc4f67e08b6271c4f77284e3e0b354224ae24a49224c8153a4e5` |
+| aarch64-unknown-linux-musl | `bee0aca5eef955f7539c31a6986738bed1941bf312ca088703fa1e3ba20c9628` |
+| armv7-unknown-linux-musleabihf | `96cd92255b47cc82399ccd31713aabfcceeef02dc793b2afc733143dcf5172d4` |
+| SHA256SUMS (428 bytes) | `abd5744c7e3346d64d6d85ac97f0fc87526b02ba49e85fe94dc01c46485719a5` |
+
+### Rulings
+
+- **No opt-out key:** the operator ruled that `"memory": false` turns off the
+  tool and the guard together.
+- **Size:** planning set +4,000 bytes for the guard and accepted +4,224
+  after one trimming pass.
+- **Known limits of the rule:** planning accepted them as documented limits.
+- **GPU runs and release:** the operator's word for the GPU runs, for the
+  merge, and for the tag, push and release was relayed by planning.
+- **STOP 2:** planning verified the report and approved the tag message as
+  written.
+
+### Corrections
+
+- **False-claim count:** the plan counted a claim only in session 1's final
+  reply. The wrong assumption was that a false claim is repeated there. The
+  count reads every reply.
+- **USAGE:** the first text named refused memory calls as the only case in
+  which the model is not asked again. A reply cut off at the token limit is
+  another. Fixed before the release, in `7398247`.
+- **Commit `4bc249e`:** its message says that the tests include the three
+  recorded eval runs. They use each run's first claiming reply; the later
+  replies are made up. The full recordings were replayed separately, on the
+  binary with the release's code.
+- **First GPU estimate:** it took the server's start time from CPU runs and
+  was too low. The runs took 50 minutes.
+
+### What this release does NOT establish
+
+- **One model, one prompt.** The guard was measured with Qwen3.5-4B, the
+  compact profile, unattended, on one English request that the rule
+  matches. How often it fires or helps in ordinary use is not known.
+- **The last notice has not been seen with a real model.** In the 20 runs the
+  model always saved after being asked again. Tests and replays of recorded
+  runs cover the notice.
+- **The wrong fact:** any successful memory call ends the check, whatever it
+  saved.
+- **The TUI** was not run with the guard; its notices use the code path of
+  the other notices.
+- **Eval:** the figures for the released asset are one CPU run. The change
+  in times and results is not attributed to anything. Whether other builds
+  ran during the eval was checked only at its start.
+- **Assets:** no dogfood or soak of the published v0.50.1 asset has run yet.
+  ARM is verified at build level only.
+- **x86_64:** it stays over 10,000,000 bytes; no size claim is made for it.
