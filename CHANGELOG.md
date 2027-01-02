@@ -2,7 +2,7 @@
 
 Newest first. Dates are release dates; "Unreleased" ships next.
 
-## Unreleased
+## v0.50.1 - 2027-01-01
 
 - When you ask temur to remember or forget something and the model ends
   its turn without a successful `memory` call, temur now asks it once
